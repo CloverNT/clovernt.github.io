@@ -10,10 +10,10 @@ import {
 import { Step, Steps } from 'fumadocs-ui/components/steps';
 import { File, Files, Folder } from 'fumadocs-ui/components/files';
 import { Accordion, Accordions } from 'fumadocs-ui/components/accordion';
-import { TypeTable } from 'fumadocs-ui/components/type-table';
 import { Banner } from 'fumadocs-ui/components/banner';
 import { PlatformMatrix } from '@/components/platform-matrix';
 import { PrivateNotice } from '@/components/private-notice';
+import { TypeTable } from '@/components/type-table';
 
 export function getMDXComponents(components?: MDXComponents) {
   return {

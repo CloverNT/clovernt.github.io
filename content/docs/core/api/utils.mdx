@@ -2,7 +2,6 @@
 title: Utils
 description: 平台信息、路径工具与动态库
 icon: Settings
-status: wip
 ---
 
 实用工具。
@@ -48,9 +47,11 @@ status: wip
 
 `ModuleHandle` 在 Windows 上是 `HMODULE`，在 Linux 上是 `void*`，定义在 `Macros.hpp` 里。
 
+Linux 上这两个函数把 `module` 当成"模块里的某个地址"来查所属的模块，而不是 `dlopen` 返回的句柄。另外 `GetModuleDirectory(nullptr)` 在 Linux 上返回的是 CloverCore 自己所在的目录，不是主程序的目录。
+
 <Callout type="warn">
   `IsPathInside` 只是把两个路径转成绝对路径、规范化、再比较，**不会碰文件系统**。
-  
+
   路径里如果有符号链接，它看到的是链接本身的位置，不是真正指向的位置。
 </Callout>
 
@@ -81,6 +82,6 @@ Linux 的 `dlopen` 没有这个能力，`searchDirectory` 不起作用，依赖�
 
 <Callout type="warn">
   **从库里取出的函数指针，在库被关闭之后立刻失效。**
-  
+
   `DynamicLibrary` 析构就是关闭，警惕生命周期问题。
 </Callout>

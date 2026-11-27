@@ -1,0 +1,146 @@
+---
+title: 运行时与插件
+description: 在页面里读取 CloverNT 的运行信息和插件列表，启用、停用、重载插件
+icon: Activity
+status: new
+---
+
+`cloverntRenderer.runtime`（页面里的 `window.clovernt.runtime`）提供 CloverNT 概览和插件管理页用到的数据与操作，供主题或插件自己做这些页面。它和[设置界面](/docs/core/getting-started/settings-ui)走同一套主进程接口，调用效果和在设置界面里点按钮一样。
+
+<Callout type="info">
+  只在 QQ 自己页面的渲染进程（`rendererEntry`）里可用。  
+  这里没有敏感接口和完整性保护的开关，它们只在设置界面的[开发者选项](/docs/core/getting-started/settings-ui#开发者选项)里。
+</Callout>
+
+```ts title="引入"
+import { cloverntRenderer } from '@clovernt/sdk';
+import type { CloverPluginInfo, CloverRuntimeInfo } from '@clovernt/sdk';
+
+const { runtime } = cloverntRenderer;
+```
+
+## 方法
+
+<TypeTable
+  type={{
+    'info()': {
+      type: 'Promise<CloverRuntimeInfo>',
+      description: 'CloverCore、CloverLoader、QQ 的版本，CloverCore 和插件目录，平台，以及 Packet 通道是否就绪',
+    },
+    'plugins()': {
+      type: 'Promise<CloverPluginInfo[]>',
+      description: '已发现的全部插件，包括未启用的',
+    },
+    'loadPlugin(id)': {
+      type: 'Promise<CloverPluginActionResult>',
+      description: '启用插件。id 取 plugins() 返回的 id，例如 "cloverjs:Greeting"',
+    },
+    'unloadPlugin(id)': {
+      type: 'Promise<CloverPluginActionResult>',
+      description: '停用插件。不能热卸载的插件、还被其他已加载插件依赖的插件会返回 ok: false',
+    },
+    'reloadPlugin(id)': {
+      type: 'Promise<CloverPluginActionResult>',
+      description: '热重载：卸载后立刻重新加载',
+    },
+    'rescan()': {
+      type: 'Promise<CloverRescanResult>',
+      description: '重新扫描插件目录。新发现的 Native 和 JS 插件只登记、不加载，要用 loadPlugin 启用；外部加载器负责的插件会排队加载，count 是排队的数量',
+    },
+    'openFolder(target)': {
+      type: 'Promise<void>',
+      description: '在系统文件管理器里打开 "plugins"（插件目录）、"core"（CloverCore 目录）或 { plugin: name }（插件自己的目录，name 是插件名）。打不开时以原因 reject',
+    },
+    'onPluginsChange(listener)': {
+      type: '() => void',
+      description: '插件被启用、停用、重载或重新扫描之后调用 listener，返回取消监听的函数',
+    },
+  }}
+/>
+
+- 运行时拒绝操作时（缺少依赖、插件不支持热卸载等），Promise 照常 resolve 为 `{ ok: false, error }`，不会 reject。
+- 参数不对时以 `TypeError` reject，例如 `loadPlugin("")` 和 `openFolder("bogus")`；`onPluginsChange` 传入的不是函数时直接抛出。
+- 在任意窗口里通过 CloverNT 设置界面或 `runtime` 操作插件，所有窗口的 `onPluginsChange` 都会收到通知。主进程里直接调用 [`clovernt.loadPlugin`](/docs/core/js-api) 等方法不会触发。
+
+## 类型
+
+### `CloverRuntimeInfo`
+
+<TypeTable
+  type={{
+    version: { type: 'string', description: 'CloverCore 的版本' },
+    loaderVersion: { type: 'string', description: 'CloverLoader 的版本' },
+    qqVersion: { type: 'string', description: 'QQ 的版本' },
+    coreDir: { type: 'string', description: 'CloverCore 自己的目录' },
+    pluginsDir: { type: 'string', description: '插件目录' },
+    platform: { type: 'string', description: 'Node.js 的 process.platform，例如 "win32"、"linux"' },
+    arch: { type: 'string', description: 'process.arch，例如 "x64"、"arm64"' },
+    osRelease: { type: 'string', description: '操作系统版本号' },
+    packetReady: { type: 'boolean', description: 'Packet 通道是否就绪；为 false 时依赖 Packet 接口的插件可能无法正常工作' },
+    versions: { type: '{ electron; chrome; node; v8 }', description: '运行环境组件的版本，均为字符串' },
+  }}
+/>
+
+### `CloverPluginInfo`
+
+<TypeTable
+  type={{
+    id: { type: 'string', description: '插件操作用的限定名，形如 "类别:名称"，例如 "cloverjs:Greeting"' },
+    name: { type: 'string', description: '插件名，也是插件目录的名字' },
+    type: { type: 'string', description: '扫描类别：clover（Native）、cloverjs（JavaScript），或注册它的外部加载器 id' },
+    kind: { type: '"native" | "js" | "external"', description: '由谁运行：CloverCore 的原生运行时、JS 运行时，或其他插件注册的外部加载器' },
+    version: { type: 'string | undefined', description: '清单里的版本' },
+    author: { type: 'string | undefined', description: '清单里的作者' },
+    description: { type: 'string | undefined', description: '清单里的描述' },
+    passive: { type: 'boolean', description: '被动加载：只在其他插件依赖它时加载' },
+    loaded: { type: 'boolean', description: '是否已加载' },
+    unloadable: { type: 'boolean', description: '能否热卸载；为 false 的插件加载后常驻，不能停用或热重载' },
+    logoDataUrl: { type: 'string | undefined', description: '清单 logo 字段指向的图片，已转成 data URL；没有或无效时为空' },
+    entries: { type: 'Array<"main" | "preload" | "renderer">', description: '清单里声明的入口：entry、preloadEntry、rendererEntry' },
+    dependencies: { type: 'Array<{ name; version?; optional }>', description: '依赖与可选依赖；version 是版本约束，"*" 时为空' },
+  }}
+/>
+
+### 其他
+
+<TypeTable
+  type={{
+    CloverPluginActionResult: { type: '{ ok: boolean; error?: string }', description: '操作结果；失败时 error 是运行时给出的原因，可能为空' },
+    CloverRescanResult: { type: '{ ok: boolean; error?: string; count: number }', description: 'rescan() 的结果；count 只统计自动排队加载的外部加载器插件' },
+    CloverFolder: { type: '"plugins" | "core" | { plugin: string }', description: 'openFolder() 能打开的目录' },
+  }}
+/>
+
+## 示例
+
+一个最简单的插件列表，每个插件一个启用 / 停用按钮：
+
+```ts title="src/renderer.ts"
+import { cloverntRenderer } from '@clovernt/sdk';
+
+const { runtime } = cloverntRenderer;
+const list = document.createElement('ul');
+
+async function render() {
+    const plugins = await runtime.plugins();
+    list.replaceChildren(...plugins.map((plugin) => {
+        const item = document.createElement('li');
+        const toggle = document.createElement('button');
+        toggle.textContent = plugin.loaded ? '停用' : '启用';
+        toggle.disabled = plugin.loaded && !plugin.unloadable;
+        toggle.onclick = async () => {
+            const result = plugin.loaded
+                ? await runtime.unloadPlugin(plugin.id)
+                : await runtime.loadPlugin(plugin.id);
+            if (!result.ok) {
+                console.warn(`${plugin.name}：${result.error ?? '操作失败'}`);
+            }
+        };
+        item.append(`${plugin.name} ${plugin.version ?? ''} `, toggle);
+        return item;
+    }));
+}
+
+runtime.onPluginsChange(() => void render());
+void render();
+```

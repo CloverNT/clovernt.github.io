@@ -2,7 +2,6 @@
 title: 日志
 description: 打印日志，查看日志，保存日志
 icon: ScrollText
-status: wip
 ---
 
 无需多言。
@@ -40,14 +39,19 @@ status: wip
   ctx.logger.info(`loaded from ${ctx.coreDir}`);
   ```
 
-  preload 和渲染进程里没有 `ctx`，用 `clovernt.log(scope)` 自己取一个，`scope` 通常填插件名：
+  preload 和渲染进程里没有 `ctx`，用 `clovernt.log(scope)` 自己取一个，`scope` 通常填插件名。只有 QQ 自己的页面里有 `clovernt`，见[哪些页面能用 clovernt](/docs/core/plugins/javascript#哪些页面能用-clovernt)：
 
   ```js
   const log = clovernt.log('MyPlugin');
   log.info('hello from renderer');
   ```
 
-  渲染进程的日志会通过 IPC 转到主进程，再进同一套输出。
+  preload 和渲染进程的日志会通过 IPC 转到主进程，再进同一套输出。`scope` 和主进程里的日志器同名时，用的就是同一个日志器。转过去的日志有这些限制：
+
+  - 只收 QQ 自己的页面发来的日志
+  - `scope` 和内容里的控制字符（包括换行）会被去掉
+  - `scope` 最长 64 字节，内容最长 8 KiB，超出的部分截掉，不会截出半个字符
+  - 所有页面加起来最多用 256 个不同的 `scope`，之后新出现的都记到 `renderer` 下；`scope` 为空时也记到 `renderer`
 
   JS 的日志方法只接收一个字符串，没有格式化。
 
@@ -69,11 +73,11 @@ status: wip
 C++ 和 JS 都是这五级，没有 trace。从 `debug` 到 `fatal` 依次是 0 到 4。
 
 <Callout type="warn">
-  **`debug` 在 Release 构建里什么都不会输出。** 
-  
+  **`debug` 在 Release 构建里什么都不会输出。**
+
   C++ 的 `Logger::debug` 被 `#ifdef CloverNT_DEBUG` 包住了，只有 Debug 配置才会定义这个宏，Release 下直接会被空优化掉。
 
-  JS 这边也一样：`debug` 最终调的是 CloverCore 里的同一个函数，发布出来的 CloverCore 是 Release 构建，所以 `logger.debug()` 同样没有输出。
+  JS 也一样：主进程的 `logger.debug()` 调的就是这个函数；preload 和渲染进程的 debug 日志转到主进程之后按最低级别过滤，Release 构建默认的最低级别是 Info。发布出来的 CloverCore 是 Release 构建，所以 JS 的 debug 日志默认都看不到。
 
   想看调试信息，请用Debug 构建 CloverCore 和你自己的插件，或者直接用 `info`。
 </Callout>
@@ -95,6 +99,8 @@ C++ 和 JS 都是这五级，没有 trace。从 `debug` 到 `fatal` 依次是 0 
 
 默认输出到 CloverLoader 的控制台，如果拿不到 CloverLoader 的控制台出口，就退回标准输出。
 
+日志由后台工作线程异步派发，不会直接在调用点上阻塞文件或管道 I/O；如果需要在退出前确保队列全部落盘，可以调用 `logger().flush()` 或 `Logger::flushAll()`。
+
 ### 写到文件
 
 ```cpp
@@ -108,7 +114,7 @@ if (auto result = logger().setLogFile((dataDir() / "plugin.log").string()); !res
 - 打不开文件时返回错误（`Failed to open log file`），不会抛异常
 - 要保证目录已经存在，`dataDir()` 不会自动创建
 
-JS 的主进程日志器也有 `setLogFile`，写不了时会抛错。
+JS 的主进程日志器也有 `setLogFile`（SDK 的类型里没有声明），写不了时会抛错。
 
 ### 其他的消费者
 
@@ -119,9 +125,9 @@ JS 的主进程日志器也有 `setLogFile`，写不了时会抛错。
 ## 注意
 
 <Callout type="warn">
-  - 不要在 Hook 的 detour 里高频打日志。  
+  - 不要在 Hook 的 detour 里高频打日志。
   detour 在被挂钩函数的线程上执行，日志的格式化和输出都会拖慢它
-  - **不要把封包内容、凭据写进日志，尤其是写进文件**  
+  - **不要把封包内容、凭据写进日志，尤其是写进文件**
   你知道这意味着什么。
 </Callout>
 

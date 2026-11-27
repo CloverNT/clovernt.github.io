@@ -2,7 +2,6 @@
 title: 基础设施
 description: 错误处理、日志器、异常与宏
 icon: Cpu
-status: wip
 ---
 
 这里是 CloverCore 内部也在用的一些基础设施。
@@ -46,7 +45,9 @@ if (!result) {
 
 需要注意，`code` 不一定是 `CommonErrorCode`。
 
-`category` 是 `Memory` 的错误，`code` 是 [`Memory::ErrorCode`](/docs/core/api/memory) 的值。
+如果 `category` 是 `Memory` 的错误，那么 `code` 即为 [`Memory::ErrorCode`](/docs/core/api/memory) 的值。
+
+如果 `category` 是 `Event` 时，相关的错误码定义在 [`Reflect::BridgeErrorCode`](/docs/core/api/reflect#错误处理与-bridgeerrorcode) 中。
 
 而系统调用失败时，`code` 往往就是系统错误码。
 
@@ -122,7 +123,7 @@ Expected<Config> loadConfig(std::filesystem::path const& path) {
       description: '获取当前日志级别能否被打印',
     },
     'setOutputConsole(bool)': { type: 'void', description: '是否输出到控制台，默认开' },
-    'setOutputColor(bool)': { type: 'void', description: '控制台是否带颜色，默认开' },
+    'setOutputColor(bool)': { type: 'void', description: '传给消费者的 coloredLine 是否带颜色，默认开。内建的控制台输出不受它影响' },
     'setLogFile(filePath)': {
       type: 'Expected<void>',
       description: '追加写入文件，每条写完立即 flush。传空字符串撤掉文件输出。打不开返回 OperationFailed',
@@ -141,7 +142,7 @@ Expected<Config> loadConfig(std::filesystem::path const& path) {
     },
     'flush() / Logger::flushAll()': {
       type: 'void',
-      description: '刷新当前日志器 / 全部日志器的输出',
+      description: '日志通过后台工作线程异步派发；flush() 等待派发队列排空并刷盘当前日志器的全部消费者，flushAll() 等待全局派发队列排空',
     },
   }}
 />
@@ -180,7 +181,7 @@ Expected<Config> loadConfig(std::filesystem::path const& path) {
     'LoggerRegistry::getInstance()': { type: 'static LoggerRegistry&' },
     'getOrCreate(title)': {
       type: 'std::shared_ptr<Logger>',
-      description: '按标题取日志器，没有就创建。同一个标题永远拿到同一个，注册表只持有弱引用',
+      description: '按标题获取日志器，没有就创建。注册表只持有弱引用：还有人持有时，同一个标题拿到的是同一个；都释放之后再获取会新建一个',
     },
     'tryGet(title)': { type: 'std::shared_ptr<Logger>', description: '只获取不创建，没有会返回空指针' },
     'erase(title)': { type: 'bool' },
@@ -319,7 +320,7 @@ try {
 
   生成 `DllMain`。
 
-  `DLL_PROCESS_ATTACH` 时先调用 `DisableThreadLibraryCalls`，再调用 `NAMESPACE::LOAD_FUNC(hModule)`。  
+  `DLL_PROCESS_ATTACH` 时先调用 `DisableThreadLibraryCalls`，再调用 `NAMESPACE::LOAD_FUNC(hModule)`。
   `DLL_PROCESS_DETACH` 时调用 `NAMESPACE::UNLOAD_FUNC(hModule)`。
 
   </Tab>
@@ -343,9 +344,9 @@ LIBRARY_ENTRYPOINT(MyRaw, Load, Unload);
 
 <Callout type="warn">
   Windows 上 `DLL_PROCESS_ATTACH` 是**在加载器锁里**执行的。
-  
+
   别在 `LOAD_FUNC` 里做会再加载别的 DLL、或者要等别的线程的事，否则容易死锁。
-  
-  CloverCore 自己的做法是在入口里只做初始化，然后注册回调，等 Node 环境就绪再干活。
+
+  CloverCore 自己的做法是在入口里只做初始化，然后注册回调，等 Node 环境就绪再继续。
 </Callout>
 

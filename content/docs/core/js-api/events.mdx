@@ -1,188 +1,227 @@
 ---
 title: 事件 API
-description: 监听、取消与发布事件
+description: 在 JavaScript 侧订阅、观察、修改、取消与发布跨语言事件
 icon: Radio
-status: wip
 ---
 
-JS 的事件 API 是[具名事件](/docs/core/guides/events)在 JavaScript 一侧的入口，也是内建事件的出口。
+JS 的事件 API 与 C++ `Event::EventBus` 直连**同一条事件总线**，所以无论是内核内建事件、C++ 插件发布的事件还是 JS 插件自己的事件，都通过同一个 `events` 接口完成。
 
 ```ts title="拿到 events"
-const { events } = ctx;          // 推荐：监听器记在你的插件名下，卸载时自动移除
-const { events } = clovernt;     // 全局的：监听器记在 CloverCore 名下
+const { events } = ctx;          // 推荐：订阅与发布归属当前插件，卸载时自动移除
+const { events } = clovernt;     // 全局入口：归属记在 CloverCore 名下，需自行 off
 ```
 
-## 接口
+## 接口（`CloverEvents`）
 
 <TypeTable
   type={{
-    'on(name, callback)': {
+    'on(name, callback, priority?)': {
       type: 'number',
-      description: '订阅。返回监听器 id，失败返回 -1。callback 收到 (payload, control)',
+      description: '订阅事件。成功返回正整数订阅 id，callback 不是函数时返回 -1，主题名语法非法时抛出异常。callback 接收 (...payloadArgs, ctx)。priority 默认 EventPriority.Normal',
     },
-    'once(name, callback)': {
+    'once(name, callback, priority?)': {
       type: 'number',
-      description: '只触发一次，触发后自动移除。返回值同 on',
+      description: '只触发一次，首次执行后自动退订。参数与返回值同 on',
+    },
+    'monitor(name, callback)': {
+      type: 'number',
+      description: '以 EventPriority.Monitor 注册只读观察者。即使事件被前序监听器取消仍会执行；TypeScript 类型与运行时均禁止修改载荷与调用 cancel()',
     },
     'off(id)': {
       type: 'boolean',
-      description: '按 id 移除监听器。id 不存在返回 false',
+      description: '按订阅 id 移除监听器，不存在或已移除返回 false',
     },
-    'emit(name, payload?)': {
+    'emit(name, ...args)': {
       type: 'boolean',
-      description: '发布一个具名事件。返回值是**事件有没有被取消**，不是有没有人收到',
+      description: '发布事件（支持零个、单个或多个参数）。返回值是**事件是否被取消**，不是有没有监听器收到',
     },
   }}
 />
 
 需要注意：
 
-- JS 监听器的优先级固定是 `Normal`，没法指定。
-- `callback` 的第二个参数 `control` 只有一个方法 `cancel()`。
-- 用 `ctx.events` 注册的，插件卸载时自动移除；用全局 `clovernt.events` 注册的，要自己 `off`。
+- **主题命名空间规则**：
+  - `clovernt:*` 为内核保留命名空间，任何插件都可以 `on` / `once` / `monitor`，但在编译期（TypeScript 类型约束）和运行期都**禁止 `emit`**。
+  - 在 `ctx.events` 上传入不含冒号的裸事件名（如 `'ready'`），会自动规范化为 `'<当前插件名>:ready'`；尝试向其他插件的命名空间（如 `'OtherPlugin:foo'`）调用 `emit` 会抛出 `PermissionDenied` 异常。
+- **异常隔离**：监听器里抛出的异常会被框架捕获并记录错误日志，不会中断后续监听器或宿主流程。
 
-## 内建事件
+## 事件上下文（`EventControl`）
 
-框架把几个 C++ 内建事件导出给了 JS，事件名和载荷如下。
-
-### dll-load
-
-一个模块被加载进进程时触发。
+每个监听器的**最后一个参数**都是事件上下文对象：
 
 <TypeTable
   type={{
-    baseName: { type: 'string', description: '模块的文件名' },
-    fullPath: { type: 'string', description: '完整路径' },
-    baseAddress: {
-      type: 'string',
-      description: '基址，是 "0x7ff6..." 这样的十六进制字符串。不是数字，因为 64 位地址可能超过 JS 能精确表示的整数范围，要计算的话用 BigInt(payload.baseAddress)',
+    topic: { type: 'readonly string', description: '当前触发的完整主题名（如 "clovernt:dll-load"）' },
+    sourcePlugin: { type: 'readonly string', description: '发布该事件的插件名（内核事件为 "CloverCore"）' },
+    delivery: {
+      type: 'readonly "sync" | "async"',
+      description: '"sync" 表示在主线程调用栈内同步派发；"async" 表示由非 JS 线程发布后投递到主线程异步派发',
     },
-    imageSize: { type: 'number', description: '映像大小，字节' },
+    canCancel: {
+      type: 'readonly boolean',
+      description: '当前监听器是否可以取消该事件（仅当事件本身支持取消、处于非 Monitor 阶段且 delivery === "sync" 时为 true）',
+    },
+    cancelled: { type: 'readonly boolean', description: '事件当前是否已被取消' },
+    'cancel()': {
+      type: 'boolean',
+      description: '取消事件，成功返回 true。在不可取消事件或 monitor() 回调中，TypeScript 类型为 ReadonlyEventContext（隐去 cancel 方法）',
+    },
   }}
 />
 
-### packet-send / packet-recv
+## 优先级
+
+`priority` 的取值与 C++ `Event::EventPriority` 完全一致：
+
+```ts
+import { EventPriority } from '@clovernt/sdk';
+
+ctx.events.on('MyPlugin:greet', (payload, ev) => {
+    if (shouldBlock(payload)) {
+        ev.cancel();
+    }
+}, EventPriority.High);
+
+ctx.events.monitor('MyPlugin:greet', (payload, ev) => {
+    ctx.logger.info(`final (cancelled=${ev.cancelled}): ${payload.text}`);
+});
+```
+
+<TypeTable
+  type={{
+    'EventPriority.Highest': { type: '4', description: '最先执行' },
+    'EventPriority.High': { type: '3' },
+    'EventPriority.Normal': { type: '2', description: '默认值' },
+    'EventPriority.Low': { type: '1' },
+    'EventPriority.Lowest': { type: '0' },
+    'EventPriority.Monitor': { type: '5', description: '最后执行，事件被取消了也会收到（只读观察）' },
+  }}
+/>
+
+C++ 与 JS 监听器的混合排队规则见[事件系统](/docs/core/guides/events#优先级)。
+
+## 内建事件（`clovernt:*`）
+
+全部内建事件的类型声明由 C++ 的 `Event::Events::All` 自动生成到 `CloverBuiltinEventSpecs` 中，主题名统一带 `clovernt:` 前缀：
+
+### `clovernt:dll-load`
+
+进程加载新模块时触发（只读、不可取消），载荷类型 `DllLoadInfo`：
+
+<TypeTable
+  type={{
+    baseName: { type: 'readonly string', description: '模块文件名，例如 "wrapper.node"' },
+    fullPath: { type: 'readonly string', description: '模块完整路径' },
+    baseAddress: {
+      type: 'readonly number | bigint',
+      description: '模块加载基址。在安全整数范围内为 number，超过 Number.MAX_SAFE_INTEGER 时自动为 bigint（统一做地址运算时可写 BigInt(info.baseAddress)）',
+    },
+    imageSize: {
+      type: 'readonly number | bigint',
+      description: '映像字节大小（Linux 下无法获取时为 0）',
+    },
+  }}
+/>
+
+### `clovernt:packet-send` / `clovernt:packet-recv`
+
+仅在 Packet 族解锁时触发（见[默认上锁](/docs/core/guides/packets#默认上锁)），载荷类型与 `ctx.packet` 完全一致，为 `Packet`：
 
 <TypeTable
   type={{
     seq: { type: 'number', description: '序列号' },
-    command: { type: 'string', description: '命令名' },
-    uin: { type: 'string', description: '数字账号，比如 "10001"' },
-    uid: { type: 'string', description: 'NT 账号 id（"u_..."）。在凭据捕获到之前是空字符串' },
-    encryption: { type: '"none" | "d2key" | "zero"', description: '加密方式，小写字符串，对应 C++ 的 Encryption 枚举' },
-    body: { type: 'string', description: '包体，**小写十六进制字符串**，没有 0x 前缀' },
-    injected: { type: 'boolean', description: '这个封包是不是 CloverCore 通过 clovernt.packet.send 自己发出去的' },
-  }}
-/>
-
-### o3-send / o3-recv
-
-<TypeTable
-  type={{
-    command: { type: 'string' },
-    body: { type: 'string', description: '包体，同样是小写十六进制字符串' },
-  }}
-/>
-
-### credential
-
-登录态就绪时触发。
-
-<Callout type="error">
-
-载荷里是登录凭据，等同于账号的控制权，**只应该在本机、在用户知情的前提下使用**。
-
-</Callout>
-
-用法和注意事项见[封包 API](/docs/core/js-api/packet)。
-
-<TypeTable
-  type={{
+    command: { type: 'string', description: 'SSO 命令名' },
     uin: { type: 'string', description: '数字账号' },
     uid: { type: 'string', description: 'NT 账号 id（"u_..."）' },
-    a2: { type: 'string', description: '小写十六进制字符串' },
-    d2: { type: 'string', description: '小写十六进制字符串' },
-    d2Key: { type: 'string', description: '小写十六进制字符串，固定 16 字节 = 32 字符' },
+    encryption: { type: 'Encryption', description: '数值枚举：None (0) / D2Key (1) / ZeroKey (2)' },
+    body: { type: 'Uint8Array', description: '解密后的明文包体字节' },
+    injected: { type: 'boolean', description: '是否为插件经主动发包接口发出的请求或其响应' },
   }}
 />
 
-<Callout type="warn">
-  事件载荷里的字节是十六进制**字符串**，而 `clovernt.packet` 直接给的是 `Uint8Array`，两条路径的数据形态不一样。
-  
-  互转的写法见[封包 API](/docs/core/js-api/packet)。
-</Callout>
+### `clovernt:o3-send` / `clovernt:o3-recv`
 
-## 内建事件在 JS 里是只读的
-
-`control.cancel()` 对内建事件**不起作用**：这是设计。
-
-内建事件是 C++ 一侧发布的，到 JS 时只是一份 JSON 快照，取消一个已经发出去的封包或者一个已经收到的事件没有意义。
-
-也就是说，JS 能观察它们，但没法取消，也没法改载荷。
-
-想拦截或修改封包，要用 C++ 的[事件系统](/docs/core/guides/events)，在 Native 插件里订阅 `PacketSendEvent` / `PacketRecvEvent` 并修改封包体。
-
-## 自定义事件
-
-内建名字之外的任意字符串都可以当事件名，载荷是任何能转成 JSON 的值。
-
-```ts
-ctx.events.on('my-plugin:greet', (payload, control) => {
-  if (payload.who === 'blocked') {
-    control.cancel();
-  }
-});
-
-const cancelled = ctx.events.emit('my-plugin:greet', { who: 'world' });
-```
-
-自定义事件的取消**能**起作用，前提是事件由 JS 线程同步发布：
+同样受 Packet 族开关控制，载荷类型为 `O3Packet`：
 
 <TypeTable
   type={{
-    'JS 线程上 emit': {
-      type: '同步',
-      description: 'JS 监听器在 emit 里同步执行，拿到的 payload 就是你传进去的那个对象，监听器之间互相看得到对方对它的修改。cancel() 有效，emit 的返回值反映结果',
-    },
-    '其他线程（比如 C++ 的网络线程）发布': {
-      type: '异步',
-      description: 'JS 监听器被排进队列，稍后在 JS 线程上执行，拿到的是一份 JSON 快照。cancel() 没用',
-    },
+    command: { type: 'string', description: 'O3 命令名' },
+    body: { type: 'Uint8Array', description: '明文包体字节' },
   }}
 />
 
-### 载荷限制
+### `clovernt:credential`
 
-载荷要经过 JSON，所以：
+捕获或刷新登录凭据时触发（只读、不可取消，仅在 Credential 族解锁时触发），载荷类型为 `Credential`：
 
-- 函数、Symbol、BigInt 会变成 `null`
-- 数字是 `double`，超过 2^53 的整数会丢精度，大整数请用字符串传
+<TypeTable
+  type={{
+    uin: { type: 'readonly string', description: '数字账号' },
+    uid: { type: 'readonly string', description: 'NT 账号 id' },
+    a2: { type: 'Uint8Array', description: '长期凭据字节' },
+    d2: { type: 'Uint8Array', description: '会话凭据字节' },
+    d2Key: { type: 'Uint8Array', description: '16 字节会话密钥' },
+  }}
+/>
 
-C++ 一侧用 `onNamed` 收到的是载荷的 JSON 快照，不是你传的那个对象。
+## 同步写回 vs 跨线程异步快照
 
-### 自定义事件类型
+事件载荷可以自由传递 `Uint8Array`、`bigint`、普通函数、`async` 函数 / `Promise`、以及 C++ 反射类的活体 `Proxy`：
 
-`CloverEventMap` 有一个字符串索引签名，任意事件名都能用，只是载荷类型是 `unknown`。
+- **同线程同步派发（`ev.delivery === 'sync'`）**：当事件在 Electron 主线程上发布（无论是 JS 调用 `emit` 还是 C++ 在主线程调用 `EventBus::emit`）时，JS 监听器当场同步执行：
+  - 调用 `ev.cancel()` 会立即阻断后续非 `Monitor` 监听器，并让发布方的 `emit` 返回 `true`；
+  - 对于可变事件（如自定义可变 `EventTopic` 或 JS 发布的事件），直接原地修改传入对象的属性（例如 `payload.text = 'new'`）会写回给后续 C++ / JS 监听器和发布方。
+- **跨线程异步派发（`ev.delivery === 'async'`）**：当 C++ 在后台线程（如 QQ 的底层网络线程）发布事件时，框架会将参数快照投递到 JS 主线程执行。此时 `ev.canCancel` 为 `false`，修改快照对象也不会反向影响早已执行完毕的后台线程。
 
-想要类型提示的话，用模块增强补上：
+## 为自定义事件补充类型（`CloverEventMap`）
+
+通过 TypeScript 模块增强扩展 `@clovernt/sdk` 的 `CloverEventMap`，即可在 `on` / `once` / `monitor` / `emit` 上获得完整的参数与上下文类型推导：
 
 ```ts
+import { definePlugin } from '@clovernt/sdk';
+
 declare module '@clovernt/sdk' {
-  interface CloverEventMap {
-    'my-plugin:greet': { who: string };
-  }
+    interface CloverEventMap {
+        // 无载荷事件
+        'MyPlugin:ping': void;
+        // 单对象载荷事件
+        'MyPlugin:user-updated': { uin: string; nickname: string };
+        // 多参数事件（写成元组，甚至可以直接传递回调函数！）
+        'MyPlugin:confirm': [prompt: string, reply: (accepted: boolean) => void];
+    }
 }
+
+export default definePlugin({
+    onLoad(ctx) {
+        ctx.events.on('MyPlugin:confirm', (prompt, reply, ev) => {
+            ctx.logger.info(`confirm from ${ev.sourcePlugin}: ${prompt}`);
+            reply(true);
+        });
+
+        // 在当前插件上下文中，写完整名或裸名 'ping' 都会发往 'MyPlugin:ping'
+        ctx.events.emit('MyPlugin:ping');
+    },
+});
 ```
 
-模块名就写 `@clovernt/sdk`，和你 `import type` 时用的名字一致。
+## 导出的辅助类型
 
-## 清理
-
-要是用 `ctx.events` 的话就不用管。
-
-用全局 `clovernt.events` 的话，把 `on` 返回的 id 存下来，卸载时 `off`：
-
-```ts
-const ids = [clovernt.events.on('dll-load', onLoad), clovernt.events.on('dll-load', onLoadAgain)];
-ctx.onUnload(() => ids.forEach((id) => clovernt.events.off(id)));
-```
+<TypeTable
+  type={{
+    CloverEvents: { type: 'interface', description: 'ctx.events 与 clovernt.events 的接口类型' },
+    CloverEventMap: { type: 'interface', description: '供插件通过 declare module 扩展的自定义事件映射表' },
+    'CloverBuiltinEventSpecs / CloverBuiltinEventName / CloverBuiltinEventMap': {
+      type: 'type / interface',
+      description: '由 C++ 编译期自动导出的内建事件规格表、内建事件名联合类型与载荷映射',
+    },
+    'EventControl / CancellableEventContext / ReadonlyEventContext': {
+      type: 'interface / type',
+      description: '完整事件上下文、可取消事件上下文（同 EventControl）与只读事件上下文（Omit<EventControl, "cancel">）',
+    },
+    EventPriorityValue: { type: '0 | 1 | 2 | 3 | 4 | 5', description: 'EventPriority 常量的联合字面量类型' },
+    'EventArgsOf<T> / MonitorEventArgsOf<T> / EventContextFor<K, P>': {
+      type: 'type helpers',
+      description: '将 CloverEventMap 条目解包为监听器参数元组与对应上下文类型的工具类型',
+    },
+  }}
+/>

@@ -1,0 +1,328 @@
+---
+title: Reflect
+description: 聚合体反射、类与接口绑定、作用域借用、跨语言函数与异步协程
+icon: Sparkles
+status: new
+---
+
+`CloverNT::Reflect` 是 CloverCore 的**跨语言反射与对象桥接引擎**，位于 `CloverNT/API/Reflect/` 下的六个头文件。
+
+它为统一事件总线（`CloverNT::Event`）以及 C++ ↔ JavaScript 双向调用提供编译期结构提取、运行时类型安全校验、生命周期自动撤销与协程异步互操作。
+
+```cpp title="引入"
+#include <CloverNT/API/Reflect/Reflect.hpp> // 聚合入口（包含 TypeId、Aggregate、Class、BridgeValue、Marshal）
+```
+
+## 内建类型映射
+
+无需任何注册代码，`CloverNT::Reflect` 开箱支持以下全部 C++ 标准类型与跨语言转换：
+
+| C++ 类型 | JavaScript 类型 | 转换与校验规则 |
+| --- | --- | --- |
+| `bool` | `boolean` | 严格校验布尔类型，不做隐式真假值转换 |
+| `int8_t` ~ `uint32_t`、`float`、`double` | `number` | 整数类型会校验是否为有限整数且未溢出目标位宽（溢出会抛出 `IntegerOverflow`） |
+| `int64_t`、`uint64_t`、`size_t`、`uintptr_t` | `number \| bigint` | 在 `Number.MAX_SAFE_INTEGER` 范围内转为 `number`，超出范围自动无损转为 `bigint`；JS 传入 `number` 或 `bigint` 均可接收 |
+| `enum` / `enum class` | `number` | 按底层整数值传递 |
+| `std::string`、`std::string_view` | `string` | UTF-8 字符串（`string_view` 仅用于向桥输出） |
+| `std::vector<uint8_t>`、`std::array<uint8_t, N>`、`std::span<const uint8_t>` | `Uint8Array` | 原生二进制缓冲区互转；定长 `std::array` 会额外校验字节长度 |
+| `std::optional<T>` | `T \| undefined` | JS 的 `null` 与 `undefined` 均映射为 `std::nullopt`；函数末尾的 `std::optional` 参数允许省略 |
+| `std::variant<Ts...>` | 联合类型 `T1 \| T2 \| ...` | 按候选顺序尝试精确解包，全部不匹配时返回 `TypeMismatch` |
+| `std::tuple<Ts...>`、`std::pair<A, B>`、`std::array<T, N>` | 定长数组 `[...]` | 严格校验元素个数与各位置类型 |
+| `std::vector<T>` | `T[]` | 逐元素递归转换，出错时路径精确到 `[index]` |
+| `std::map<std::string, V>`、`std::unordered_map<std::string, V>` | `Record<string, V>` | 普通键值对象，出错时路径精确到 `.key` |
+
+## 聚合体反射（`Aggregate.hpp`）
+
+任何满足标准聚合条件（无用户声明构造函数、无私有非静态数据成员、无基类、无虚函数）且字段数不超过 `kMaxAggregateFields`（24 个）的 `struct`，编译期即可自动提取每个成员的名字与类型，并与 JS 普通对象双向转换：
+
+```cpp
+struct Vec2 {
+    double x{};
+    double y{};
+};
+
+struct WindowBounds {
+    std::string               title;
+    Vec2                      origin;
+    std::optional<int>        zIndex;
+    std::vector<std::uint8_t> iconBytes;
+};
+// 直接作为事件载荷、函数参数或返回值使用，JS 侧看到的就是 { title, origin: { x, y }, zIndex, iconBytes }
+```
+
+<TypeTable
+  type={{
+    ReflectedAggregate: {
+      type: 'concept',
+      description: '判断类型是否可被聚合反射（聚合类型、非空、非数组/元组/显式禁用类型，且字段数 <= 24）',
+    },
+    'aggregateArity<T>': { type: 'constexpr std::size_t', description: '编译期计算聚合体的字段数量' },
+    'aggregateFieldName<T, Index> / aggregateFieldNames<T>': {
+      type: 'constexpr std::string_view / std::array',
+      description: '利用编译期成员指针符号名提取精确字段名',
+    },
+    'tieAggregate(object)': {
+      type: 'constexpr std::tuple<Fields&...>',
+      description: '基于结构化绑定将聚合体解包为成员引用元组（支持 const 与非 const）',
+    },
+    'DisableAggregate<T>': {
+      type: 'trait（默认 std::false_type）',
+      description: '若某个自定义包装类型本身满足聚合条件但不想按普通字段对象反射，可特化为 std::true_type',
+    },
+  }}
+/>
+
+## 类绑定与共享实例（`Class.hpp`）
+
+对于包含私有状态、虚函数或成员方法的 C++ 类，通过特化 `CloverNT::Reflect::Class<T>` 声明公开成员。
+
+特化后，`std::shared_ptr<T>` 与 `std::shared_ptr<const T>` 即可直接跨语言传递。
+
+例如以下的示例，JS 侧拿到的是直接操作底层 C++ 实例的活体 `Proxy`，而不是数据拷贝：
+
+```cpp
+class CounterService {
+public:
+    explicit CounterService(int initial) : mValue(initial) {}
+
+    std::string label{"default"};
+
+    int  value() const noexcept { return mValue; }
+    void setValue(int v) noexcept { mValue = v; }
+
+    int add(int delta) noexcept { return mValue += delta; }
+    int add(int delta, int multiplier) noexcept { return mValue += delta * multiplier; }
+
+private:
+    int mValue{};
+};
+
+template <>
+struct CloverNT::Reflect::Class<CounterService> {
+    static constexpr bool isReflected = true;
+    // 可选：using Base = BaseService;（或 static constexpr auto base = Reflect::extends<BaseService>();）
+    // 可选：static constexpr std::string_view name = "CounterService";
+
+    static constexpr auto members = CloverNT::Reflect::members(
+            CloverNT::Reflect::ctor<int>(),
+            CloverNT::Reflect::prop<&CounterService::label>(),                                     // 可读写字段
+            CloverNT::Reflect::prop<"value", &CounterService::value, &CounterService::setValue>(), // Getter + Setter 属性
+            CloverNT::Reflect::overload<"add",                                                     // 重载方法自动按参数匹配
+                                        static_cast<int (CounterService::*)(int)>(&CounterService::add),
+                                        static_cast<int (CounterService::*)(int, int)>(&CounterService::add)>()
+    );
+};
+```
+
+### 成员描述符辅助函数
+
+<TypeTable
+  type={{
+    'Reflect::prop<&T::field>()': {
+      type: 'consteval FieldPropDesc',
+      description: '暴露可读写字段，属性名自动取自 C++ 成员名。若字段本身是 const 或传入 Reflect::readonly，则为只读属性',
+    },
+    'Reflect::prop<"customName", &T::field>([Reflect::readonly])': {
+      type: 'consteval FieldPropDesc',
+      description: '使用自定义 JS 属性名暴露成员变量',
+    },
+    'Reflect::prop<&T::getter>() / Reflect::prop<"name", &T::getter, &T::setter>()': {
+      type: 'consteval AccessorPropDesc',
+      description: '将成员函数绑定为只读或可读写访问器属性',
+    },
+    'Reflect::method<&T::fn>() / Reflect::method<"customName", &T::fn>()': {
+      type: 'consteval MethodDesc',
+      description: '暴露单个成员方法（自动识别 const 限定符；在 shared_ptr<const T> 上调用非 const 方法会返回 ReadonlyViolation）',
+    },
+    'Reflect::overload<"name", &T::fn1, &T::fn2, ...>()': {
+      type: 'consteval OverloadDesc',
+      description: '将多个同名重载成员函数合并暴露给 JS，调用时按实参个数与类型依次匹配',
+    },
+    'Reflect::ctor<Args...>()': {
+      type: 'consteval CtorDesc',
+      description: '声明构造函数签名元数据',
+    },
+    'Reflect::extends<Base>()': {
+      type: 'consteval ExtendsSpec<Base>',
+      description: '声明单一基类（也可直接写 using Base = BaseClass;），自动继承基类已反射的全部属性与方法',
+    },
+  }}
+/>
+
+<Callout type="info">
+  **安全撤销保证**：所有暴露给 JS 的 `std::shared_ptr<T>` 都会包入归属当前插件的 `RevocableObjectCell`。
+  
+  当拥有该对象的 C++ 插件被卸载时，框架会先等待正在执行的方法调用排空，再将该插件导出的全部 Cell 标记为已撤销；即使 JS 侧仍保留着引用，后续访问也只会抛出清晰的 `ObjectRevoked` 异常，不会解引用已卸载 DLL 的代码或虚表。
+</Callout>
+
+## 作用域借用（`Borrowed<T>`）
+
+不想把对象放进 `std::shared_ptr`，只想在**一次同步事件派发或同步跨语言调用期间**把栈上对象或成员引用临时借给对方访问时？
+
+使用 `Borrowed<T>`：
+
+```cpp
+CounterService localCounter{42};
+// 仅在本次同步 emit 期间有效
+Event::EventBus::emit("MyPlugin:inspect", Reflect::borrow(localCounter));
+```
+
+<TypeTable
+  type={{
+    'Borrowed<T>': {
+      type: 'class（T 可带 const）',
+      description: '受租约（BorrowLease）保护的非拥有引用包装器，要求 T 已特化 Reflect::Class',
+    },
+    'Reflect::borrow(refOrPtr)': {
+      type: 'Borrowed<T> noexcept',
+      description: '从左值引用或裸指针构造借用句柄（传入 const 引用/指针则得到只读的 Borrowed<const T>）',
+    },
+  }}
+/>
+
+- 当同步调用返回时，底层的 `BorrowScopeGuard` 立即将租约作废；若 JS 侧偷偷把该 `Proxy` 存进全局变量并在之后访问，会立即收到 `BorrowExpired` 错误，不会出现悬垂指针。
+- 借用引用**禁止跨越异步线程边界**：如果在非 JS 线程上 `emit` 事件并携带 `Borrowed<T>`，桥接层会拒绝向异步 JS 队列发送并报错。
+
+## 跨语言函数（`Callable`）
+
+`Reflect::Callable<R(Args...)>`（以及标准库的 `std::function<R(Args...)>`）既可以把 C++ lambda 传给 JS 当普通函数调用，也可以接收 JS 传过来的函数并在 C++ 里调用：
+
+<TypeTable
+  type={{
+    'Callable<R(Args...)>(fn)': {
+      type: '隐式转换构造',
+      description: '把任意匹配的 C++ lambda / 函数对象包装为跨语言可调用对象，自动绑定当前插件生命周期',
+    },
+    'valid() / operator bool()': { type: 'bool noexcept', description: '是否持有非空可调用实现' },
+    'canInvokeSync()': {
+      type: 'bool noexcept',
+      description: '在当前线程上是否允许同步调用（例如底层是 JS 函数时，仅在 V8 主线程且插件未卸载时返回 true）',
+    },
+    'tryInvoke(args...)': {
+      type: 'Expected<R>',
+      description: '推荐调用方式。若底层是 JS 函数且当前不在 V8 线程：R 为 void 时自动退化为异步 post，非 void 时返回 CrossThreadSyncCallForbidden；若 JS 返回了 Promise 而 R 不是 Async<U>，返回 PromiseReturnedToSyncCaller',
+    },
+    'post(args...)': {
+      type: 'Expected<void>',
+      description: '单向异步投递调用（不等待返回值，适合从后台线程触发 JS 回调）',
+    },
+    'invokeAsync(args...)': {
+      type: 'Async<UnwrappedAsyncReturn>',
+      description: '跨线程安全的异步调用，自动将 JS 函数或 JS async 函数返回的 Promise 桥接为 Async<U>',
+    },
+    'operator()(args...)': {
+      type: 'R',
+      description: '调用 tryInvoke，失败时直接抛出 std::runtime_error',
+    },
+  }}
+/>
+
+## 异步与协程（`Async<T>`）
+
+`Reflect::Async<T>` 与 JavaScript 的 `Promise<T>` 双向无缝映射，同时实现了 C++20 协程 `promise_type` 与 `co_await` 协议：
+
+```cpp
+// 协程直接返回 Async<std::string>，在 JS 侧看到的就是标准 Promise<string>
+Reflect::Async<std::string> fetchGreeting(Reflect::Callable<Reflect::Async<std::string>(int)> jsFetcher) {
+    Expected<std::string> name = co_await jsFetcher.invokeAsync(1001);
+    if (!name) {
+        co_return unexpected(name.error()); // 自动 reject 对应的 JS Promise
+    }
+    co_return "Hello, " + *name;
+}
+```
+
+<TypeTable
+  type={{
+    'co_await asyncVal': {
+      type: 'Expected<T>',
+      description: '挂起当前协程直到异步状态完成，不抛异常而是恢复并返回 Expected<T>',
+    },
+    'asyncVal.then(callback)': {
+      type: 'void',
+      description: '注册完成回调 callback(Expected<T>)；若已完成则立即调用',
+    },
+    'asyncVal.ready() / asyncVal.get()': {
+      type: 'bool / Expected<T>',
+      description: '查询是否就绪 / 阻塞等待结果（请勿在 V8 主线程上对尚未完成的 JS Promise 调用阻塞 get()）',
+    },
+    'Async<T>::resolved([value]) / Async<T>::rejected(error)': {
+      type: 'static Async<T>',
+      description: '立即构造已完成或已拒绝的异步结果',
+    },
+    'makeAsync<T>()': {
+      type: 'std::pair<Async<T>, AsyncResolver<T>>',
+      description: '手动创建一对异步状态与解析器，可在后台线程稍后调用 resolver.resolve(val) 或 resolver.reject(err)',
+    },
+  }}
+/>
+
+## 访问 JS 对象与强类型接口（`ObjectRef` / `Proxy<I>`）
+
+当 JS 把一个普通对象或服务实例传给 C++ 时，C++ 侧可以用动态的 `ObjectRef` 或编译期强类型的 `Proxy<I>` 操作它：
+
+<TypeTable
+  type={{
+    'ObjectRef::has(key)': { type: 'Expected<bool>' },
+    'ObjectRef::get<T>(key) / getAsync<T>(key)': {
+      type: 'Expected<T> / Async<T>',
+      description: '读取属性并按 T 反序列化（get 需在 V8 线程，跨线程请用 getAsync）',
+    },
+    'ObjectRef::set(key, value)': { type: 'Expected<void>', description: '写入属性' },
+    'ObjectRef::call<R>(method, args...) / post(method, args...) / callAsync<R>(method, args...)': {
+      type: 'Expected<R> / Expected<void> / Async<R>',
+      description: '按方法名同步调用、单向投递或异步调用 JS 对象上的方法',
+    },
+    'Reflect::Interface<I> + Proxy<I>': {
+      type: '强类型远端代理',
+      description: '为 C++ 接口结构体特化 Reflect::Interface<I>（写法与 Class<T> 相同），即可用 proxy.call<&I::fn>(...)、proxy.callAsync<&I::fn>(...)、proxy.post<&I::fn>(...)、proxy.get<&I::field>()、proxy.set<&I::field>(val) 获得完整编译期类型推导',
+    },
+  }}
+/>
+
+## 归属上下文与底层编组
+
+<TypeTable
+  type={{
+    'ScopedOwnerPlugin(pluginName)': {
+      type: 'RAII 守卫',
+      description: '在当前线程作用域内设置 Reflect::currentOwnerPluginName()。在插件自建的后台线程上调用 EventBus 或导出共享对象/Callable 时，用它显式声明归属插件即可获得自动卸载清理',
+    },
+    'currentOwnerPluginName()': {
+      type: 'std::string',
+      description: '返回当前线程绑定的归属插件名；未设置时自动回退到 PluginManager::currentPlugin()，再回退到 "CloverCore"',
+    },
+    'toBridge(value) / fromBridge<T>(bridgeValue)': {
+      type: 'Expected<BridgeValue> / Expected<T>',
+      description: '在 C++ 值与跨语言中间表示 BridgeValue 之间手动编组（嵌套上限 MarshalContext::kMaxDepth = 64）',
+    },
+    'TypeId / typeIdOf<T>': {
+      type: 'std::uint64_t',
+      description: '基于编译期类型签名的 FNV-1a 64 位确定性类型标识，跨 DLL 边界保持一致',
+    },
+  }}
+/>
+
+## 错误处理与 BridgeErrorCode
+
+所有反射与跨语言调用错误都包装在 `CloverNT::Error` 中返回，其 `category` 为 `ErrorCategory::Event`，`code` 为 `Reflect::BridgeErrorCode` 的枚举值，且 `message` 会自动拼接完整的出错路径（如 `arg[0].items[2].count: integer out of target range`）：
+
+<TypeTable
+  type={{
+    'TypeMismatch (1000)': { type: 'BridgeErrorCode', description: '实际值的类型与目标 C++ / JS 类型不匹配' },
+    'ArityMismatch (1001)': { type: 'BridgeErrorCode', description: '实参个数少于必填参数个数，或定长元组/数组长度不一致' },
+    'MissingField (1002)': { type: 'BridgeErrorCode', description: '对象缺少必填的非 optional 字段' },
+    'IntegerOverflow (1003)': { type: 'BridgeErrorCode', description: '数值非整数、非有限数，或超出目标整数类型的表示范围' },
+    'EnumOutOfRange (1004)': { type: 'BridgeErrorCode', description: '枚举值超出有效范围' },
+    'CircularReference (1005)': { type: 'BridgeErrorCode', description: '对象图存在循环引用' },
+    'DepthExceeded (1006)': { type: 'BridgeErrorCode', description: '对象嵌套深度超过上限（64 层）' },
+    'ObjectRevoked (1007)': { type: 'BridgeErrorCode', description: '目标对象或 Callable 所属插件已卸载，句柄已被安全撤销' },
+    'BorrowExpired (1008)': { type: 'BridgeErrorCode', description: '同步借用租约（Borrowed<T>）已过期，禁止在原调用返回后继续访问' },
+    'ReadonlyViolation (1009)': { type: 'BridgeErrorCode', description: '尝试修改 const 对象属性、调用非 const 方法，或在只读/Monitor 事件上做可变绑定' },
+    'CrossThreadSyncCallForbidden (1010)': { type: 'BridgeErrorCode', description: '在非 V8 主线程上尝试同步调用有返回值的 JS 函数或同步读取 JS 属性' },
+    'PromiseReturnedToSyncCaller (1011)': { type: 'BridgeErrorCode', description: 'JS 函数返回了 Promise，但同步调用方期望立即拿到非 Async 值' },
+    'PermissionDenied (1012)': { type: 'BridgeErrorCode', description: '违反事件命名空间权限（如外部插件尝试 emit clovernt:* 或其他插件前缀的主题）' },
+    'MemberNotFound (1013)': { type: 'BridgeErrorCode', description: '访问的属性或方法在目标反射类/JS 对象上不存在，或没有匹配的重载' },
+    'ExecutionFailed (1014)': { type: 'BridgeErrorCode', description: '目标回调执行过程中抛出异常或底层状态为空' },
+  }}
+/>

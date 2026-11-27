@@ -2,7 +2,6 @@
 title: Kernel.hpp
 description: CloverNT::Runtime::Kernel 命名空间
 icon: Braces
-status: wip
 ---
 
 <PrivateNotice />
@@ -34,31 +33,31 @@ using namespace CloverNT::Runtime::Kernel;
 
 模板参数 `Sig` 是被挂钩函数的签名，形如 `int(int, const char*)`。
 
-这个类只移动不复制，析构时自动卸载。
+内核会一直往这个对象里的原函数槽写链里的下一个函数，所以它**不能复制，也不能移动**，装在哪里就得一直待在哪里。析构时自动卸载。
 
 <TypeTable
   type={{
-    'InlineHook<Sig>::install': {
-      type: 'static InlineHook install(std::uintptr_t target, Sig* detour) noexcept',
-      description: '在目标地址安装 hook',
+    'InlineHook<Sig>(target, detour, priority)': {
+      type: 'InlineHook(std::uintptr_t target, Sig* detour, std::int32_t priority = 0) noexcept',
+      description: '在目标地址安装 hook，原地构造',
       parameters: [
         { name: 'target', description: '被挂钩函数的地址' },
         { name: 'detour', description: '替换函数，必须是普通函数指针' },
+        { name: 'priority', description: '在链里的先后，数值小的先执行，规则同 CloverHookInline' },
       ],
-      returns: '失败时返回的对象 valid() 为 false，不会抛异常',
+      returns: '失败时 valid() 为 false，不会抛异常',
     },
-    'InlineHook<Sig>::installImport': {
-      type: 'static InlineHook installImport(const char* module, const char* symbol, Sig* detour) noexcept',
-      description: '改写导入表，语义同 CloverHookImport',
-      returns: '失败时 valid() 为 false',
+    'InlineHook<Sig>::install': {
+      type: 'static InlineHook install(std::uintptr_t target, Sig* detour, std::int32_t priority = 0) noexcept',
+      description: '等价于构造函数。返回的是纯右值，可以直接用来初始化变量',
     },
     'InlineHook<Sig>::original': {
       type: 'template <typename... Args> auto original(Args&&... args) const',
-      description: '调用被替换的原函数',
+      description: '调用链里的下一个函数，没有别的 hook 时就是原函数',
     },
     'InlineHook<Sig>::originalFn': {
       type: 'Sig* originalFn() const noexcept',
-      description: '取原函数指针本身',
+      description: '取下一个函数的指针。链会变，所以用的时候再取，不要缓存',
     },
     'InlineHook<Sig>::reset': {
       type: 'void reset() noexcept',
@@ -75,31 +74,70 @@ using namespace CloverNT::Runtime::Kernel;
 using Target = int(int);
 
 // detour 必须是普通函数，不能捕获状态
-InlineHook<Target> gHook;
+std::optional<InlineHook<Target>> gHook;
 
 int myDetour(int value) {
     if (value < 0) {
         return 0;               // 直接短路，不调用原函数
     }
-    return gHook.original(value);
+    return gHook->original(value);
 }
 
 void install() {
-    gHook = InlineHook<Target>::install(moduleBase("QQNT.dll") + 0x1234, myDetour);
-    if (!gHook) {
+    gHook.emplace(moduleBase("QQNT.dll") + 0x1234, myDetour);
+    if (!*gHook) {
         logError("demo", "install failed");
     }
 }
 ```
 
+要晚一点再装，就像上面这样用 `std::optional` 的 `emplace` 原地构造。
+
+`auto hook = hookInline(target, myDetour);` 这样直接初始化也可以，但 `gHook = hookInline(...)` 这种赋值编译不过，因为它要把 hook 挪到别处。
+
 <Callout type="warn">
-  `detour` 必须是普通函数指针，带捕获的 lambda 转不过去。  
+  `detour` 必须是普通函数指针，带捕获的 lambda 转不过去。
   需要捕获状态请用下面的 `Detour`。
 </Callout>
 
+## ImportHook
+
+`CloverHookImport` 的封装，改写的是导入表项而不是函数入口。其余和 `InlineHook` 一样：不能复制也不能移动，析构时自动卸载，`detour` 必须是普通函数指针。
+
+<TypeTable
+  type={{
+    'ImportHook<Sig>(module, importModule, symbol, detour, priority)': {
+      type: 'ImportHook(const char* module, const char* importModule, const char* symbol, Sig* detour, std::int32_t priority = 0) noexcept',
+      description: '改写 module 导入表里来自 importModule 的 symbol，参数含义同 CloverHookImport',
+      returns: '失败时 valid() 为 false',
+    },
+    'ImportHook<Sig>::install': {
+      type: 'static ImportHook install(const char* module, const char* importModule, const char* symbol, Sig* detour, std::int32_t priority = 0) noexcept',
+      description: '等价于构造函数，返回纯右值',
+    },
+    'original / originalFn / reset / valid': {
+      type: '同 InlineHook',
+      description: '调用或取链里的下一个函数、提前卸载、判断是否安装成功',
+    },
+  }}
+/>
+
+```cpp title="示例"
+std::optional<ImportHook<int(int)>> gHook;
+
+int myDetour(int value) {
+    return gHook->original(value);
+}
+
+void install() {
+    // 改 QQNT.dll 的导入表，拦它对 other.dll!SomeExport 的调用
+    gHook.emplace("QQNT.dll", "other.dll", "SomeExport", myDetour);
+}
+```
+
 ## Detour
 
-`Detour` 接受任意可调用对象，包括带捕获的 lambda。
+`Detour` 接受任意可调用对象，包括带捕获的 lambda。它的原函数槽在堆上的状态对象里，所以 `Detour` 本身可以随意移动。
 
 代价是它需要一个静态的跳板入口。内部为每个签名类型维护一个 64 槽的跳板池，`install` 时分配一个，`reset` 时归还。
 
@@ -113,11 +151,12 @@ detour 的调用签名和 `InlineHook` 不同，第一个参数是原函数的�
 <TypeTable
   type={{
     'Detour<Sig>::install': {
-      type: 'template <typename D> static Detour install(std::uintptr_t target, D&& detour)',
+      type: 'template <typename D> static Detour install(std::uintptr_t target, D&& detour, std::int32_t priority = 0)',
       description: '安装一个带状态的 hook',
       parameters: [
         { name: 'target', description: '被挂钩函数的地址，传 0 直接返回无效对象' },
         { name: 'detour', description: '任意可调用对象，签名为 R(Original&, Args...)' },
+        { name: 'priority', description: '同 InlineHook' },
       ],
       returns: '槽位耗尽或底层安装失败时返回的对象 valid() 为 false',
     },
@@ -130,7 +169,7 @@ detour 的调用签名和 `InlineHook` 不同，第一个参数是原函数的�
       description: '同样有 explicit operator bool',
     },
     hookDetour: {
-      type: 'template <typename Sig, typename D> Detour<Sig> hookDetour(std::uintptr_t target, D&& detour)',
+      type: 'template <typename Sig, typename D> Detour<Sig> hookDetour(std::uintptr_t target, D&& detour, std::int32_t priority = 0)',
       description: 'Detour::install 的自由函数写法',
     },
   }}
@@ -161,7 +200,7 @@ auto hook = hookDetour<int(int)>(target, [counter](auto& original, int value) {
   type={{
     'Original<R(Args...)>::operator()': {
       type: 'auto operator()(Args... args) const -> R',
-      description: '调用原函数',
+      description: '调用链里的下一个函数，没有别的 hook 时就是原函数',
     },
     'Original<R(Args...)>::get': {
       type: 'Pointer get() const noexcept',
@@ -175,12 +214,12 @@ auto hook = hookDetour<int(int)>(target, [counter](auto& original, int value) {
 <TypeTable
   type={{
     hookInline: {
-      type: 'template <typename Sig> InlineHook<Sig> hookInline(std::uintptr_t target, Sig* detour) noexcept',
+      type: 'template <typename Sig> InlineHook<Sig> hookInline(std::uintptr_t target, Sig* detour, std::int32_t priority = 0) noexcept',
       description: '等价于 InlineHook<Sig>::install',
     },
     hookImport: {
-      type: 'template <typename Sig> InlineHook<Sig> hookImport(const char* module, const char* symbol, Sig* detour) noexcept',
-      description: '等价于 InlineHook<Sig>::installImport',
+      type: 'template <typename Sig> ImportHook<Sig> hookImport(const char* module, const char* importModule, const char* symbol, Sig* detour, std::int32_t priority = 0) noexcept',
+      description: '等价于 ImportHook<Sig>::install',
     },
   }}
 />
@@ -233,8 +272,8 @@ auto hook = hookDetour<int(int)>(target, [counter](auto& original, int value) {
   返回值必须接住。
 
   ```cpp
-  onEvent("CloverNT.PacketSend", myCallback);             // 临时对象立刻析构，订阅失效
-  auto sub = onEvent("CloverNT.PacketSend", myCallback);  // 正确
+  onEvent("packet::sso::send", myCallback);             // 临时对象立刻析构，订阅失效
+  auto sub = onEvent("packet::sso::send", myCallback);  // 正确
   ```
 
   这两个函数都标了 `nodiscard`，编译器会给警告。

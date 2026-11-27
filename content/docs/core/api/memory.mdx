@@ -2,7 +2,6 @@
 title: Memory
 description: 模块、特征码、内存读写、补丁与 Hook
 icon: MemoryStick
-status: wip
 ---
 
 用法讲解在[内存与特征码](/docs/core/guides/memory)和[挂钩函数](/docs/core/guides/hooking)。
@@ -72,7 +71,7 @@ status: wip
   type={{
     'findModule(moduleName = {})': {
       type: 'Expected<Module>',
-      description: '按子串匹配名字找已加载的模块，不传名字会返回主程序。找不到返回 ModuleNotFound',
+      description: '寻找已加载的模块，不传名字会返回主程序，找不到返回 ModuleNotFound。Windows 上按模块名匹配（同 GetModuleHandle，不区分大小写），Linux 上按照已加载对象路径的子串匹配，取第一个命中的',
     },
     'enumerateModules()': { type: 'std::vector<Module>' },
   }}
@@ -197,7 +196,7 @@ status: wip
   type={{
     ResourceOptions: {
       type: 'struct { std::weak_ptr<Plugin::Plugin> owner; }',
-      description: '所有者。不传时取当前插件，只在 load() / unload() 期间有值',
+      description: '所有者。不传时取 PluginManager::currentPlugin()：load() / unload() 期间是这个插件，别处是 CloverCore。',
     },
     'createPatch(address, bytes, options = {})': {
       type: 'Expected<PatchHandle>',
@@ -225,22 +224,18 @@ status: wip
   type={{
     Options: {
       type: 'struct { std::weak_ptr<Plugin::Plugin> owner; int priority; }',
-      description: 'owner 不传时取当前插件。priority 目前只是被保存，没有参与排序，import hook 也会忽略它',
+      description: 'owner 不传时的规则同 ResourceOptions。priority 默认 0，决定同一个目标上多个 hook 的先后：数值小的先执行，相同的按安装先后。',
     },
     Handle: {
       type: 'class',
       description: '资源句柄的基类。只能移动。析构时调用 remove()',
     },
-    'Handle::enable() / disable()': { type: 'Expected<void>', description: 'disable 暂时移除掉，资源仍登记着，可以再 enable' },
-    'Handle::remove()': { type: 'Expected<void>', description: '永久卸载，会等正在执行的 detour 退出' },
+    'Handle::enable() / disable()': { type: 'Expected<void>', description: 'disable 暂时移除掉，资源仍登记着，可以再 enable。重新 enable 的 hook 排到同优先级的最后' },
+    'Handle::remove()': { type: 'Expected<void>', description: '永久卸载，会等其他线程上正在执行的 detour 退出' },
     'Handle::isEnabled()': { type: 'bool' },
     'Handle::id() / operator bool': { type: 'ResourceId / explicit bool' },
   }}
 />
-
-<Callout type="error">
-  `priority` 不参与排序是一个BUG。
-</Callout>
 
 ### 句柄类型
 
@@ -248,7 +243,7 @@ status: wip
   type={{
     'InlineHandle<Sig>': {
       type: 'class',
-      description: '强类型的 inline hook 句柄。比 Handle 多一个 original()，返回原函数的裸指针，没有安装成功时是 nullptr。成员 FnPtr 是目标函数的指针类型',
+      description: '强类型的 inline hook 句柄。比 Handle 多一个 original()，返回链里下一个函数的裸指针（没有别的 hook 时就是原函数），没有安装成功时是 nullptr。成员 FnPtr 是目标函数的指针类型',
     },
     'ImportHandle<Sig>': {
       type: 'class',
@@ -256,7 +251,7 @@ status: wip
     },
     'OriginalFunction<Sig>': {
       type: 'class',
-      description: '在 detour 里回到原逻辑的入口，operator() 的参数和目标函数一致。原函数指针为空时不会崩溃，返回 R{} 或者什么都不做。get() 取裸指针',
+      description: '在 detour 里调用链里下一个函数的入口，没有别的 hook 时就是原函数。operator() 的参数和目标函数一致。指针为空时不会崩溃，返回 R{} 或者什么都不做。get() 取裸指针',
     },
   }}
 />
@@ -281,7 +276,7 @@ status: wip
     },
     'Inline::create(target, detour, options = {})': {
       type: 'Expected<InlineHandle<...>>',
-      description: '签名从 detour 推导。detour 必须有具体的签名，泛型 lambda 推不出来',
+      description: '签名从 detour 推导，其余参数必须写具体类型。第一个参数写成 auto& 时必须显式写返回类型（比如 -> int），否则可能推出错误的签名，而且编译不一定报错。拿不准就显式写 Sig',
     },
     'Inline::createMember<MemFn>(detour, options = {})': {
       type: 'Expected<InlineHandle<R(C*, Args...)>>',
@@ -293,7 +288,7 @@ status: wip
     },
     'Import::create<Sig>(moduleName, importModule, functionName, detour, options = {})': {
       type: 'Expected<ImportHandle<Sig>>',
-      description: '改写 moduleName 的导入表里来自 importModule 的 functionName。importModule 和 functionName 不能为空。priority 对它无效',
+      description: '改写 moduleName 的导入表里来自 importModule 的 functionName。importModule 和 functionName 不能为空。同一个导入项上的 import hook 组成一条链（包括 raw 插件通过 CloverHookImport 装的），按 priority 排序。Linux 上改写的是 GOT，只按 moduleName 和 functionName 定位，importModule 不参与',
     },
   }}
 />

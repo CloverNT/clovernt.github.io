@@ -1,0 +1,184 @@
+---
+title: 主题与界面接管
+description: 给 CloverNT 的页面换皮，或者用自己的界面替换 QQ 设置窗口里的 CloverNT
+icon: Palette
+status: new
+---
+
+想让 CloverNT 的页面配合你的主题，按改动从小到大有三种做法：
+
+1. **换皮**：保留 CloverNT 的页面，用 CSS 覆盖它的变量和类名。
+2. **自己做页面**：用 [`runtime`](/docs/core/js-api/runtime)、[`fonts`](/docs/core/js-api/fonts) 和[设置页接口](/docs/core/js-api/settings)取数据、执行操作，界面完全自己画。
+3. **接管入口**：用 `ui.mount` 把 CloverNT 的面板放进你自己的容器，用 `ui.setHost` 让 QQ 设置窗口不再显示 CloverNT。
+
+这些接口只在 QQ 自己页面的渲染进程（`rendererEntry`）里可用。它们都不包含敏感接口和完整性保护的开关；需要开发者选项时，挂载 CloverNT 自己的 `"developer"` 页面。
+
+## 样式约定
+
+CloverNT 的样式表是 `<style id="clovernt-ui-styles">`，在 QQ 设置窗口里、或者第一次调用 `ui.mount()` 时插入 `<head>`。
+
+### 变量
+
+这些变量的声明没有特异性，主题写任何选择器都能覆盖：
+
+```css
+body {
+    --clovernt-radius-card: 4px;
+    --clovernt-card-padding: 12px;
+}
+body[q-theme="dark"] {
+    --clovernt-ok-bg: rgba(21, 209, 115, 0.24);
+}
+```
+
+| 变量 | 默认值 | 用在 |
+| --- | --- | --- |
+| `--clovernt-radius-card` | 8px | 卡片、提示块、空状态、插件格子和插件项 |
+| `--clovernt-radius-control` | 4px | 输入框、图标按钮、菜单项 |
+| `--clovernt-radius-pill` | 16px | 下拉框、特性开关 |
+| `--clovernt-radius-menu` | 8px | 下拉菜单 |
+| `--clovernt-page-padding` | 16px 20px 20px | 页面内边距 |
+| `--clovernt-group-gap` | 16px | 分组之间 |
+| `--clovernt-card-padding` | 16px | 卡片左右内边距，导航行和分隔线随它对齐 |
+| `--clovernt-row-padding` | 12px | 行的上下内边距 |
+| `--clovernt-text-title`、`-body`、`-small`、`-caption` | 16、14、13、12px | 字号 |
+| `--clovernt-ok-bg`、`--clovernt-warn-bg`、`--clovernt-error-bg` | 随明暗主题 | 状态底色，深色值写在 `body[q-theme="dark"]` 上 |
+
+颜色直接用 QQ 自己的主题变量，比如 `--text_primary`、`--bg_middle_light`、`--border_standard`、`--brand_standard`。主题改了这些变量，CloverNT 的页面跟着变。
+
+### 类名
+
+| 类名 | 是什么 |
+| --- | --- |
+| `clovernt-panel` | 面板根节点 |
+| `clovernt-page` | 页面根节点 |
+| `clovernt-group` | 分组：`__head` 里有 `__title` 和 `__extra`，下面是一张 `clovernt-card`，最后是 `__note` |
+| `clovernt-card` | 卡片，里面放若干行 |
+| `clovernt-row` | 一行设置：`__lead`、`__main`（含 `__title`、`__tip`）、`__tail`；能点开下一级的行另有 `clovernt-row--nav` |
+| `clovernt-dropdown`、`clovernt-menu` | 下拉框和它弹出的菜单 |
+| `clovernt-chip` | 筛选和特性开关用的小按钮，选中时带 `is-active` |
+| `clovernt-input`、`clovernt-select` | 输入框和原生下拉框 |
+| `clovernt-alert` | 提示；`clovernt-alert--block` 是整块的 |
+| `clovernt-empty` | 空状态 |
+| `clovernt-tag` | 标签 |
+| `clovernt-icon-btn` | 图标按钮 |
+| `clovernt-plugin-cell` | 概览里的插件格子 |
+| `clovernt-plugin-item` | 插件管理里的一项，带 `data-plugin`（插件 id） |
+| `clovernt-nav-item`、`clovernt-setting-title`、`clovernt-host-wrapper` | CloverNT 加进 QQ 设置窗口的导航项、标题栏和内容区 |
+| `clovernt-about` | 关于页；挂载时 QQ 的关于页容器带 `clovernt-about-mounted` |
+
+### 页面属性
+
+每个页面的根节点带 `data-clovernt-page`，取值是 `overview`、`plugins`、`fonts`、`developer` 或 `page`。插件设置页另有 `data-clovernt-page-id`，值是页面 id：
+
+```css
+[data-clovernt-page="plugins"] .clovernt-plugin-item {
+    padding-block: 8px;
+}
+[data-clovernt-page-id="Greeting:settings"] .clovernt-card {
+    border: 1px solid var(--border_standard);
+}
+```
+
+### 覆盖规则
+
+CloverNT 的规则没有放进 cascade layer。QQ 自带一份不分层的全局样式，会把 `div`、`span`、`p` 这些元素的外边距、内边距、边框和字号全部清零；CloverNT 的规则一旦分层，就会全部输给它。
+
+所以覆盖 CloverNT 的类名时，按普通 CSS 的规则来：
+
+- 特异性相同时，后出现的规则胜出。CloverNT 的样式表可能比你的晚插入，最稳的做法是加一层前缀，例如 `.clovernt-panel .clovernt-card`。
+- 能用变量解决的，优先改变量。
+- 有几条规则用了 `!important`：`[data-clovernt-hidden]` 和 `.clovernt-panel [hidden]` 用来隐藏元素，另外几条在 CloverNT 显示时取消 QQ 导航项的选中样式。不要去覆盖它们。
+
+## 在自己的容器里显示面板
+
+`ui.mount(container, options?)` 把 CloverNT 的设置面板放进 `container`，返回一个句柄。
+
+它在 QQ 的任何窗口里都能用，不限于设置窗口。
+
+```ts
+import { cloverntRenderer } from '@clovernt/sdk';
+
+const panel = cloverntRenderer.ui.mount(container, { route: 'plugins' });
+```
+
+- `route` 和 [`openSettings`](/docs/core/js-api/settings) 的参数一样：`"overview"`（默认）、`"plugins"`、`"fonts"`、`"developer"`、页面 id 或插件名。开发者模式没开时，`"developer"` 会显示概览。
+- `container` 同时是滚动容器，给它定好高度和 `overflow: auto`。
+- 面板没有标题栏和返回按钮，用句柄的 `title`、`canGoBack` 和 `back()` 自己画。
+- 用完调用 `dispose()`，面板会从容器里移除，不再监听数据变化。
+- `container` 不是元素、`route` 不是字符串时抛出 `TypeError`。
+
+<TypeTable
+  type={{
+    title: { type: 'string', description: '当前页面的标题' },
+    canGoBack: { type: 'boolean', description: '当前页面是否盖在另一个页面上面；为 true 时应显示返回按钮' },
+    route: { type: 'string', description: '重新打开当前页面用的目标：overview、plugins、fonts、developer 或页面 id' },
+    'back()': { type: 'void', description: '关闭当前页面，回到下面那一页' },
+    'navigate(target)': { type: 'void', description: '显示另一个目标，规则同 route' },
+    'onChange(listener)': { type: '() => void', description: '显示的页面变化后调用 listener，返回取消监听的函数' },
+    'dispose()': { type: 'void', description: '把面板从容器里移除。之后再调用 back()、navigate() 不会有效果' },
+  }}
+/>
+
+## 接管设置入口
+
+`ui.setHost(host, options?)` 让你的主题来显示 CloverNT 的设置。
+
+设置之后：
+
+- QQ 设置窗口里 CloverNT 的导航项、放进侧边栏的插件页、标题栏和内容区全部撤下，QQ 自己的页面照常显示。
+- `ui.openSettings(target)` 和 `openCloverSettings(target)` 改为调用 `host.open(target)`，并返回 `true`。设置宿主之前就请求过的目标，会在设置时交给 `host.open`。
+- QQ 设置窗口里没有了 CloverNT 的入口，主题要自己提供一个，比如一个调用 `ui.openSettings()` 的按钮。
+- 放进侧边栏的插件页（`placement: "sidebar"`）由主题自己列出：用 `getSettingsPages()` 和 `onSettingsPagesChange()` 拿到页面，再用页面 id 挂载。
+- `about: false` 时，CloverNT 不再替换「关于 QQ」页，QQ 原来的内容回来。默认是 `true`，每次调用都会重新设置。
+- `ui.setHost(null)` 把 CloverNT 还给 QQ 设置窗口。
+
+<Callout type="warn">
+  开发者模式要在 CloverNT 的「关于 QQ」页里连点版本号才能开启。传了 `about: false` 之后，还没开启开发者模式的用户就打不开开发者选项了。
+</Callout>
+
+`setHost` 只影响调用它的窗口，后调用的覆盖先调用的。你的 `rendererEntry` 会在 QQ 的每个窗口里执行，在顶层调用一次即可覆盖设置窗口。`host` 不是 `null` 也没有 `open` 方法、或者 `about` 不是布尔值时，抛出 `TypeError`。
+
+## 示例
+
+用一个覆盖层显示 CloverNT 的设置，自己画标题栏：
+
+```ts title="src/renderer.ts"
+import { cloverntRenderer, type CloverPanelHandle } from '@clovernt/sdk';
+
+const { ui } = cloverntRenderer;
+
+const overlay = document.createElement('div');
+overlay.className = 'my-theme-settings';
+overlay.innerHTML = '<header><button class="back">返回</button><h1></h1><button class="close">关闭</button></header><main></main>';
+const title = overlay.querySelector('h1')!;
+const back = overlay.querySelector<HTMLButtonElement>('.back')!;
+const content = overlay.querySelector('main')!; // 给它定高度和 overflow: auto，面板在里面滚动
+
+let panel: CloverPanelHandle | undefined;
+
+function syncHeader() {
+    title.textContent = panel?.title ?? '';
+    back.hidden = !panel?.canGoBack;
+}
+
+back.onclick = () => panel?.back();
+overlay.querySelector<HTMLButtonElement>('.close')!.onclick = () => {
+    panel?.dispose();
+    panel = undefined;
+    overlay.remove();
+};
+
+ui.setHost({
+    open(target) {
+        if (panel) {
+            panel.navigate(target);
+        } else {
+            document.body.append(overlay);
+            panel = ui.mount(content, { route: target });
+            panel.onChange(syncHeader);
+        }
+        syncHeader();
+    },
+});
+```

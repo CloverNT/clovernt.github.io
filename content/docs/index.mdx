@@ -3,7 +3,6 @@ title: CloverNT 文档
 description: 面向 QQNT 的现代插件开发平台
 icon: BookOpen
 full: true
-status: wip
 ---
 
 import { Cpu, Puzzle } from 'lucide-react';
@@ -37,13 +36,13 @@ QQNT 是腾讯 QQ 的跨端架构，桌面端的前端是 Electron。CloverNT �
 - **CloverCore** 是开源的插件框架，由 CloverLoader 加载，再由它去加载 `plugins/` 下的插件。
 
 ```text
-CloverLoader  ──启动 QQ、注入运行时──▶  CloverLoader.dll
-                                          │ 加载
-                                          ▼
-                                     CloverCore
-                                          │ 加载
-                                          ▼
-                                 你的 native / js 插件
+CloverLoader  ──启动 QQ、注入运行时──▶  CloverLoader.dll / libCloverLoader.so
+                                                      │ 加载
+                                                      ▼
+                                                 CloverCore
+                                                      │ 加载
+                                                      ▼
+                                             你的 native / js 插件
 ```
 
 大多数人只需要关心 CloverCore。CloverLoader 的 SDK 是给要绕开 CloverCore、直接对接运行时的人准备的。

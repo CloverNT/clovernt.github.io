@@ -2,10 +2,9 @@
 title: CloverCore
 description: 面向 QQNT 的 Native / JavaScript 插件开发框架
 icon: Puzzle
-status: wip
 ---
 
-import { Blocks, Braces, Compass, Library, Rocket } from 'lucide-react';
+import { Blocks, Braces, Compass, Library, Palette, Rocket, Settings } from 'lucide-react';
 
 CloverCore 是一个面向QQNT的插件加载框架，他提供了高层的高级API，并支持你使用C++和JavaScript两种语言编写插件。
 
@@ -17,7 +16,7 @@ CloverCore 是一个面向QQNT的插件加载框架，他提供了高层的高�
 
 ### 完善的 C++ ↔ JavaScript 的互作体系
 
-通过使用[Alka](https://github.com/SingerBallad/Alka)这一声明式 C++ ↔ V8 绑定库，C++与Javascript的调用和类型可直接方便的互通，并且自动生成 TypeScript 的类型声明。
+结合声明式 C++ ↔ V8 绑定库 [Alka](https://github.com/SingerBallad/Alka) 与零宏编译期反射引擎 `CloverNT::Reflect`，聚合体、共享对象、跨语言函数与 `Promise` / 协程可以在单一事件总线上直接互通，并自动生成与 C++ 同步的 TypeScript 类型声明。
 
 ### 底层操作也要变得Modern！
 
@@ -30,7 +29,7 @@ CloverCore是一个类型为`raw`的插件，直接被CloverLoader加载，之�
 换句话说，CloverCore是一个夹在用户插件和最底层组件之间的胶水层，提供了一个更现代化的插件开发体验。
 
 <Callout type="info">
-  CloverCore 强制依赖 CloverLoader。  
+  CloverCore 强制依赖 CloverLoader。
   CloverLoader 不公开发布，请自行寻找。
 </Callout>
 
@@ -57,9 +56,11 @@ CloverCore是一个类型为`raw`的插件，直接被CloverLoader加载，之�
 
 <Cards>
   <Card icon={<Rocket />} title="安装与部署" href="/docs/core/getting-started/installation" description="所有用户都需要了解的内容"/>
+  <Card icon={<Settings />} title="CloverNT 设置界面" href="/docs/core/getting-started/settings-ui" description="在 QQ 设置里管理插件、调整字体、开启开发者选项"/>
   <Card icon={<Compass />} title="进阶指南" href="/docs/core/guides/events" description="深入了解 CloverCore 的高级用法"/>
   <Card icon={<Library />} title="C++ API 参考" href="/docs/core/api" description="C++ 插件开发应参阅的API参考文档"/>
   <Card icon={<Library />} title="JavaScript SDK" href="/docs/core/js-api" description="开始使用 JavaScript SDK 开发插件"/>
+  <Card icon={<Palette />} title="主题与界面接管" href="/docs/core/js-api/theming" description="给 CloverNT 的页面换皮，或用自己的界面接管设置入口"/>
 </Cards>
 
 ## 许可

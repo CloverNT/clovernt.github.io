@@ -2,7 +2,6 @@
 title: 安装与部署
 description: 部署CloverCore，然后让他跑起来
 icon: Download
-status: wip
 ---
 
 部署 CloverCore 很简单，把他放在 CloverLoader 的插件目录里就行。
@@ -12,19 +11,24 @@ status: wip
 ## 前置条件
 
 <Callout type="warn">
-  CloverCore 依赖 CloverLoader，必须先装好 CloverLoader 。  
+  CloverCore 依赖 CloverLoader，必须先装好 CloverLoader 。
   CloverLoader 不公开发布，请自行寻找。
 </Callout>
 
-CloverLoader 装好之后，你的目录里会有 `CloverLoader(.exe/.so)` 和 `CloverLoader.dll`。
+CloverLoader 装好之后，目录里包含启动器和注入运行时两个文件：
 
-CloverLoader 的默认插件目录是与 `CloverLoader.dll` 同级的 `plugins/` 。
+- Windows：`CloverLoader.exe` 与 `CloverLoader.dll`
+- Linux：`CloverLoader` 与 `libCloverLoader.so`
 
-如果你要更改这个行为，你可以设置 `CLOVERNT_PLUGINS_DIR` 这个环境变量。
+首次运行后，运行时还会在同目录下自动创建加密数据库 `CloverLoader.dat`，用来保存敏感接口与安全保护的开关状态。
+
+CloverLoader 的默认插件目录是与 `CloverLoader.dll` / `libCloverLoader.so` 同级的 `plugins/`。
+
+如果你要更改这个位置，可以设置环境变量 `CLOVERNT_PLUGINS_DIR`。
 
 ## 获取 CloverCore
 
-你可以在此处获取: 
+你可以在此处获取:
 
 - 在 [Releases](https://github.com/CloverNT/CloverCore/releases) 获取一些可能并不稳定的稳定版
 - 在 [Actions](https://github.com/CloverNT/CloverCore/actions) 里最近一次成功构建的开发版
@@ -32,7 +36,7 @@ CloverLoader 的默认插件目录是与 `CloverLoader.dll` 同级的 `plugins/`
 从 Actions 下载需要登录 GitHub。
 
 <Callout type="info">
-  "稳定版" 与 "开发版" 主要的差异在发版时间间隔上，与是否稳定没有直接关联。  
+  "稳定版" 与 "开发版" 主要的差异在发版时间间隔上，与是否稳定没有直接关联。
   不排除发生 "开发版比稳定版稳定" 这种 MIUI 行为的可能性。
 </Callout>
 
@@ -59,7 +63,13 @@ CloverLoader 的默认插件目录是与 `CloverLoader.dll` 同级的 `plugins/`
 <Files>
   <Folder name="plugins" defaultOpen>
     <Folder name="CloverCore" defaultOpen>
-      <Folder name="framework" />
+      <Folder name="framework" defaultOpen>
+        <Folder name="assets" />
+        <Folder name="sdk" />
+        <File name="clovernt-main.js" />
+        <File name="clovernt-preload.js" />
+        <File name="clovernt-renderer.js" />
+      </Folder>
       <File name="clover.json" />
       <File name="CloverCore.dll" />
     </Folder>
@@ -68,33 +78,89 @@ CloverLoader 的默认插件目录是与 `CloverLoader.dll` 同级的 `plugins/`
 
 Linux 下的动态库叫 `CloverCore.so`（没有 `lib` 前缀），目录结构是一样的。
 
-`framework/` 要跟着一起放：JS 插件用的 preload 脚本就是 `framework/clovernt-preload.js`，CloverCore 按自己所在的目录去找它。只装 native 插件的话用不到它，但也没必要删。
+`framework/` 目录必须完整保留：其中包含主进程桥 `clovernt-main.js`、preload 脚本 `clovernt-preload.js`、设置面板渲染脚本 `clovernt-renderer.js`、界面静态资源 `assets/` 以及类型与运行时代理 `sdk/`。
+
+改过字体设置之后，`CloverCore/` 下还会多出 `config/ui.json`，里面是 CloverNT 的界面设置。升级 CloverCore 时保留它，设置就不会丢。
 
 </Step>
 <Step>
 
 ### 启动
 
-运行 CloverLoader，它会拉起 QQ，并把 CloverCore 加载进去。
+运行 `CloverLoader`，它会拉起 QQ，并把运行时与 CloverCore 加载进去。
 
-如果是第一次启动，建议给 `CloverLoader` 添加 `--console` 的参数或在配置文件内开启控制台日志。
+如果是第一次启动，建议给 `CloverLoader` 添加 `--console` 参数，或在同目录的 `config.toml` 中开启控制台日志转发，方便观察加载情况和排查故障。
 
-控制台的日志在很多时候都很有用，例如故障排除。
+常用命令行参数如下：
+
+```bash
+# 开启控制台日志转发
+CloverLoader --console
+
+# 指定 QQ 路径、附加环境变量，并在 `--` 之后向 QQ 透传启动参数（例如 Linux Wayland）
+CloverLoader -t /usr/bin/qq --env ELECTRON_OZONE_PLATFORM_HINT=wayland --console -- --ozone-platform-hint=auto
+```
+
+<TypeTable
+  type={{
+    '-h, --help': {
+      type: 'flag',
+      description: '打印命令行帮助并退出',
+    },
+    '-t, --target <path>': {
+      type: 'string',
+      description: '指定 QQ 可执行文件路径；省略时自动探测（Windows 读卸载注册表，Linux 查找 /usr/bin/qq）',
+    },
+    '-m, --module <path>': {
+      type: 'string',
+      description: '指定要注入的运行时动态库路径；省略时取当前工作目录下的 CloverLoader.dll / libCloverLoader.so',
+    },
+    '--console': {
+      type: 'flag',
+      description: '将注入进程的日志与标准输出转发到当前终端，并等待 QQ 进程退出',
+    },
+    '--env <KEY=VALUE>': {
+      type: 'string（可重复）',
+      description: '为 QQ 进程设置额外的环境变量，叠加在当前父进程环境之上',
+    },
+    '-- <args...>': {
+      type: '位置参数',
+      description: '双横线之后的所有参数原样追加给 QQ 进程',
+    },
+  }}
+/>
+
+如果不想每次敲命令行参数，可以在 `CloverLoader` 同目录下放一份 `config.toml`（命令行参数优先级高于配置文件）：
+
+```toml title="config.toml"
+[loader]
+# target = "/usr/bin/qq"
+# module = "CloverLoader.dll"
+console = true
+wait_for_key = false    # 启动后暂停等待按键再恢复进程（便于附加调试器）
+log_level = "info"       # debug | info | warning | error | fatal
+args = []                # 追加给 QQ 的启动参数
+
+# [loader.env]
+# ELECTRON_OZONE_PLATFORM_HINT = "wayland"
+
+[runtime]
+packet_log = false       # 打印网络包收发摘要
+```
 
 </Step>
 <Step>
 
 ### 确认加载成功
 
-如果一切正常，CloverLoader就会尝试加载CloverCore。
-
-如果出现了如下类似的日志：
+如果看到了类似下面的日志：
 
 ```text
-loaded raw plugin: <你的路径>/plugins/CloverCore/CloverCore.dll
+[12:30:44.910 INF] [Storage] Loading runtime data...
+[12:30:44.925 INF] [RawPluginLoader] loaded raw plugin: <你的路径>/plugins/CloverCore/CloverCore.dll
 ```
 
-那么 CloverCore 就成功的被加载了。
+说明 CloverLoader 已经成功加载了 CloverCore（若曾在「开发者选项」中解锁过敏感 API 或关闭了完整性保护，启动时还会额外打印一条黄色 `WRN` 安全提醒）。
 
 之后的日志会出现 CloverCore 自己的汇总，大致是这样：
 
@@ -104,7 +170,11 @@ loaded raw plugin: <你的路径>/plugins/CloverCore/CloverCore.dll
 [12:30:45.131 INF] [CloverCore] Loaded 1 plugin(s).
 ```
 
-插件是在 Node 环境就绪之后才开始加载的，不是 QQ 一启动就加载，所以这几行会比第一行晚出现一会儿。
+插件是在 Node 环境就绪之后才开始加载的，不是 QQ 一启动就加载，所以这几行会比前面晚出现一会儿。
+
+最后打开 QQ 的设置窗口，左侧导航最下面会多出 **CloverNT** 一项，说明 CloverNT 的界面也加载好了。
+
+界面怎么用，请参考 [CloverNT 设置界面](/docs/core/getting-started/settings-ui)。
 
 </Step>
 </Steps>
@@ -146,9 +216,18 @@ CloverCore 遇到问题插件会报告错误并跳过此插件的加载。
 一般来说有以下几种常见情况：
 
 - `plugin name must match directory name`：目录名和 `name` 不一致
-- `invalid entry path`：`entry` 指向的文件不存在，或者写成了绝对路径、指到了插件目录之外
+- `invalid entry path` / `invalid JS entry path(s)`：入口字段指向的文件不存在，或者写成了绝对路径、指到了插件目录之外
 - `skipped because platform is not compatible`：`platform` 和当前系统不符
 - `skipped because dependency ... is missing`：依赖的插件没装，或者版本不满足
+
+</Accordion>
+  <Accordion title="QQ 一启动就退出，日志提示 signature mismatch">
+
+CloverLoader 的底层模块默认开启严格签名校验（strict mode）。
+
+当 QQ 升级导致内部特征码变化、出现 `signature mismatch on this QQ build` 的 `FATAL` 日志时，运行时会立即终止进程，而不是在保护不完整的状态下继续运行。
+
+遇到这种情况，请等待适配新版本 QQ 的 CloverLoader 更新，或暂时退回受支持的 QQ 版本。
 
 </Accordion>
   <Accordion title="版本和 QQ 不匹配">
@@ -160,7 +239,7 @@ CloverCore 遇到问题插件会报告错误并跳过此插件的加载。
 如果真的遇到无法加载的情况，推荐你参考你当前使用 QQ 的发版时间，然后找一个时间近似的 CloverCore 版本重试。
 
 <Callout type="warn">
-  我们正在试验一套新的 Shim 系统，理论上能非常显著的提升框架的跨版本兼容性。  
+  我们正在试验一套新的 Shim 系统，理论上能非常显著的提升框架与插件的跨版本兼容性。
   这个系统很快就会完善并被文档化。
 </Callout>
 
@@ -172,4 +251,5 @@ CloverCore 遇到问题插件会报告错误并跳过此插件的加载。
 
 <Cards>
   <Card title="写第一个插件" href="/docs/core/getting-started/quick-start" description="十分钟做出一个能加载起来的 Native 插件。" />
+  <Card title="CloverNT 设置界面" href="/docs/core/getting-started/settings-ui" description="查看运行状态、管理插件、调整字体。" />
 </Cards>

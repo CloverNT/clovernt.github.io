@@ -2,7 +2,6 @@
 title: Kernel.h
 description: CloverLoader 的 C 式 API
 icon: Binary
-status: wip
 ---
 
 <PrivateNotice />
@@ -45,34 +44,43 @@ status: wip
 <TypeTable
   type={{
     CloverHookInline: {
-      type: 'CloverHook CloverHookInline(CloverAddress address, void* detour, void** outOriginal)',
+      type: 'CloverHook CloverHookInline(CloverAddress address, void* detour, int32_t priority, void** outOriginal)',
       description: '在指定地址安装 inline hook，改写函数开头的指令',
       parameters: [
         { name: 'address', description: '被挂钩函数的虚拟地址' },
         { name: 'detour', description: '替换函数的指针。调用约定必须与原函数一致' },
-        { name: 'outOriginal', description: '出参，收到一个可调用的跳板，用它回到原逻辑' },
+        { name: 'priority', description: '同一地址上的 hook 串成一条链，数值小的先执行，相同的按安装先后' },
+        { name: 'outOriginal', description: '原函数槽。内核把链里的下一个函数写进去，之后链每次变化都会重写它，所以它必须一直有效到 hook 被卸载' },
       ],
       returns: '成功返回非 0 句柄，失败返回 0',
     },
     CloverHookImport: {
-      type: 'CloverHook CloverHookImport(const char* module, const char* symbol, void* detour, void** outOriginal)',
-      description: '改写某个模块导入表里的一项',
+      type: 'CloverHook CloverHookImport(const char* module, const char* importModule, const char* symbol, void* detour, int32_t priority, void** outOriginal)',
+      description: '把 module 导入表里的 symbol 一项改成指向 detour，Linux 上改的是 GOT。只拦得到 module 经过导入表发出的调用，别的模块和 GetProcAddress 拿到的指针不受影响',
       parameters: [
-        { name: 'module', description: '要改写其导入表的模块名' },
-        { name: 'symbol', description: '导入符号名' },
+        { name: 'module', description: '要改写导入表的模块，NULL 或空串表示主程序' },
+        { name: 'importModule', description: '导入表里登记的来源模块名，例如 KERNEL32.dll，不区分大小写。Linux 上不起作用' },
+        { name: 'symbol', description: '导入的函数名。只认按名称导入的项，按序号导入和延迟加载的导入都找不到' },
         { name: 'detour', description: '替换函数的指针' },
-        { name: 'outOriginal', description: '出参，原始的导入地址' },
+        { name: 'priority', description: '同 CloverHookInline' },
+        { name: 'outOriginal', description: '同 CloverHookInline，不能为 NULL' },
       ],
-      returns: '成功返回非 0 句柄，失败返回 0',
+      returns: '成功返回非 0 句柄，失败返回 0。模块找不到或者改写导入表失败时，原因会写进日志',
     },
     CloverHookRemove: {
       type: 'CloverBool CloverHookRemove(CloverHook hook)',
-      description: '卸载句柄对应的 hook。卸载后 outOriginal 拿到的跳板即失效，不要再调用',
+      description: '卸载句柄对应的 hook，链上剩下的会重新接好。卸载后内核不再写它的 outOriginal，里面的值也不要再调用',
       parameters: [{ name: 'hook', description: '待卸载的句柄' }],
       returns: '成功为非 0',
     },
   }}
 />
+
+同一个地址上可以有多个 hook，可能来自不同的 raw 插件，也可能来自 CloverCore 的插件，它们会串成一条链：入口先跳到链头的 detour，每个 detour 通过自己的 `outOriginal` 调到下一个，最后一个才到原函数。
+
+导入表 hook 也一样：同一个模块里同一个导入项上的 hook 串成一条链，导入表项指向链头。
+
+`module`、`importModule` 写法不同（大小写、空串和主程序名）但指向同一项的，也在同一条链上。
 
 一个典型的用法是这样：
 
@@ -80,18 +88,24 @@ status: wip
 static void* gOriginal = NULL;
 
 static int CloverNT_KERNEL_CALL myDetour(int value) {
-    // 先做自己的事，再调用原函数
+    // 先做自己的事，再调用链里的下一个
     return ((int (CloverNT_KERNEL_CALL*)(int)) gOriginal)(value);
 }
 
 void install(void) {
     const CloverAddress target = CloverModuleBase("QQNT.dll") + 0x1234;
-    const CloverHook hook = CloverHookInline(target, myDetour, &gOriginal);
+    const CloverHook hook = CloverHookInline(target, myDetour, 0, &gOriginal);
     if (hook == 0) {
         CloverLogWrite(CLOVER_LOG_ERROR, "demo", "hook failed");
     }
 }
 ```
+
+`outOriginal` 必须指向全局变量，或者别的活得比 hook 更久的存储，不能是局部变量。调用时也要每次从它重新读，因为别的 hook 装上或卸下时，内核会改写它。
+
+<Callout type="warn">
+  `CloverHookInline` 和 `CloverHookImport` 新增了 `priority` 参数，`CloverHookImport` 还多了 `importModule`，并从「按导出名装 inline hook」改成了改写导入表。按旧签名编译的 raw 插件需要重新编译；原来按导出名挂钩的，用 `GetProcAddress` / `dlsym` 取到地址后改调 `CloverHookInline`。
+</Callout>
 
 detour 的签名写错不会有任何编译期提示，运行起来就是栈被破坏。
 
@@ -102,14 +116,14 @@ detour 的签名写错不会有任何编译期提示，运行起来就是栈被�
     CloverModuleBase: {
       type: 'CloverAddress CloverModuleBase(const char* module)',
       description: '取模块基址',
-      parameters: [{ name: 'module', description: '模块名，例如 QQNT.dll' }],
-      returns: '找不到时返回 0',
+      parameters: [{ name: 'module', description: '模块名，例如 QQNT.dll。Windows 上按模块名匹配（规则同 GetModuleHandle），Linux 上按已加载对象路径的子串匹配' }],
+      returns: '找不到或 module 为 NULL 时返回 0',
     },
     CloverModuleSize: {
       type: 'size_t CloverModuleSize(const char* module)',
       description: '取模块映像大小。配合基址可以圈出扫描范围',
-      parameters: [{ name: 'module', description: '模块名' }],
-      returns: '找不到时返回 0',
+      parameters: [{ name: 'module', description: '模块名，匹配规则同 CloverModuleBase' }],
+      returns: '找不到或 module 为 NULL 时返回 0',
     },
   }}
 />
@@ -120,20 +134,20 @@ detour 的签名写错不会有任何编译期提示，运行起来就是栈被�
   type={{
     CloverLogLevel: {
       type: 'enum { CLOVER_LOG_TRACE = 0, CLOVER_LOG_DEBUG, CLOVER_LOG_INFO, CLOVER_LOG_WARN, CLOVER_LOG_ERROR, CLOVER_LOG_FATAL }',
-      description: '六个级别，从 0 递增。',
+      description: '六个级别，从 0 递增。运行时内部把 TRACE 和 DEBUG 都映射到 Debug 级（Release 下默认最低显示级别为 Info）',
     },
     CloverLogWrite: {
       type: 'void CloverLogWrite(CloverLogLevel level, const char* category, const char* message)',
-      description: '写一条日志',
+      description: '写一条日志。底层日志器通过后台队列异步派发',
       parameters: [
         { name: 'level', description: '日志级别' },
-        { name: 'category', description: '分类，一般是填插件名' },
+        { name: 'category', description: '分类，一般是填插件名；NULL 或空串回退为 "Clover"' },
         { name: 'message', description: '日志正文，已经格式化好的字符串' },
       ],
     },
     CloverConsoleEmit: {
       type: 'void CloverConsoleEmit(const char* text)',
-      description: '直接往控制台写一行，不经过级别过滤，也不加时间戳和分类前缀。=',
+      description: '直接往标准输出写原始文本并立即 flush，不经过级别过滤，也不自动补换行或加分类前缀',
       parameters: [{ name: 'text', description: '原样输出的文本' }],
     },
   }}
@@ -145,7 +159,7 @@ detour 的签名写错不会有任何编译期提示，运行起来就是栈被�
   type={{
     CloverDllLoadCallback: {
       type: 'void (*)(const char* baseName, const char* fullPath, CloverAddress base, size_t size, void* user)',
-      description: '模块加载回调。它在加载该模块的那个线程上同步调用',
+      description: '模块加载回调，在加载该模块的线程上同步调用。Windows 下基于 LdrRegisterDllNotification（常处于加载器锁内，size 为映像大小）；Linux 下基于 dlopen 钩子（size 恒为 0，需要大小时可调 CloverModuleSize）',
     },
     CloverDllLoadSubscribe: {
       type: 'CloverSubscription CloverDllLoadSubscribe(CloverDllLoadCallback callback, void* user)',
@@ -170,15 +184,15 @@ detour 的签名写错不会有任何编译期提示，运行起来就是栈被�
   type={{
     CloverEvent: {
       type: 'struct { const char* name; const uint8_t* data; size_t length; uint8_t id[16]; CloverBool cancelled; const uint8_t* replacement; size_t replacementLength; }',
-      description: '事件载荷。name 是事件名，data 与 length 是原始数据，id 是运行时生成的 16 字节实例标识',
+      description: '事件载荷。name 是事件名，data 与 length 是原始数据，id 是运行时每次发布时生成的 16 字节实例标识',
     },
     'CloverEvent.cancelled': {
       type: 'CloverBool',
-      description: '订阅者把它置 1 表示取消这个事件。对网络包事件来说，取消就是不发出去',
+      description: '订阅者把它置为非 0 表示取消这个事件。取消标志会被锁存，后续订阅者再把它改回 0 也不会恢复。对网络包事件来说，取消就是不发出去或不交给客户端处理',
     },
     'CloverEvent.replacement': {
       type: 'const uint8_t* 配合 replacementLength',
-      description: '想改写数据时，把新数据的指针和长度填在这里。指针指向的内存由你持有，必须在回调返回之后依然有效',
+      description: '想改写数据时，把新数据的指针和长度填在这里。发布方会在 CloverEventEmit 跑完所有回调之后再读取并拷贝它，因此不能指向回调内的栈局部变量（可用静态、thread_local 或成员缓冲区）',
     },
     CloverEventCallback: {
       type: 'void (*)(CloverEvent* event, void* user)',
@@ -201,7 +215,7 @@ detour 的签名写错不会有任何编译期提示，运行起来就是栈被�
     },
     CloverEventEmit: {
       type: 'void CloverEventEmit(CloverEvent* event)',
-      description: '发布事件,同步调用',
+      description: '发布事件，同步调用。packet:: 开头的事件名保留给 CloverLoader 运行时，外部发布会被拒绝并记告警',
       parameters: [{ name: 'event', description: '事件载荷，发布方负责填 name、data 与 length' }],
     },
   }}
@@ -220,17 +234,17 @@ detour 的签名写错不会有任何编译期提示，运行起来就是栈被�
   type={{
     CloverPluginsDirectory: {
       type: 'const char* CloverPluginsDirectory()',
-      description: '插件目录的绝对路径。返回的字符串由运行时持有，不要释放',
+      description: '插件目录路径（优先取非空环境变量 CLOVERNT_PLUGINS_DIR，否则为 CloverLoader 运行时所在目录下的 plugins）。返回的字符串由运行时持有，不要释放',
       returns: '以 NUL 结尾的路径',
     },
     CloverQQVersion: {
       type: 'const char* CloverQQVersion()',
-      description: '宿主 QQ 的版本号，形如 9.9.32-50969。',
+      description: '从宿主程序目录向上查找 resources/app/package.json 读取到的 QQ 版本号，形如 9.9.32-50969；未找到时为空字符串',
       returns: '以 NUL 结尾的版本串',
     },
     CloverSelfVersion: {
       type: 'const char* CloverSelfVersion()',
-      description: 'CloverLoader 自身版本。版本号在构建期由 git tag 或 short SHA 推导，所以开发构建拿到的可能是一串哈希',
+      description: 'CloverLoader 自身完整版本串，格式为 <major.minor.patch>-<short-sha>（无 tag 的开发构建形如 0.0.0-56b76ad）',
       returns: '以 NUL 结尾的版本串',
     },
   }}

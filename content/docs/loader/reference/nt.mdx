@@ -1,12 +1,12 @@
 ---
 title: Nt.h
-description: 收发网络包
+description: 网络包收发、凭据读取与安全保护状态查询
 icon: Send
 ---
 
 <PrivateNotice />
 
-`Nt.h` 是 CloverLoader 暴露给 raw 插件的最底层网络包接口。
+`Nt.h` 是 CloverLoader 暴露给 raw 插件的最底层网络包与安全状态查询接口。
 
 CloverCore 的 [`CloverNT::Nt`](/docs/core/api/nt) 命名空间就是基于它实现的，Native 和 JavaScript 插件应优先使用那一套。
 
@@ -15,17 +15,138 @@ CloverCore 的 [`CloverNT::Nt`](/docs/core/api/nt) 命名空间就是基于它�
 ```
 
 <Callout type="error">
-  这个接口直接触达账号通信层。**插件不应该在用户不知情的情况下收发网络包或读取登录凭据**。  
+  这个接口直接触达账号通信层。**插件不应该在用户不知情的情况下收发网络包或读取登录凭据**。
   确保使用它之前知道你在做什么。
-  
+
   详细的使用边界见 [网络包指南](/docs/core/guides/packets)。
 </Callout>
 
 ## 使用前提
 
 - 这些函数只在**登录态就绪**之后可用。之前调用会返回失败。
-- 推荐订阅 `packet::credential` 事件（`CloverEventSubscribe("packet::credential", ...)`）作为"就绪信号"，不要一直等 `ready`。
-- 所有函数都可在任意线程调用。接收类函数会**阻塞调用线程**直到结果到达或超时。
+- 对应的接口族必须已经被用户解锁，见下面的[默认上锁与安全状态](#默认上锁与安全状态)。锁定时调用同样只会返回失败。
+- 推荐订阅 `packet::credential` 事件（`CloverEventSubscribe("packet::credential", ...)`）作为"就绪信号"，不要轮询等待 `ready`。
+- 所有函数都可在任意线程调用。`CloverPacketCall` 与接收类函数会**阻塞调用线程**直到结果到达或超时。
+
+## 默认上锁与安全状态
+
+Packet 和 Credential 两族接口默认锁定，只有用户本人确认后才会解锁。锁定状态加密保存在运行时同目录的 `CloverLoader.dat` 中。
+
+`Nt.h` 定义了以下掩码宏与状态查询函数：
+
+<TypeTable
+  type={{
+    'CLOVER_FAMILY_PACKET': {
+      type: '0x00000001u',
+      description: 'Packet 族：CloverPacketSend / Call / ReceiveByCommand / ReceiveBySequence，以及 packet::sso::* 与 packet::o3::* 事件。默认锁定（置 1）',
+    },
+    'CLOVER_FAMILY_CREDENTIAL': {
+      type: '0x00000002u',
+      description: 'Credential 族：CloverPacketCredential，以及 packet::credential 事件。默认锁定（置 1）',
+    },
+    'CLOVER_FAMILY_ALL': {
+      type: '0x00000003u',
+      description: 'CLOVER_FAMILY_PACKET | CLOVER_FAMILY_CREDENTIAL。下一版 SDK 会把 CLOVER_FAMILY_PATCHGUARD 也算进来，变成 0x00000007u',
+    },
+    'CloverGetLocked': {
+      type: 'uint32_t CloverGetLocked(void)',
+      description: '返回当前锁定状态的位掩码，置 1 的位表示对应的族处于锁定',
+    },
+  }}
+/>
+
+<Callout type="warn">
+  **判断某个接口族是否锁定时，请按位与测试具体标志位，不要写 `CloverGetLocked() == 0`。**
+  下一版 CloverLoader 起，返回值里还会带上 PatchGuard 的状态位：即使 Packet 和 Credential 两族都已解锁，只要 PatchGuard 处于开启状态（默认如此），`0x4` 与 `0x8` 位依然为 `1`。
+</Callout>
+
+```c
+const uint32_t mask = CloverGetLocked();
+if (mask & CLOVER_FAMILY_PACKET) {
+    CloverLogWrite(CLOVER_LOG_WARN, "MyPlugin", "需要在 CloverCore 中解锁 Packet 后才能使用此功能");
+}
+```
+
+如果使用 CloverCore 开发 C++ 插件，可以直接用 [`<CloverNT/API/Nt/Packet.hpp>`](/docs/core/api/nt) 里的 `Nt::lockedFamilies()`、`Nt::packetLocked()`、`Nt::credentialLocked()`。
+
+### Packet 与 Credential 锁定时
+
+- 对应的函数和"接口不可用"时的表现一样：返回 `0`，不调用 sink，`outSequence` 写 `0`。另外会在日志里记一条警告。
+- 网络包事件和凭据事件**不会投递**给任何订阅者，网络包照常放行，不会被取消或改写。
+- 不记录收包历史；在当前进程里给 Packet 族上锁时，已有的收包历史会被清空。
+- 阻塞中的 `CloverPacketCall` / `CloverPacketReceive*` 在返回前会再检查一次，等待期间若被上锁同样返回 `0` 且不调用 sink。
+- `CloverPacketReady()` 不受影响，它只反映主动发包通道本身是否就绪。
+
+<Callout type="info">
+  `packet::` 开头的事件名保留给 CloverLoader 运行时。插件用 `CloverEventEmit` 发布这类事件会被直接拒绝，不会投递给任何订阅者。
+</Callout>
+
+### 如何解锁与持久化数据库
+
+- **只有用户本人能变更开关。** 插件没有、也不应该有解锁接口（控制入口不对外公开，Linux 链接桩亦将其排除，并且只接受 CloverCore 发起的调用）；解锁由用户在 CloverCore 的「开发者选项」中发起。
+- **风险确认框：** 每次解锁时，Windows 与 Linux 都会弹出安全确认对话框，只有在用户本人明确确认风险后变更才会写入生效，60 秒内未操作将自动拒绝。Linux 下的确认框由 `/usr/bin/zenity` 弹出，没有它时无法解锁。
+- **上锁无需确认：** Packet 与 Credential 重新上锁会立即在当前进程生效。
+- **多个 QQ 进程：** 同时运行的 QQ 共用同一份 `CloverLoader.dat`，一个进程里改了锁定状态，其他进程大约 1 秒内跟着生效。
+- **`CloverLoader.dat`：** 状态加密保存在 `CloverLoader.dll` / `libCloverLoader.so` 同目录的 `CloverLoader.dat` 中，并与当前机器绑定：
+  - 文件不存在时全部锁定，第一次改动锁定状态时才会创建；
+  - 文件损坏、无法通过校验或从其他机器拷入时，同样全部锁定，下一次改动锁定状态时会被重写；
+  - 文件由更新版本的 CloverLoader 写入时，保持全部锁定，也不会改写它；
+  - 删除 `CloverLoader.dat` 即可恢复全部默认锁定设置。
+- 没有任何配置项或环境变量可以绕过这把锁。
+
+<Callout type="info">
+  从 CloverCore 的「开发者选项」解锁需要较新的 CloverLoader；配合更早的 CloverLoader 时，CloverCore 找不到控制入口，解锁会失败。
+</Callout>
+
+### PatchGuard 完整性保护
+
+<Callout type="warn">
+  PatchGuard 需要较新的 CloverLoader，下面的宏也要等较新的 CloverLoader SDK 才会出现在 `Nt.h` 里。
+</Callout>
+
+PatchGuard 默认开启，用于拦截错误的、会破坏 QQ 完整性的行为；一旦触发拦截，运行时会记录错误并终止进程。
+
+PatchGuard 是全局开关，在「开发者选项」中修改开关状态后**需要重启 QQ 才会生效**。关闭它同样要在系统确认框里确认，重新开启不需要。
+
+它的状态和锁定状态放在同一个 `CloverGetLocked()` 返回值里：
+
+<TypeTable
+  type={{
+    'CLOVER_FAMILY_PATCHGUARD': {
+      type: '0x00000004u',
+      description: 'PatchGuard 在当前进程中的实际生效状态（1 = 保护生效中，0 = 当前进程已关闭）。默认开启（置 1）',
+    },
+    'CLOVER_FAMILY_ALL': {
+      type: '0x00000007u',
+      description: 'CLOVER_FAMILY_PACKET | CLOVER_FAMILY_CREDENTIAL | CLOVER_FAMILY_PATCHGUARD',
+    },
+    'CLOVER_PATCHGUARD_NEXT': {
+      type: '0x00000008u',
+      description: '只读状态位：CloverLoader.dat 中记录的下次启动 PatchGuard 配置（1 = 下次启动开启，0 = 下次启动关闭）',
+    },
+    'CLOVER_PATCHGUARD_ACTIVE': {
+      type: '0x00000001u',
+      description: 'CLOVER_PATCHGUARD_STATE 返回值的 bit 0：当前进程中 PatchGuard 是否生效',
+    },
+    'CLOVER_PATCHGUARD_ENABLED': {
+      type: '0x00000002u',
+      description: 'CLOVER_PATCHGUARD_STATE 返回值的 bit 1：下次启动是否开启 PatchGuard',
+    },
+    'CLOVER_PATCHGUARD_STATE(lockedMask)': {
+      type: '(((uint32_t)(lockedMask) >> 2) & 0x3u)',
+      description: '从 CloverGetLocked() 返回值中提取 2 位 PatchGuard 状态掩码（bit 0 当前进程生效状态，bit 1 下次启动配置状态）',
+    },
+  }}
+/>
+
+```c
+const uint32_t pgState = CLOVER_PATCHGUARD_STATE(CloverGetLocked());
+const int pgActive     = (pgState & CLOVER_PATCHGUARD_ACTIVE) != 0;
+const int pgNext       = (pgState & CLOVER_PATCHGUARD_ENABLED) != 0;
+if (pgActive != pgNext) {
+    /* PatchGuard 开关已更改，等待重启 QQ 后生效 */
+}
+```
 
 ## 回调
 
@@ -35,11 +156,11 @@ typedef void (CloverNT_KERNEL_CALL* CloverPacketSink)(const uint8_t* data,
                                                       void*          user);
 ```
 
-sink 在接收函数即将返回时被调用一次，`data` 指向当次调用内有效的内存，返回后立即失效。
+sink 在 `CloverPacketCall`、接收函数或凭据函数即将返回时被调用一次，`data` 指向当次调用内有效的内存，返回后立即失效。
 
-如果需要跨调用保留，先 `memcpy` 。`user` 原样透传，用来绑定上下文。
+如果需要跨调用保留，先 `memcpy`。`user` 原样透传，用来绑定上下文。
 
-超时或失败时 sink **不会被调用**，接收函数返回 `0`。
+超时或失败时 sink **不会被调用**，函数返回 `0`。
 
 ## 可用性
 
@@ -47,26 +168,40 @@ sink 在接收函数即将返回时被调用一次，`data` 指向当次调用�
   type={{
     'CloverPacketReady()': {
       type: 'CloverBool CloverPacketReady()',
-      description: '直接发包路径是否已经被 CloverLoader 扫描到。false 时 Send / Receive / Credential 都会返回失败',
+      description: '主动发包路径是否可用。返回 0 时 CloverPacketSend 与 CloverPacketCall 都会返回 0',
     },
   }}
 />
 
-## 发送
+## 发送与请求调用
 
 <TypeTable
   type={{
     'CloverPacketSend': {
       type: 'CloverBool CloverPacketSend(const char* command, size_t commandLength, const uint8_t* body, size_t bodyLength, uint32_t* outSequence)',
-      description: '发送一个网络包，不等响应',
+      description: '发送一个 SSO 网络包，不等待响应',
       parameters: [
         { name: 'command', description: '命令名字节，比如 "trpc.msg.olpush.OlPushService.MsgPush"' },
         { name: 'commandLength', description: '命令名字节数。显式传长度是因为协议允许命令名里出现任意字节，不靠 NUL 结尾' },
-        { name: 'body', description: '网络包体字节，通常是已经序列化好的 protobuf' },
+        { name: 'body', description: '网络包体明文字节，通常是已经序列化好的 protobuf；bodyLength 为 0 时可传 NULL' },
         { name: 'bodyLength', description: '包体字节数' },
-        { name: 'outSequence', description: '可空。非空时返回 CloverLoader 从底层拦截截到的序列号；截不到时写入 0（函数仍可能返回 1）' },
+        { name: 'outSequence', description: '可空。非空时写入底层截到的序列号；未能截到或失败时写入 0（未截到序号但发送成功时函数仍可返回 1）' },
       ],
-      returns: '0 失败 / 1 成功。失败意味着 ready == false 或拒绝了这次发送',
+      returns: '0 失败 / 1 成功。失败意味着 ready == false、参数非法、Packet 族已锁定，或 QQ 拒绝把请求入队',
+    },
+    'CloverPacketCall': {
+      type: 'CloverBool CloverPacketCall(const char* command, size_t commandLength, const uint8_t* body, size_t bodyLength, uint32_t timeoutMs, CloverPacketSink sink, void* user)',
+      description: '发送一个 SSO 网络包，并阻塞调用线程等待其对应的响应到达后调用 sink',
+      parameters: [
+        { name: 'command', description: '命令名字节，不能为 NULL' },
+        { name: 'commandLength', description: '命令名字节数' },
+        { name: 'body', description: '网络包体明文字节；bodyLength 为 0 时可传 NULL' },
+        { name: 'bodyLength', description: '包体字节数' },
+        { name: 'timeoutMs', description: '超时毫秒数' },
+        { name: 'sink', description: '收到响应时的回调，不能为 NULL；超时或失败时不调用' },
+        { name: 'user', description: '透传给 sink 的上下文指针' },
+      ],
+      returns: '1 收到响应并已调用 sink / 0 发送失败、超时、在网络包事件回调内调用，或返回前 Packet 族已锁定',
     },
   }}
 />
@@ -77,32 +212,33 @@ sink 在接收函数即将返回时被调用一次，`data` 指向当次调用�
   type={{
     'CloverPacketReceiveByCommand': {
       type: 'CloverBool CloverPacketReceiveByCommand(const char* command, size_t commandLength, uint32_t timeoutMs, CloverPacketSink sink, void* user)',
-      description: '阻塞调用线程直到收到一个命令名匹配的网络包',
+      description: '阻塞调用线程等待下一条命令名匹配的接收网络包（不查历史缓冲，只等调用之后新到达的包）',
       parameters: [
         { name: 'command', description: '命令名' },
         { name: 'commandLength', description: '命令名字节数' },
-        { name: 'timeoutMs', description: '毫秒。0 表示不等待就返回。推荐传正值；无穷等待不支持' },
-        { name: 'sink', description: '回调。超时不调用' },
+        { name: 'timeoutMs', description: '毫秒。0 表示不等待立即返回。推荐传正值；不支持无穷等待' },
+        { name: 'sink', description: '回调。超时或失败时不调用' },
         { name: 'user', description: '透传' },
       ],
-      returns: '1 收到并已调用 sink / 0 超时或失败',
+      returns: '1 收到并已调用 sink / 0 超时、失败或 Packet 族已锁定',
     },
     'CloverPacketReceiveBySequence': {
       type: 'CloverBool CloverPacketReceiveBySequence(uint32_t sequence, uint32_t timeoutMs, CloverPacketSink sink, void* user)',
-      description: '阻塞调用线程等待序号匹配的响应',
+      description: '阻塞调用线程等待序号匹配的响应（若响应在调用前刚到达，也会从近期历史/注入响应缓存中命中）',
       parameters: [
         { name: 'sequence', description: '来自 CloverPacketSend 的 outSequence' },
         { name: 'timeoutMs', description: '同上' },
-        { name: 'sink', description: '' },
-        { name: 'user', description: '' },
+        { name: 'sink', description: '回调。超时或失败时不调用' },
+        { name: 'user', description: '透传' },
       ],
+      returns: '1 收到并已调用 sink / 0 超时、失败或 Packet 族已锁定',
     },
   }}
 />
 
 <Callout type="error">
-  **阻塞的是调用线程**。绝不能在 UI 线程、Hook detour 或任何网络包事件回调里调用。  
-  UI 线程被阻塞会让 QQ 冻结；Hook detour 和网络包事件回调里调用则会死锁，因为服务端返回的下一条网络包要经过同一个线程。
+  **阻塞的是调用线程**。绝不能在 UI 线程、Hook detour 或任何网络包事件回调里调用 `CloverPacketCall` / `CloverPacketReceive*`。
+  UI 线程被阻塞会让 QQ 冻结；在网络包事件回调里调用会被运行时直接拒绝并返回 `0`（因为下一条响应需要经过同一个线程派发）。
 </Callout>
 
 sink 回调里的 `data` 是完整的字节流形态（CloverCore 侧用 [`Codec::decodePacket`](/docs/core/api/nt#编解码) 反序列化出 `Nt::Packet`）。
@@ -118,9 +254,9 @@ sink 回调里的 `data` 是完整的字节流形态（CloverCore 侧用 [`Codec
       description: '读取最近一次捕获到的凭据。立即返回，不阻塞',
       parameters: [
         { name: 'sink', description: '收到凭据字节流。登录完成前不调用' },
-        { name: 'user', description: '' },
+        { name: 'user', description: '透传' },
       ],
-      returns: '1 成功并已调用 sink / 0 尚未捕获到凭据或接口不可用',
+      returns: '1 成功并已调用 sink / 0 尚未捕获到凭据、接口不可用或 Credential 族已锁定',
     },
   }}
 />
@@ -131,8 +267,8 @@ sink 收到的字节流对应 [`CloverNT::Nt::Codec::decodeCredential`](/docs/co
 
 <Callout type="error">
   **凭据等同于账号的完整控制权**。任何把它写入文件、数据库、日志、通过网络发往任何地方的行为都应被视为恶意。
-  
-  CloverLoader 不会，也做不到在运行时阻止这些行为。
+
+  [默认上锁与安全状态](#默认上锁与安全状态)只决定这个接口是否开放；一旦用户解锁，CloverLoader 无法在运行时阻止拿到凭据的代码滥用它。
 </Callout>
 
 ## 完整示例
@@ -143,41 +279,30 @@ sink 收到的字节流对应 [`CloverNT::Nt::Codec::decodeCredential`](/docs/co
 
 #include <stdint.h>
 #include <stdio.h>
-#include <string.h>
 
 static void CloverNT_KERNEL_CALL onResponse(const uint8_t* data, size_t length, void* user) {
+    (void) data;
     (void) user;
     printf("response: %zu bytes\n", length);
-    // data 在回调返回后失效，需要就 memcpy
+    /* data 在回调返回后失效，需要保留就先 memcpy */
 }
 
-static void CloverNT_KERNEL_CALL onCredential(CloverEvent* ev, void* user) {
-    (void) ev;
-    (void) user;
-    if (!CloverPacketReady()) {
+/* 注意：必须在自己的工作线程中调用阻塞式的 CloverPacketCall，不要在事件回调里直接调 */
+void requestFromWorkerThread(void) {
+    if ((CloverGetLocked() & CLOVER_FAMILY_PACKET) != 0 || !CloverPacketReady()) {
         return;
     }
 
     const char    command[] = "SomeService.Call";
-    const uint8_t body[]    = { /* 请求体 */ };
+    const uint8_t body[]    = { 0x08, 0x01 };
 
-    uint32_t seq = 0;
-    if (!CloverPacketSend(command, sizeof(command) - 1, body, sizeof(body), &seq)) {
-        return;
-    }
-    if (seq != 0) {
-        CloverPacketReceiveBySequence(seq, 3000, &onResponse, NULL);
-    } else {
-        CloverPacketReceiveByCommand(command, sizeof(command) - 1, 3000, &onResponse, NULL);
-    }
-}
-
-void installPacketPipeline(void) {
-    CloverEventSubscribe("packet::credential", &onCredential, NULL);
+    (void) CloverPacketCall(command, sizeof(command) - 1, body, sizeof(body), 3000, &onResponse, NULL);
 }
 ```
 
-把阻塞的 `Receive*` 换到自己的工作线程，或者只在短超时场景使用，避免拖住主线程。
+<Callout type="warn">
+  不要在 `packet::credential` 等事件回调里直接调用 `CloverPacketCall` 或 `CloverPacketReceive*`——运行时处于事件作用域内时会直接拒绝阻塞等待并返回 `0`。收到事件后请把请求投递到自己的工作线程执行。
+</Callout>
 
 ## 参考
 

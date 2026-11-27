@@ -2,7 +2,6 @@
 title: 快速开始
 description: 做一个能跑起来的 Native 插件
 icon: Rocket
-status: wip
 ---
 
 走完此页的流程，你应该能获得一个能跑起来的，属于你自己的 Native 插件。
@@ -15,7 +14,7 @@ status: wip
 - Ninja，或者其他 CMake 支持的构建系统
 
 <Callout type="warn">
-  标准库必须用 CloverNT 提供的 libc++，MSVC 的 STL 不行。  
+  标准库必须用 CloverNT 提供的 libc++，其他的标准库都不可以使用。
   模板的 CMake 已经处理好了，原因见[工具链要求](/docs/core/getting-started/toolchain)。
 </Callout>
 
@@ -87,7 +86,7 @@ status: wip
 
 #include <string_view>
 
-#include <CloverNT/API/Events/DllEvent.hpp>
+#include <CloverNT/API/Events/BuiltInEvents.hpp>
 #include <CloverNT/API/Events/EventBus.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Memory/Memory.hpp>
@@ -109,27 +108,32 @@ public:
             logger().info("host module '{}' @ {:#x}, {} bytes", host->name(), host->base(), host->size());
         }
 
-        // 订阅事件。owner 默认是当前插件，卸载时框架会自动移除这个监听器。
+        // 订阅内建事件。owner 默认是当前插件，卸载时框架也会自动移除这个监听器。
+        // EventBus::on 返回 RAII 的 ScopedSubscription：存成成员变量，或调用 detachToPlugin() 托管给插件生命周期。
         // 回调可能在任意线程上执行，别在里面做耗时的事
-        auto listener =
-                Event::EventBus::getInstance().emplaceListener<Event::DllLoadEvent>([this](Event::DllLoadEvent& event) {
-                    if (std::string_view{event.baseName()}.ends_with(".node")) {
-                        logger().info("node addon loaded: {} ({} bytes)", event.baseName(), event.imageSize());
-                    }
-                });
-        if (!listener) {
-            logger().error("failed to subscribe to DllLoadEvent: {}", listener.error().message);
+        auto sub = Event::EventBus::on<Event::Events::DllLoad>([this](const Event::DllLoadInfo& info) {
+            if (std::string_view{info.baseName}.ends_with(".node")) {
+                logger().info("node addon loaded: {} ({} bytes)", info.baseName, info.imageSize);
+            }
+        });
+        if (!sub) {
+            logger().error("failed to subscribe to clovernt:dll-load: {}", sub.error().message);
             return false;
         }
+        mDllSub = std::move(*sub);
         return true;
     }
 
     // 可选。只要定义了 unload()，这个插件就可以在运行时被卸载。
     // 在这里释放你自己申请的东西（线程、文件、内存）。Hook 和监听器不用管，框架会处理
     bool unload() {
+        mDllSub.unsubscribe();
         logger().info("unloaded");
         return true;
     }
+
+private:
+    Event::ScopedSubscription mDllSub;
 };
 
 } // namespace
@@ -137,11 +141,11 @@ public:
 CloverNT_REGISTER_PLUGIN(MyNativePlugin)
 ```
 
-它做了三件事：打日志、看一眼宿主进程、订阅 `DllLoadEvent`。
+它做了三件事：打日志、看一眼宿主进程、订阅 `Event::Events::DllLoad`（即 `clovernt:dll-load`）。
 
 - `load()` 必须有，返回 `false` 表示加载失败。
-- `unload()` 可选，定义了它，插件才可以被热卸载。
-- 监听器的所有者默认是当前插件，卸载时框架会自动移除，不用在 `unload()` 里撤销。
+- `unload()` 可选，定义了它，插件才可以被热卸载和热重载。
+- `EventBus::on` 返回的 `ScopedSubscription` 是 RAII 句柄，析构时会自动退订，所以要存进成员变量（或者调用 `sub->detachToPlugin()` 把生命周期完全托管给当前插件，卸载时框架会自动按所有者清理）。
 
 `load` 和 `unload` 不是虚函数。它们是被注册宏在编译期按 concept 探测出来的，所以函数名和签名必须是 `bool load()` 这个样子。
 

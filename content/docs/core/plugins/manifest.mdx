@@ -2,7 +2,7 @@
 title: 清单文件
 description: 关于 clover.json
 icon: Braces
-status: wip
+status: new
 ---
 
 按照约定，每个插件都需要一个名为clover.json的清单文件来描述自身。
@@ -87,7 +87,7 @@ CloverCore 的清单为编译期生成的:
   }}
 />
 
-以上的全部字段都不能是绝对路径，且不能指到插件目录之外，文件必须存在。
+`entry`、`preloadEntry`、`rendererEntry` 都不能是绝对路径，也不能指到插件目录之外，且目标必须是一个实际存在的**普通文件**（目录或特殊文件都会被拒绝）。`main` 由 CloverLoader 读取，它直接拼到插件目录后面去加载，不做这些检查。
 
 `native` 字段因为平台差异，故在两个平台上文件名不同（MyPlugin.dll 与 MyPlugin.so）。
 
@@ -103,6 +103,10 @@ CloverCore 的清单为编译期生成的:
     },
     author: { type: 'string' },
     description: { type: 'string' },
+    logo: {
+      type: 'string',
+      description: 'CloverNT 设置里插件列表显示的图标，路径相对插件目录。支持 .png、.jpg / .jpeg、.webp，最大 256 KiB，规则见下文。缺失或无效不影响插件加载',
+    },
     platform: {
       type: '"windows" | "linux" | "any"',
       description: '用来限定平台。省略、空字符串或 "any" 表示不限。',
@@ -122,6 +126,29 @@ CloverCore 的清单为编译期生成的:
 `version` 字段不支持 -beta 等这样的后缀，空字符串或 "*" 等同于没写。这些版本号会用在依赖的版本比较和启动日志里。
 
 CloverCore 本身不读取 `extraInfo` ，插件可以通过 manifest().extraInfo 取，此字段的用处是定义一个扩展字段用来给其他插件使用。
+
+### logo
+
+`logo` 只给 [CloverNT 设置界面](/docs/core/getting-started/settings-ui)的插件列表用。例如把图片放在 `MyPlugin/assets/icon.png`：
+
+```json title="clover.json"
+{
+  "name": "MyPlugin",
+  "type": "js",
+  "entry": "main.cjs",
+  "logo": "assets/icon.png"
+}
+```
+
+图片要满足这些条件：
+
+- 格式是 PNG（`.png`）、JPEG（`.jpg`、`.jpeg`）或 WebP（`.webp`），扩展名不分大小写，而且要和文件开头的签名对得上。SVG 和其他格式都不支持。
+- 不超过 256 KiB（262144 字节），不能是空文件。
+- 是插件目录里的普通文件。绝对路径和网络路径、带 `..` 的路径、带冒号的路径（盘符，以及 `http:`、`file:`、`data:` 这类地址）都会被忽略；符号链接或目录联接解析之后落到插件目录之外的，也会被忽略。
+
+不满足条件、文件不存在或者字段不是字符串时，插件照常加载，列表里显示按插件类型区分的默认图标。
+
+C++ 的 `Manifest` 里没有这个字段，原生插件在代码里读不到它，但列表里一样会显示原生插件的 logo。
 
 ## 依赖关系
 
@@ -168,7 +195,7 @@ CloverCore 本身不读取 `extraInfo` ，插件可以通过 manifest().extraInf
     },
     conflicts: {
       type: 'object',
-      description: '互斥。对方也被选中加载时，声明了 conflicts 的这一方被跳过，对方不受影响。没写版本要求，或者对方没有版本号，都算冲突。',
+      description: '互斥。启动阶段对方也被选中加载时，声明了 conflicts 的这一方被跳过；运行时热加载或热重载时做双向检查，无论新插件还是已加载插件声明了冲突都会拒绝加载。没写版本要求，或者对方没有版本号，都算冲突。',
     },
     loadBefore: {
       type: 'object',
@@ -183,7 +210,7 @@ CloverCore 先按依赖关系做拓扑排序，同一层的插件按名字的字
 
 <Callout type="error">
   依赖成环的话，**所有插件都不会加载**，而不是只跳过环里的那几个。日志里会有 `plugin dependencies contain a cycle`。
-  
+
   用 `loadBefore` 的时候很容易不小心绕出一个环，请注意。
 </Callout>
 
@@ -226,13 +253,13 @@ CloverCore 先按依赖关系做拓扑排序，同一层的插件按名字的字
   </Accordion>
   <Accordion title="invalid version: ...">
 
-  `version` 不是 `major.minor.patch` 的格式。  
+  `version` 不是 `major.minor.patch` 的格式。
   例如说你可能写了形如 `1.0`、`v1.0.0`、`1.0.0-beta` 的版本号，这些都不行。
 
   </Accordion>
   <Accordion title="passive must be a boolean / extraInfo must be an object">
 
-  `passive` 必须是 `true` 或 `false`，不能写成字符串。  
+  `passive` 必须是 `true` 或 `false`，不能写成字符串。
   `extraInfo` 必须是对象，并且里面每个值都得是字符串。
 
   </Accordion>

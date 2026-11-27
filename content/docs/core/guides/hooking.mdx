@@ -2,7 +2,6 @@
 title: 挂钩函数
 description: 用 Inline Hook 与 Import Hook 改写程序的行为
 icon: Zap
-status: wip
 ---
 
 Hook 一直是兵家必争之地，所以了解它很重要。
@@ -47,7 +46,7 @@ Hook 一直是兵家必争之地，所以了解它很重要。
 
 一般有两种方法：
 
-- 按模块的导出名找 
+- 按模块的导出名找
 - 用特征码扫描
 
 具体怎么找可参阅[内存与特征码](/docs/core/guides/memory)。
@@ -60,13 +59,13 @@ Hook 一直是兵家必争之地，所以了解它很重要。
 模板参数 `Sig` 是目标函数的签名，比如 `int(int)`。
 
 <Callout type="warn">
-  我们假设读者已经对 C/C++ 语言有了解。如果对函数签名不了解，请读这段文字。  
+  我们假设读者已经对 C/C++ 语言有了解。如果对函数签名不了解，请读这段文字。
   想象你的目标函数长得像这样：
   ```c
   int foo(int a, float b) {
     // do sth.
   }
-  ```  
+  ```
 
   函数签名的写法是RetType(Args...)，由此你就能知道这个函数的签名是`int(int, float)`。
 </Callout>
@@ -94,7 +93,7 @@ public:
         }
 
         auto hook = Memory::Hook::Inline::create<Target>(
-                /* 目标地址 */ 
+                /* 目标地址 */
                 target.get(),
                 /* detour，一般为了方便写成lambda */
                 [](Memory::Hook::OriginalFunction<Target>& original, int value) {
@@ -130,7 +129,7 @@ detour 的第一个参数是 `OriginalFunction<Sig>&`，后面才是目标函数
 你也可以不调用它，直接返回一个值，原函数就被完全短路了。
 
 <Callout type="warn">
-  `original` 背后的指针为空时，调用不会崩溃，而是**静默地返回默认值**（`R{}`）。  
+  `original` 背后的指针为空时，调用不会崩溃，而是**静默地返回默认值**（`R{}`）。
   如果你发现原逻辑莫名其妙没执行，先确认 Hook 是不是真的装上了。
 </Callout>
 
@@ -145,7 +144,7 @@ detour 的第一个参数是 `OriginalFunction<Sig>&`，后面才是目标函数
 | --- | --- |
 | 地址，自己写签名 | `create<Sig>(address, detour)` |
 | 一个有类型的函数指针 | `create(&func, detour)`，签名从指针类型推导 |
-| 地址，detour 的签名具体 | `create(address, detour)`，签名从 detour 推导。泛型 lambda 推不出来，要显式写 `Sig` |
+| 地址，detour 的具体签名 | `create(address, detour)`，签名从 detour 推导。第一个参数写成 `auto&` 时必须显式写返回类型，否则可能推出错误的签名而且不报错` |
 | 非虚成员函数指针 | `createMember<&Class::method>(detour)`，detour 的第一个参数之后是 `Class*`，也就是 `this` |
 | 虚成员函数 | `createMember<&Class::method>(address, detour)`，要自己提供地址 |
 
@@ -178,6 +177,8 @@ auto hook = Memory::Hook::Import::create<int(int)>(
 
 Import Hook 没有签名推导，`Sig` 必须显式写。
 
+Linux 上改写的是 GOT，只按第一个参数的模块和函数名定位，第二个参数不起作用，但仍然不能传空。
+
 ## Handle
 
 `create` 返回的 `InlineHandle` / `ImportHandle` 句柄只能移动，不能复制，**析构时会卸载 Hook**。
@@ -191,7 +192,7 @@ Import Hook 没有签名推导，`Sig` 必须显式写。
     'remove()': { type: 'Expected<void>', description: '永久卸载。析构时调用的就是它' },
     'isEnabled()': { type: 'bool' },
     'id()': { type: 'ResourceId', description: '资源标识，一般不使用' },
-    'original()': { type: 'FnPtr', description: '仅 InlineHandle 有。取原函数的裸指针，没有安装成功时是 nullptr' },
+    'original()': { type: 'FnPtr', description: '仅 InlineHandle 有。取链里下一个函数的裸指针（没有别的 Hook 时就是原函数），没有安装成功时是 nullptr' },
   }}
 />
 
@@ -203,32 +204,67 @@ Hook 的最后一个参数是 `Options`，都有默认值：
   type={{
     owner: {
       type: 'std::weak_ptr<Plugin::Plugin>',
-      description: '所有者。不传递时取当前插件，只在 load() / unload() 期间有值。别的地方创建 Hook 必须显式传，见下',
+      description: '所有者。不传时取 PluginManager::currentPlugin()：load() / unload() 里是你的插件，别处是 CloverCore。别的地方创建 Hook 必须显式传，见下',
     },
     priority: {
       type: 'int',
       default: '0',
-      description: '目前只是被保存下来，没有参与任何排序，不会改变行为',
+      description: '同一个目标上有多个 Hook 时的执行顺序，数值小的先执行，见下方「优先级」',
     },
   }}
 />
 
-所有者的规则和事件监听器一样：在自己开的线程或者事件回调里创建 Hook，不传 `owner` 会报 `No current plugin is available`。
+注意 Hook 的默认所有者只认 `PluginManager::currentPlugin()`（不像 `EventBus` 会沿着事件回调传播插件名）：在自己开的线程或者事件回调（例如 `Events::DllLoad`）里创建 Hook 时，如果不显式传 `owner`，它就会记在 CloverCore 名下。卸载你的插件时，框架既不会先把它挂起，也不会替你撤掉它，只有等句柄析构时它才会被卸载。
 
 详见[开发 Native 插件](/docs/core/plugins/native)。
 
 卸载插件时，框架会先把它的 Hook **挂起**，等 `unload()` 跑完，再统一撤销，所以不需要你在 `unload()` 里一个个 `remove()`。
 
+## 优先级
+
+同一个函数可以同时被好几个插件挂钩，这些 Hook 会串成一条链：调用先进入链头的 detour，每个 detour 里的 `original` 指向的是**链里的下一个**，最后一个的 `original` 才是真正的原函数。
+
+`priority` 决定谁排在前面：
+
+- 数值小的先执行，也就是在更外层，能决定后面的还要不要被调用
+- 数值相同的，先装的先执行
+- `disable()` 过的 Hook 再 `enable()`，会排到同优先级的最后
+
+```cpp
+// 抢在别的 Hook 前面执行，必要时直接短路
+auto hook = Memory::Hook::Inline::create<Target>(target, detour, {.priority = -100});
+```
+
+链的范围：
+
+<TypeTable
+  type={{
+    'Inline Hook': {
+      type: '按目标地址',
+      description: '由 CloverLoader 统一管理。同一个地址上经过 CloverLoader 安装的 Hook 都在一条链里，包括别的插件和直接调用 Kernel API 的 raw 插件',
+    },
+    'Import Hook': {
+      type: '按导入项',
+      description: '同样由 CloverLoader 统一管理。同一个模块里对同一个导入函数的 Hook 在一条链里，包括直接调用 Kernel API 的 raw 插件，导入模块名不区分大小写',
+    },
+  }}
+/>
+
+链上的 Hook 可以按任意顺序移除，剩下的会自动重新接好。
+
+所以在 detour 里调 `original` 时，不要假设自己直接面对原函数，中间可能夹着别的插件的 detour。
+
 ## 限制
 
 - detour 可以是带捕获的 lambda。
 - 每种签名最多同时存在 **64 个** Hook，装不下时 `create` 返回 `NoFreeSlots`。这个上限是按签名分别算的，`int(int)` 和 `void(void*)` 各有自己的 64 个。
-- `remove()`、`Handle` 的析构和插件卸载，都会等正在执行的 detour 退出。所以不要在 detour 里调用它们，否则会死锁。不过 `disable()` 不会等。
+- `remove()` 和 `Handle` 的析构会等**其他线程**上正在执行的 detour 退出，当前线程自己所在的那一层不算。等待期间，别的线程上的 Hook 和补丁操作都会被挡住，所以在 detour 里操作 Hook 可能让两个线程互相等待，QQ 卡死，尽量不要这么做。`disable()` 不等 detour 退出。
+- 在 detour 里卸载或重载它所属的插件会直接被拒绝，见[插件生命周期](/docs/core/plugins/lifecycle#卸载)。
 
 ## 安全须知
 
 <Callout type="error">
-  Hook 出问题的症状通常是 QQ **直接崩溃，而且崩的位置有时离出错的地方很远**。  
+  Hook 出问题的症状通常是 QQ **直接崩溃，而且崩的位置有时离出错的地方很远**。
   所以安装之前必须确保：
 
   - 签名和调用约定与目标函数完全一致
@@ -243,7 +279,7 @@ Hook 的最后一个参数是 `Options`，都有默认值：
   <Accordion title="Hook 装上了，但 detour 没被调用">
 
   推荐在 detour 第一行打一条日志，先确认它到底有没有被走到。
-  
+
   没有的话，常见原因是：
 
   - 地址不对，特征码命中了别的位置。可用 `findAll` 看命中了几处
@@ -256,16 +292,16 @@ Hook 的最后一个参数是 `Options`，都有默认值：
   一般是签名或者调用约定写错了。核对参数个数、类型、是否漏了成员函数的 `this`。
 
 </Accordion>
-  <Accordion title="创建时返回 No current plugin is available">
+  <Accordion title="卸载或重载插件之后 QQ 崩溃">
 
-  在没有"当前插件"的地方创建了 Hook，比如自己开的线程或者事件回调里。  
-  请显式传 `Options.owner`。
+  多半是插件的代码卸下之后，还有东西在调用它：自己开的线程没停，或者有监听器、Hook 没撤掉。
+  在 `load()` / `unload()` 之外创建的 Hook 和监听器，不传所有者就会记在 CloverCore 名下，框架不会替你清理。请显式传所有者，或者在 `unload()` 里自己移除它们。
 
 </Accordion>
   <Accordion title="QQ 更新之后失效">
 
-  地址变了。  
-  如果用的是硬编码地址，换成特征码。  
+  地址变了。
+  如果用的是硬编码地址，换成特征码。
   如果用的就是特征码，说明目标函数的指令变了，要重新取一份。
 
 </Accordion>

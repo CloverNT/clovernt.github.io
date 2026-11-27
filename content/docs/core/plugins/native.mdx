@@ -2,7 +2,6 @@
 title: Native 插件开发
 description: 用 C++ 继承 PluginBase 并通过注册宏接入 CloverCore
 icon: FileCode
-status: wip
 ---
 
 [快速开始](/docs/core/getting-started/quick-start)页讲的很快，但是很显然大家都不想局限于此。
@@ -48,7 +47,7 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
     },
     'bool unload()': {
       type: '可选',
-      description: '定义了它，插件才可以被热卸载。运行时会在卸载时调用它，在里面释放 load() 里拿到的东西',
+      description: '定义了它，插件才可以被热卸载和热重载。运行时会在卸载时调用它，在里面释放 load() 里拿到的东西',
     },
   }}
 />
@@ -99,7 +98,7 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
 />
 
 <Callout type="warn">
-  **不要在构造函数里调 `logger()`、`name()` 等函数。** 
+  **不要在构造函数里调 `logger()`、`name()` 等函数。**
 
   因为插件对象是在 `clovernt_plugin_load` 里先构造、再绑定上下文的，构造函数跑的时候还没绑定，所以调用会抛出 `InvalidStateException`。
 
@@ -139,25 +138,43 @@ CloverCore 找不到这个符号时，日志是 `does not export clovernt_plugin
 
 所以我们设计了资源记账制度，最大程度保障插件被卸载时所归属的资源被释放。
 
-Hook、内存补丁和事件监听器都会记在某个插件名下，叫作它的**所有者 (Owner)**。卸载插件（或者加载失败）时，框架会按所有者把这些资源全部清掉，不用你在 `unload()` 里逐个撤销。
+Hook、内存补丁、事件监听器，以及通过 `CloverNT::Reflect` 导出到跨语言边界的对象与可调用体，都会记在某个插件名下，叫作它的**所有者 (Owner)**。卸载插件（或者加载失败）时，框架会按所有者把这些资源全部清掉，并撤销已导出的跨语言对象与回调句柄（后续调用安全返回 `ObjectRevoked`，不会悬垂崩溃）。
 
-所有者默认取的是"当前插件"。
+两类基础设施获取默认所有者的方式略有区别：
 
-当前插件**只在框架调用这个插件的 `load()` 和 `unload()` 期间有值**，故在这两个函数里创建资源时无需显式传入所有者。
+- **Hook 与内存补丁（`Memory::Hook` / `Memory::Patch`）**：`owner` 参数类型是 `std::weak_ptr<Plugin::Plugin>`，默认取 `PluginManager::currentPlugin()`。**只有在框架调用这个插件的 `load()` 和 `unload()` 期间，`currentPlugin()` 才是它自己**。
+- **事件总线与跨语言反射（`EventBus` / `CloverNT::Reflect`）**：默认取 `Reflect::currentOwnerPluginName()`。除了 `load()` / `unload()` 期间外，**在归属你插件的事件回调和跨语言 `Callable` 回调执行期间**，框架也会自动把当前所有者切换为你的插件（通过 `Reflect::ScopedOwnerPlugin`），因此在事件回调里继续调用 `EventBus::on` 依然会自动记在你的插件名下。
 
 <Callout type="error">
-  **除此之外的地方都没有"当前插件"**：自己开的线程里没有，事件监听器的回调里也没有。
+  **在 `load()` / `unload()` 之外装 Hook，或者在自己开的后台线程里注册资源时，必须显式绑定所有者！**
 
-  比如最常见的写法: 在 `DllLoadEvent` 的回调里等目标模块加载完再装 Hook。这时如果不显式传所有者，就会报告 `No current plugin is available`。
+  比如最常见的写法：在 `Events::DllLoad` 的回调里等目标模块加载完再装 Hook。此时回调不在 `load()` 里，`PluginManager::currentPlugin()` 返回的是 `CloverCore`——如果不显式传 `owner`，这个 Hook 就会记在 CloverCore 名下，卸载你的插件时框架既不会先挂起它，也不会替你撤掉它。同理，在你自己开的 `std::jthread` 里订阅事件时，也要传 `ownerOverride`（如 `name()`）或在作用域内放一个 `Reflect::ScopedOwnerPlugin guard{name()};`。
 
-  其中一个解决方法是在 `load()` 里用 `PluginManager::currentPlugin()` 取到插件，存成 `weak_ptr`，之后需要时作为 `owner` 传进去。
+  装 Hook 的惯用做法是在 `load()` 里用 `PluginManager::currentPlugin()` 取到插件并存成 `std::weak_ptr<Plugin::Plugin>`，之后在 `Events::DllLoad` 回调里作为 `Options{.owner = mSelfPlugin}` 传进去。
 
   并且注意 `load()` 期间不能用 `getPlugin(name())` 取自己：插件要等 `load()` 成功返回，才会进入已加载列表。
 </Callout>
 
 框架管不到的东西还得你自己收拾：自己开的线程、打开的文件、申请的内存。这些应该放到 `unload()` 里。
 
-如果你认为 `unload()` 无法有效的清理你的资源，那你最好就不要声明 `unload()`，也就是声明此插件无法被热卸载。
+如果你认为 `unload()` 无法有效的清理你的资源，那你最好就不要声明 `unload()`，也就是声明此插件无法被热卸载和热重载。
+
+## 热重载
+
+定义了 `unload()` 的插件可以在运行时重载，改完代码不用重启 QQ：
+
+1. 重新构建插件。
+2. 把新的 DLL 直接覆盖到 `plugins/<插件名>/` 下。Windows 上 CloverCore 加载的是副本，原文件没有被锁。
+3. 调用重载，比如 JS 里用 `clovernt.reloadPlugin('MyPlugin')`，或者在别的 native 插件里用 `PluginManager::reloadPlugin`。
+
+重载就是卸载之后再从磁盘加载一次，所以要注意：
+
+- 新加载的是一个全新的动态库，全局变量和静态变量都会重新初始化。想跨重载保留的状态，要自己存起来。
+- 不能在插件自己的代码里重载自己，它的事件回调、detour、它开的线程都不行，会直接返回错误。需要"自我重载"的话，交给插件之外的代码去调用。
+- 被别的插件依赖时不能重载，要先卸载依赖它的插件。
+- 模块路径指向的是副本，找插件自己的文件请用 `directory()`，不要用 `GetModuleFileName`。
+
+细节见[插件生命周期](/docs/core/plugins/lifecycle#native-插件的重载)。
 
 ## 构建配置
 
@@ -296,8 +313,8 @@ configure_file("${CLOVER_MANIFEST_IN}" "${PLUGIN_DIST}/clover.json" @ONLY)
 ### 指定构建类型
 
 <Callout type="warn">
-  **最好让插件的构建类型和运行时的 CloverCore 一致，发布版是 Release。** 
-  
+  **最好让插件的构建类型和运行时的 CloverCore 一致，发布版是 Release。**
+
   Debug 版插件会链接调试用的运行库（`ucrtbased.dll`、`MSVCP140D.dll` 这类带 D 的），和 Release 的 `CloverCore.dll` 混用有崩溃的风险，并且在没装 Visual Studio 的机器上这些 DLL 通常不存在，加载直接失败。
 
   clang-cl 下，不指定的话 CMake 会把 `CMAKE_BUILD_TYPE` 默认成 `Debug`，你得到的就是 Debug 版。

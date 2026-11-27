@@ -44,22 +44,22 @@ SSO 网络包。收到的 `body` 是解密后的明文，发送时也写明文�
     'seq': { type: 'std::uint32_t', description: '序列号' },
     'command': { type: 'std::string', description: '命令名，例如 "trpc.msg.olpush.OlPushService.MsgPush"' },
     'uin': { type: 'std::string', description: '数字账号，例如 "10001"' },
-    'encryption': { type: 'Encryption', description: '收到时填实际加密方式；发送时底层会按通道填' },
-    'body': { type: 'Bytes', description: '包体字节，通常是 protobuf 序列化结果' },
-    'injected': {
-      type: 'bool',
-      description: 'true 表示这个网络包是 CloverCore 自己通过 Nt::send 发出去的（仅发送方向），用来区分是不是插件自己发的',
-    },
     'uid': {
       type: 'std::string',
       description: 'NT 账号 id（"u_..."）。',
+    },
+    'encryption': { type: 'Encryption', description: '收到时填实际加密方式' },
+    'body': { type: 'Bytes', description: '包体字节，通常是 protobuf 序列化结果' },
+    'injected': {
+      type: 'bool',
+      description: 'true 表示这是经 CloverLoader 主动发包接口（Nt::send、Nt::call，以及 JS 和 raw 插件里的同类接口）发出的请求，或者是这类请求的响应。用来区分 QQ 自己的流量和插件发的',
     },
   }}
 />
 
 <Callout type="warn">
-  Packet 的内存布局是 ABI 的一部分。  
-  新字段原则上**只能追加在末尾**，不能插进中间，否则按旧头文件编译的插件会按错误的偏移读写。
+  `Packet` 和 `Credential` 的内存布局是 ABI 的一部分，事件里传的就是它们的引用。
+  比如 `uid` 是插在 `uin` 后面的字段，按没有它的旧头文件编译的插件会按错误的偏移读写。所以插件要用和运行时 CloverCore 同一版本的头文件编译。
 </Callout>
 
 ### O3Packet
@@ -97,7 +97,7 @@ O3 网络包。字段比 SSO 少，没有 `seq`、`uin` 和 `encryption`。
 
 普通插件不会直接用到它们，想**完全接管**这些事件（不通过事件总线订阅）可以直接 `CloverEventSubscribe` 这些名字。
 
-绝大多数插件应该订阅强类型的 [`PacketSendEvent` / `PacketRecvEvent`](/docs/core/api/events) 等。
+绝大多数插件应该订阅强类型的 [`Event::Events::PacketSend` / `Event::Events::PacketRecv`](/docs/core/api/events) 等。
 
 ## 编解码
 
@@ -108,7 +108,7 @@ O3 网络包。字段比 SSO 少，没有 `seq`、`uin` 和 `encryption`。
     'encodePacket(packet)': { type: 'Bytes', description: '把 Packet 序列化成字节流' },
     'decodePacket(data)': {
       type: 'std::optional<Packet>',
-      description: '从字节流反序列化出 Packet，失败返回 nullopt。原因一般有：流过短、长度前缀超过 64 MiB 上限、uin 段非法 UTF-8 等',
+      description: '从字节流反序列化出 Packet，失败返回 nullopt。原因一般是流过短，或者某个长度前缀超过 64 MiB 上限',
     },
     'encodeO3(packet)': { type: 'Bytes' },
     'decodeO3(data)': { type: 'std::optional<O3Packet>' },
@@ -128,9 +128,15 @@ O3 网络包。字段比 SSO 少，没有 `seq`、`uin` 和 `encryption`。
   }}
 />
 
-## 收发
+## 收发与状态查询
 
 命名空间 `CloverNT::Nt`。这些都是对 CloverLoader 运行时 C 接口的轻封装，所以能在任何线程调用。
+
+<Callout type="warn">
+  收发属于 **Packet 族**，`credential()` 属于 **Credential 族**，两族默认都是锁定的，只有用户在 [CloverNT 设置界面](/docs/core/getting-started/settings-ui)的「开发者选项」里确认后才会解锁。  
+  锁定时这些函数返回 `std::nullopt`，对应的事件也不会触发。  
+  详见 [默认上锁与安全状态](/docs/loader/reference/nt#默认上锁与安全状态)。
+</Callout>
 
 ### ready()
 
@@ -138,7 +144,44 @@ O3 网络包。字段比 SSO 少，没有 `seq`、`uin` 和 `encryption`。
 [[nodiscard]] auto ready() -> bool;
 ```
 
-发包路径是否已经就绪。`false` 表示 CloverLoader 还没有在 `wrapper.node` 内发现 session 被创建。
+主动发包路径是否已经就绪。`false` 表示 CloverLoader 尚未在 `wrapper.node` 内发现可用的会话实例。
+
+### lockedFamilies() / packetLocked() / credentialLocked()
+
+```cpp
+[[nodiscard]] auto lockedFamilies() -> std::uint32_t;
+[[nodiscard]] auto packetLocked() -> bool;
+[[nodiscard]] auto credentialLocked() -> bool;
+```
+
+查询当前敏感接口的锁定状态：
+
+- `packetLocked()`：`CLOVER_FAMILY_PACKET` 是否处于锁定状态。
+- `credentialLocked()`：`CLOVER_FAMILY_CREDENTIAL` 是否处于锁定状态。
+- `lockedFamilies()`：直接返回 `CloverGetLocked()` 的原始位掩码。bit 0、bit 1 是 Packet 与 Credential 的锁定位；带 PatchGuard 的 CloverLoader 还会在 bit 2、bit 3 放 PatchGuard 的当前与下次启动状态。
+
+判断单个接口族请用上面两个布尔函数或按位与，不要直接写 `lockedFamilies() == 0`。
+
+### patchGuardState() / patchGuardActive() / patchGuardEnabledNext() / patchGuardRestartPending()
+
+```cpp
+[[nodiscard]] auto patchGuardState() -> std::uint32_t;
+[[nodiscard]] auto patchGuardActive() -> bool;
+[[nodiscard]] auto patchGuardEnabledNext() -> bool;
+[[nodiscard]] auto patchGuardRestartPending() -> bool;
+```
+
+查询 [PatchGuard 完整性保护](/docs/loader/reference/nt#patchguard-完整性保护)的状态：
+
+- `patchGuardActive()`：PatchGuard 在当前进程里是否生效。
+- `patchGuardEnabledNext()`：下次启动 QQ 时是否开启。
+- `patchGuardRestartPending()`：上面两项不一致，也就是开关改过了、要重启 QQ 才生效。
+- `patchGuardState()`：上面两项组成的 2 位掩码，bit 0 是 `CLOVER_PATCHGUARD_ACTIVE`，bit 1 是 `CLOVER_PATCHGUARD_ENABLED`。
+
+<Callout type="info">
+  这几项需要带 PatchGuard 的 CloverLoader。使用较早的 CloverLoader 时，`patchGuardState()` 恒为 0，其余三个恒为 `false`。
+  CloverLoader SDK 的 `Nt.h` 里还没有 PatchGuard 相关的宏时，`Packet.hpp` 会自己补上，并把 `CLOVER_FAMILY_ALL` 改成 `0x7`。
+</Callout>
 
 ### credential()
 
@@ -146,7 +189,9 @@ O3 网络包。字段比 SSO 少，没有 `seq`、`uin` 和 `encryption`。
 [[nodiscard]] auto credential() -> std::optional<Credential>;
 ```
 
-读取最近一次捕获到的凭据，不触发事件。登录完成之前返回 `std::nullopt`。
+读取最近一次捕获到的凭据，不触发事件。
+
+登录完成之前，或 Credential 族锁定时，返回 `std::nullopt`。
 
 <Callout type="error">
   同样是凭据读取接口。使用守则见上面的 [Credential](#credential) 部分。
@@ -161,8 +206,9 @@ O3 网络包。字段比 SSO 少，没有 `seq`、`uin` 和 `encryption`。
 
 发送一个 SSO 网络包，不等响应。
 
-- 返回值：CloverLoader 从底层路径截到的序列号。**拿到序列号是通常情况，但不保证**。
-- 失败：`ready() == false` 或 `wrapper.node` 一侧把这次发送拒绝时返回 `std::nullopt`。
+- 返回序列号：CloverLoader 从底层路径截到的序列号。**拿到序列号是通常情况，但不保证**。
+- 返回 `0`：请求已经交给 QQ，但当时没截到序列号，没法再按序号等响应。需要响应的话改用 `call()`。
+- 返回 `std::nullopt`：没发出去。`ready() == false`、Packet 族已锁定、包体过大，或者 `wrapper.node` 一侧拒绝了这次发送。
 
 ### receive()
 
@@ -176,15 +222,15 @@ O3 网络包。字段比 SSO 少，没有 `seq`、`uin` 和 `encryption`。
         -> std::optional<Packet>;
 ```
 
-同步阻塞直到收到一个匹配的网络包，或者超时。`std::nullopt` 既可能是超时也可能是接口不可用。
+同步阻塞直到收到一个匹配的网络包，或者超时。`std::nullopt` 可能是超时、接口不可用、Packet 族已锁定，或者是在网络包事件、凭据事件的回调里调用的（后两种立即返回）。
 
-- 按**序号**等：返回下一条序号匹配的网络包。
-- 按**命令名**等：返回下一条命令名匹配的网络包，适合订阅型推送。
+- 按**序号**等：返回序号匹配的网络包。响应如果在调用之前刚到，也能从最近收到的包里找到。
+- 按**命令名**等：只等调用之后新到的、命令名匹配的网络包，适合订阅型推送。
 
 <Callout type="error">
   **阻塞的是调用线程**。
-  
-  绝不要在 UI 线程、Hook 的 detour、或任何网络包事件的回调里调用。  
+
+  绝不要在 UI 线程、Hook 的 detour、或任何网络包事件的回调里调用。
   请参见[网络包](/docs/core/guides/packets) 指南里的线程注意事项。
 </Callout>
 
@@ -197,33 +243,40 @@ O3 网络包。字段比 SSO 少，没有 `seq`、`uin` 和 `encryption`。
         -> std::optional<Packet>;
 ```
 
-`send` 加 `receive` 的组合，最常用的"调用式发送"写法。
+发送一个 SSO 网络包，并等这次请求自己的响应，最常用的"调用式发送"写法。响应由 CloverLoader 按这次请求的序列号匹配。
 
-能拿到序号时使用序号等响应，拿不到序号时退回按命令名等响应。
+超时、没发出去、Packet 族已锁定，或者在网络包事件、凭据事件的回调里调用时，返回 `std::nullopt`。
 
 它的阻塞语义和 `receive` 一致。
 
 ## 完整示例
 
 ```cpp
+#include <CloverNT/API/Events/BuiltInEvents.hpp>
 #include <CloverNT/API/Events/EventBus.hpp>
 #include <CloverNT/API/Nt/Packet.hpp>
 #include <CloverNT/API/Plugin/PluginBase.hpp>
 #include <CloverNT/API/Plugin/RegisterHelper.hpp>
 
 #include <thread>
+#include <utility>
 
 using namespace CloverNT;
 
 class MyPlugin : public Plugin::PluginBase {
 public:
     bool load() {
-        auto listener = Event::EventBus::getInstance().emplaceListener<Event::CredentialEvent>(
-                [this](Event::CredentialEvent&) { onCredential(); });
-        return listener.has_value();
+        auto sub = Event::EventBus::on<Event::Events::Credential>(
+                [this](const Nt::Credential&) { onCredential(); });
+        if (!sub) {
+            return false;
+        }
+        mCredSub = std::move(*sub);
+        return true;
     }
 
     bool unload() {
+        mCredSub.unsubscribe();
         if (mWorker.joinable()) {
             mWorker.join();
         }
@@ -231,7 +284,8 @@ public:
     }
 
 private:
-    std::jthread mWorker;
+    Event::ScopedSubscription mCredSub;
+    std::jthread              mWorker;
 
     void onCredential() {
         if (mWorker.joinable()) {
@@ -259,6 +313,6 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
 
 <Cards>
   <Card title="网络包指南" href="/docs/core/guides/packets" description="使用守则、事件语义与线程规则。" />
-  <Card title="事件 API 参考" href="/docs/core/api/events" description="PacketSendEvent / PacketRecvEvent 等事件类。" />
+  <Card title="事件 API 参考" href="/docs/core/api/events" description="Events::PacketSend / Events::PacketRecv 等内建事件主题。" />
   <Card title="CloverLoader Nt.h" href="/docs/loader/reference/nt" description="底层 C ABI，Nt::Packet 就是基于它实现的。" />
 </Cards>

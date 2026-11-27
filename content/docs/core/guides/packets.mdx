@@ -8,10 +8,36 @@ icon: Send
 
 
 <Callout type="error">
-  **插件不应该在用户不知情的情况下收发网络包或读取登录凭据。** 
+  **插件不应该在用户不知情的情况下收发网络包或读取登录凭据。**
 
-  网络包属于账号通信层，凭据则等同于账号的控制权，任何把它写入远端或外传的行为都应被视为恶意。  
+  网络包属于账号通信层，凭据则等同于账号的控制权，任何把它写入远端或外传的行为都应被视为恶意。
   请在插件里向用户讲清楚你会用这些能力做什么，并且只在本机使用。
+</Callout>
+
+## 默认上锁
+
+网络包能力分成两类，**默认全部锁定**，只有用户本人在 [CloverNT 设置界面](/docs/core/getting-started/settings-ui)的「开发者选项」中确认后才会解锁：
+
+| 族 | 包含 | 锁定时 |
+| --- | --- | --- |
+| Packet | `send` / `call` / `receive`，SSO 与 O3 的收发事件 | 收发返回 `std::nullopt`（JS 是 `undefined`），网络包事件不触发 |
+| Credential | `credential()`，`Events::Credential`（`clovernt:credential`） | 返回 `std::nullopt`（JS 是 `undefined`），凭据事件不触发 |
+
+锁定期间网络包照常收发，只是插件看不到、也改不了。
+
+- **解锁：** 每次都由 CloverLoader 弹出系统级风险确认对话框。Windows 下要勾选「我已了解上述风险」，对话框出现满 3 秒后才能点「是」；Linux 下用 zenity 弹确认框，60 秒内不操作按拒绝处理。
+- **入口：** 「开发者选项」默认不显示，要先在「关于QQ」页连点 5 次 CloverCore 版本号打开开发者模式。
+- **生效范围：** 解锁对所有插件生效，并加密保存在 CloverLoader 同目录的 `CloverLoader.dat` 中，和这台机器绑定，重启后依然有效。这个文件缺失、损坏按全部锁定处理。
+- **重新上锁：** 随时可以，无需确认，立即生效。
+
+**插件拿不到数据时，先检查是不是被锁住了**，并提示用户去 CloverCore 解锁，而不是不停重试：
+
+- C++ 可以调用 `Nt::packetLocked()`、`Nt::credentialLocked()`（见 [Nt API 参考](/docs/core/api/nt)）
+- JavaScript 可以调用 `ctx.packet.packetLocked()`、`ctx.packet.credentialLocked()`
+- Raw 插件可以用 [`Nt.h` 里的 `CloverGetLocked()`](/docs/loader/reference/nt#默认上锁与安全状态)
+
+<Callout type="info">
+  调试协议插件时，可以在 `CloverLoader` 同目录的 `config.toml` 中设置 `[runtime] packet_log = true`，让底层运行时在日志里记下每条 SSO 收发包的序号、命令名、账号和包体长度。
 </Callout>
 
 ## 两种网络包
@@ -21,88 +47,89 @@ QQNT 和服务器之间有两条相互独立的通道：
 <TypeTable
   type={{
     SSO: {
-      type: 'Nt::Packet',
+      type: 'Nt::Packet / Packet',
       description: '主要的业务协议通道。好友消息、群操作、状态同步等绝大多数业务请求都走这里。载荷通常是 protobuf',
     },
     O3: {
-      type: 'Nt::O3Packet',
+      type: 'Nt::O3Packet / O3Packet',
       description: '安全通道，负责环境安全上报，没有 seq / uin / encryption',
     },
   }}
 />
 
-两条通道都有发送事件和接收事件，都继承 `Cancellable`。
+两条通道各有发送和接收两个内建事件主题（`Events::PacketSend` / `PacketRecv`、`Events::O3Send` / `O3Recv`），均标记为**可修改（Mutable）且可取消（Cancellable）**。
 
-虽然凭据事件（`CredentialEvent`）不属于网络包，但也走同一套桥，把它放在后面一起讲。
+虽然凭据事件（`Events::Credential` / `"clovernt:credential"`）不属于网络包，但也走同一套桥（只读、不可取消），放在后面一起讲。
 
 ## 监听
 
-C++ 一侧用事件系统订阅（所有者推荐传 `this` 对应的插件 `weak_ptr`，这里为了简短用了默认所有者）：
+C++ 一侧通过 `Event::EventBus` 订阅 `Events::PacketRecv`：
 
 ```cpp
+#include <CloverNT/API/Events/BuiltInEvents.hpp>
+#include <CloverNT/API/Events/EventBus.hpp>
+
 bool load() {
-    auto listener = Event::EventBus::getInstance().emplaceListener<Event::PacketRecvEvent>(
-            [this](Event::PacketRecvEvent& event) {
-                const auto& packet = event.packet();
+    auto sub = Event::EventBus::on<Event::Events::PacketRecv>(
+            [this](const Nt::Packet& packet) {
                 if (packet.command == "trpc.msg.olpush.OlPushService.MsgPush") {
                     logger().info("push: seq={}, body={} bytes", packet.seq, packet.body.size());
                 }
             });
-    return listener.has_value();
+    if (!sub) {
+        return false;
+    }
+    mPacketSub = std::move(*sub); // 或调用 sub->detachToPlugin()
+    return true;
 }
 ```
 
-JavaScript 一侧的订阅事件桥：
+JavaScript 一侧订阅同一个主题 `"clovernt:packet-recv"`，收到的 `packet.body` 直接就是 `Uint8Array`：
 
 ```ts
-ctx.events.on('packet-recv', (packet) => {
+ctx.events.on('clovernt:packet-recv', (packet) => {
     if (packet.command === 'trpc.msg.olpush.OlPushService.MsgPush') {
-        ctx.logger.info(`push: seq=${packet.seq}, body=${packet.body.length / 2} bytes`);
+        ctx.logger.info(`push: seq=${packet.seq}, body=${packet.body.byteLength} bytes`);
     }
 });
 ```
 
 <Callout type="warn">
-  **网络包事件在 QQ 的网络线程上触发，不在主/UI 线程上。**
-  
-  C++ 里回调是同步执行的，别在里面做耗时的事；想做重活，派发到自己的工作线程。  
-  JS 一侧网络包事件是"其他线程发布"的异步事件，监听器会被排到 JS 线程稍后执行，拿到的是一份 JSON 快照。
+  **网络包事件通常在 QQ 的底层网络线程上触发，不在主/UI 线程上。**
+
+  - **C++** 回调在网络线程上**同步**执行，能直接改写包体或取消事件，但别在里面做耗时操作；重活请派发到自己的工作线程。
+  - **JavaScript** 运行在 V8 主线程上：当网络包在后台网络线程触发时，事件会异步投递到 JS 线程（`ev.delivery === "async"`，`ev.canCancel === false`）；因此**需要稳定拦截或改写全部收发网络包时，请在 C++ 原生插件里处理**。
 </Callout>
-
-**取消事件**和**修改网络包体**只在原生插件上可用。
-
-JS 一侧的内建网络包事件是只读的，具体原因见 [JS 事件 API](/docs/core/js-api/events#内建事件在-js-里是只读的)。
 
 ## 修改或取消
 
-C++ 的 `PacketSendEvent` / `PacketRecvEvent` 的 `packet()` 返回的是一个可写引用。
+在 C++ 中，`Events::PacketSend`、`Events::PacketRecv`、`Events::O3Send` 与 `Events::O3Recv` 都是可变且可取消的主题。
 
-你可以**直接改 `body`**，改完的内容会替代原网络包继续传下去，或者用 `setCancelled(true)` 让这个网络包彻底不生效。
+把回调参数声明为 `Nt::Packet&` 即可**就地改写 `body`**，改完的内容会替代原网络包继续传给后续监听器和底层通道；或者通过末尾的 `InterceptEventContext<true>&` 调用 `ctx.cancel()` 让整个网络包作废：
 
 ```cpp
-Event::EventBus::getInstance().emplaceListener<Event::PacketSendEvent>(
-        [this](Event::PacketSendEvent& event) {
-            auto& packet = event.packet();
+auto sub = Event::EventBus::on<Event::Events::PacketSend>(
+        [this](Nt::Packet& packet, Event::InterceptEventContext<true>& ctx) {
             if (packet.command == "SomeService.Call" && shouldRewrite(packet.body)) {
-                packet.body = rewrite(packet.body);   // 替换包体
+                packet.body = rewrite(packet.body); // 替换包体
             }
             if (shouldBlock(packet)) {
-                event.setCancelled(true);             // 整个网络包作废
+                ctx.cancel();                       // 整个网络包作废
             }
         });
 ```
 
 <Callout type="warn" title="当心行为不一致">
-  修改之后，**后面的监听器看到的是改过的 `body`**；取消之后**后面的监听器不会再被调用**（这是事件总线的通用行为）。
-  
-  发送方向改动等同于你发了一条自己合成的网络包，接收方向改动等同于你伪造了一条来自服务器的响应。  
-  客户端业务层会按改过的内容继续处理，非常容易造成客户端与服务端的状态不一致。  
+  修改之后，**后面的监听器看到的是改过的 `body`**；取消之后**后面的非 `Monitor` 监听器不会再被调用**（这是事件总线的通用行为）。
+
+  发送方向改动等同于你发了一条自己合成的网络包，接收方向改动等同于你伪造了一条来自服务器的响应。
+  客户端业务层会按改过的内容继续处理，非常容易造成客户端与服务端的状态不一致。
   例如改消息里的用户 id 或聊天 id，服务端并不知情，下一条真实的服务端推送又会把本地状态盖回去。
 
   确保你知道你在做什么。
 </Callout>
 
-`O3SendEvent` / `O3RecvEvent` 的用法完全一样，`packet()` 返回的是 `Nt::O3Packet&`，没有 `seq`、`uin` 和 `encryption`。
+`Events::O3Send` / `Events::O3Recv` 的用法完全一样，载荷类型是 `Nt::O3Packet&`，没有 `seq`、`uin`、`uid` 和 `encryption`。
 
 ## 主动发送
 
@@ -113,17 +140,20 @@ Event::EventBus::getInstance().emplaceListener<Event::PacketSendEvent>(
 
 直接发包的能力依赖 `wrapper.node` 内的会话就绪。
 
-在就绪之前 `ready()` 返回 false，这时候 `send` / `call` 不会报错，只会返回 "没有序列号" 或 "超时无响应"。
+在就绪之前 `ready()` 返回 `false`，这时候 `send` / `call` 会直接返回 `std::nullopt`，不会等待。
 
-最简单的写法是**订阅 `CredentialEvent`**。因为它在凭据捕获之后、业务可用的那一刻触发，收到它意味着通道一定就绪：
+最简单的写法是**订阅 `Events::Credential`**。因为它在凭据捕获之后、业务可用的那一刻触发，收到它意味着通道一定就绪。注意它只在 Credential 族解锁时触发，只需要 Packet 族的插件请直接用 `Nt::ready()` 判断：
 
 ```cpp
-Event::EventBus::getInstance().emplaceListener<Event::CredentialEvent>(
-        [this](Event::CredentialEvent&) {
+auto sub = Event::EventBus::on<Event::Events::Credential>(
+        [this](const Nt::Credential&) {
             if (Nt::ready()) {
-                sendInitialRequests();
+                sendInitialRequests(); // 要用 call / receive 等响应的话，派发到自己的工作线程
             }
         });
+if (sub) {
+    sub->detachToPlugin();
+}
 ```
 
 不想订阅事件、只在真需要发包时判断的话，`Nt::ready()` 就够了。
@@ -137,12 +167,14 @@ Event::EventBus::getInstance().emplaceListener<Event::CredentialEvent>(
 
 `Nt::send` 是发完就返回，返回 CloverLoader 截到的序列号。
 
-拿到序列号是通常的情况，但不保证一定能拿到。
+拿到序列号是通常的情况，但不保证一定能拿到：请求已经交给 QQ、只是没截到序列号时返回 `0`；没发出去（没就绪、被锁定或被拒绝）时返回 `std::nullopt`。
 
 ```cpp
 const Nt::Bytes body = encodeMyRequest();
 const auto seq = Nt::send("SomeService.Call", body);
 if (!seq) {
+    logger().warn("packet not sent");
+} else if (*seq == 0) {
     logger().warn("packet sent but sequence not captured");
 }
 ```
@@ -159,7 +191,7 @@ if (!seq) {
 默认超时是 `kDefaultTimeout`（5 秒）。
 
 ```cpp
-if (seq) {
+if (seq && *seq != 0) {
     if (const auto response = Nt::receive(*seq, std::chrono::seconds{3})) {
         processResponse(response->body);
     }
@@ -181,7 +213,7 @@ if (const auto push = Nt::receive("trpc.msg.olpush.OlPushService.MsgPush", std::
 
 ### 调用式发送
 
-`Nt::call` 把上面三步合在一起：发送、尽可能按序号等响应、拿不到序号时退回按命令名。
+`Nt::call` 把上面几步合在一起：发送之后等这次请求自己的响应，响应由 CloverLoader 按这次请求的序列号匹配。
 
 这是最常用，也是最省事的写法。
 
@@ -195,10 +227,10 @@ if (const auto response = Nt::call("SomeService.Call", body)) {
   `receive` / `call` 是**同步阻塞**的，在**哪个线程调用就会阻塞哪个线程**。
 
   - **绝不能在 QQ 的主/UI 线程上调用。** JS 插件主进程入口直接调用 `clovernt.packet.call()` 会把整个 Electron 主线程卡住 `timeoutMs` 毫秒。
-  - **绝不能在网络包事件的回调里调用。** 网络包事件跑在网络线程上，你要等的下一条网络包也要走这个线程。
+  - **绝不能在网络包事件和凭据事件的回调里调用。** 网络包事件跑在网络线程上，你要等的下一条网络包也要走这个线程，所以 CloverLoader 会直接拒绝，返回 `std::nullopt`。
   - **绝不能在 Hook 的 detour 里调用。** QQ 的调用方会等你返回，和上面同样。
 
-  正确的做法是把等待放到自己开的工作线程，或者在 JS 一侧用 `clovernt.deasync` 把事件循环让出来。
+  正确的做法是把等待放到自己开的工作线程，或者在 JS 一侧配合 `send` + `clovernt:packet-recv` 异步等待。
 </Callout>
 
 ## 加密
@@ -232,7 +264,7 @@ SSO 网络包有一个 `Encryption` 字段，表示 QQNT 用什么密钥加密�
 
 ## 凭据
 
-`CredentialEvent` 的载荷 `Nt::Credential` 里是：
+`Events::Credential`（`"clovernt:credential"`）的载荷 `Nt::Credential` 里是：
 
 <TypeTable
   type={{
@@ -240,42 +272,32 @@ SSO 网络包有一个 `Encryption` 字段，表示 QQNT 用什么密钥加密�
     uid: { type: 'std::string', description: 'NT 账号 id（"u_..."）。' },
     a2: { type: 'Bytes', description: '长期凭据' },
     d2: { type: 'Bytes', description: '会话凭据' },
-    d2Key: { type: 'std::array<uint8_t, 16>', description: '会话密钥，固定 16 字节' },
+    d2Key: { type: 'std::array<uint8_t, 16>', description: '会话密钥，固定 16 字节（JS 侧映射为 Uint8Array）' },
   }}
 />
 
-另外 `Nt::credential()` 可以**随时**读取最近一次捕获到的凭据，不触发事件。
+另外 `Nt::credential()`（JS 侧 `ctx.packet.credential()`）可以**随时**读取最近一次捕获到的凭据，不触发事件。两者都要求 Credential 族已解锁。
 
 <Callout type="error" title="这几项加起来等同于账号在服务器端的完整控制权">
   把它们写进文件、数据库、日志、发到任何远端（HTTP、WebSocket、telegram bot、GitHub issue 都算），或者让另一个账号的客户端用它们登录，就可视为**账号被盗**。
 
-  你应该做的：把它交给同机的业务逻辑、派生出 QQ 自己也会用到的签名。  
+  你应该做的：把它交给同机的业务逻辑、派生出 QQ 自己也会用到的签名。
   不能做的事：持久化到用户看不到的地方、经过网络传输。
 
-  CloverCore 不应，也无法在运行时阻止这些行为。
+  默认上锁只决定这些接口是否开放；一旦用户解锁，CloverCore 无法在运行时阻止拿到凭据的代码滥用它。
 </Callout>
 
 ## JavaScript 侧接口
 
-JS 的入口在 `ctx.packet` 和 `clovernt.packet`，两者是同一个实例。
+JS 的主动接口在 `ctx.packet` 和 `clovernt.packet`（同一个实例），被动监听则走统一的 `ctx.events`。
 
-**和 C++ 一侧最大的区别是数据形态**：
+得益于 `CloverNT::Reflect`，**事件载荷与 `clovernt.packet` 使用完全相同的类型定义**：包体与凭据字节在两边都是原生 `Uint8Array`，`encryption` 都是 `Encryption` 数值枚举，无需做任何十六进制字符串转换：
 
-| | 事件桥（`events.on('packet-recv')`） | 直接 API（`clovernt.packet`） |
+| | 事件总线（`ctx.events.on('clovernt:packet-*')`） | 主动 API（`ctx.packet`） |
 | --- | --- | --- |
-| 包体 | 小写十六进制**字符串**（无 `0x` 前缀） | `Uint8Array` |
-| 凭据字节 | 小写十六进制字符串 | `Uint8Array` |
-| 能不能拦截 | 不能，只读 | 自己主动请求 |
-| 用途 | 被动监听 | 主动调用式发送 |
-
-类型是可以互相转换的：
-
-```ts
-const fromHex = (hex: string) =>
-    new Uint8Array(hex.match(/.{2}/g)?.map((byte) => parseInt(byte, 16)) ?? []);
-const toHex = (bytes: Uint8Array) =>
-    [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-```
+| 数据形态 | `Packet` / `O3Packet` / `Credential`（`Uint8Array`） | 完全相同的 `Packet` / `Credential`（`Uint8Array`） |
+| 阻塞行为 | 不阻塞主线程（网络线程触发时异步投递到 JS 线程） | `send` 不阻塞；`call` / `receive` / `receiveSeq` **同步阻塞调用线程** |
+| 典型用途 | 被动监听推送、配合 `send` 异步匹配响应 | 主动发包、读取当前凭据与接口锁定状态 |
 
 详细说明和示例见 [JS 网络包 API](/docs/core/js-api/packet)。
 

@@ -1,0 +1,207 @@
+---
+title: 设置面板 UI
+description: 在渲染进程向 CloverNT 设置面板注册自定义设置页
+icon: SlidersHorizontal
+status: new
+---
+
+CloverCore 会在 QQ 的设置窗口（`SettingWindow`）里挂载 CloverNT 设置面板，并通过 `window.clovernt.ui`（SDK 中导出为 `cloverntRenderer.ui` 与顶层辅助函数）向插件开放自定义设置页注册能力。用户看到的界面见 [CloverNT 设置界面](/docs/core/getting-started/settings-ui)。
+
+<Callout type="info">
+  设置面板 UI 接口**仅在 QQ 自己页面的渲染进程（`rendererEntry`）中可用**。
+  主进程（`entry`）没有 DOM；隔离的 `preloadEntry` 中只挂载了 `log`、`invoke`、`send`、`on` 四个 IPC 方法，不包含 `ui`；内置浏览器打开的网页和 webview 里根本没有 `clovernt`。
+</Callout>
+
+```ts title="引入"
+import {
+    cloverntRenderer,
+    openCloverSettings,
+    registerSettingsPage,
+    unregisterSettingsPage,
+} from '@clovernt/sdk';
+import type { SettingsPageConfig } from '@clovernt/sdk';
+```
+
+`rendererEntry` 会在 QQ 自己的每个页面（主窗口、聊天窗口、设置窗口等）里执行。直接在顶层调用 `registerSettingsPage` 是安全的：注册表是每个窗口各自的，非设置窗口只是把配置保存在当前窗口的内存里，不会渲染；在设置窗口中，CloverNT 面板会自动读取并挂载你注册的页面。
+
+## 注册与导航接口
+
+SDK 同时提供了顶层函数和 `cloverntRenderer.ui`（即 `window.clovernt.ui`）两种等价写法：
+
+<TypeTable
+  type={{
+    'registerSettingsPage(config)': {
+      type: '() => void',
+      description: '注册或覆盖同 id 的设置页，返回一个取消注册的清理函数',
+    },
+    'unregisterSettingsPage(id)': {
+      type: 'boolean',
+      description: '按页面 id 注销设置页。存在并成功移除时返回 true',
+    },
+    'openCloverSettings(target?)': {
+      type: 'boolean',
+      description: '等价于 cloverntRenderer.ui.openSettings(target)。打开 CloverNT 设置面板并跳转到指定目标；若当前窗口尚未挂载设置面板则返回 false，并在挂载完成后自动跳转',
+    },
+    'cloverntRenderer.ui.getSettingsPages()': {
+      type: 'ReadonlyArray<SettingsPageConfig>',
+      description: '读取当前窗口已注册的全部自定义设置页（按 order 升序、标题中文排序）',
+    },
+    'cloverntRenderer.ui.onSettingsPagesChange(listener)': {
+      type: '() => void',
+      description: '当前窗口有页面注册或注销后调用 listener(pages)，pages 与 getSettingsPages() 相同；返回取消监听的函数',
+    },
+    'cloverntRenderer.ui.isDeveloperMode()': {
+      type: 'boolean',
+      description: '开发者模式是否开启。只有开启时 "developer" 页面才能打开',
+    },
+  }}
+/>
+
+`registerSettingsPage` 会校验配置：`id`、`title` 必须是非空字符串（首尾空白会去掉），`render` 必须是函数，`placement` 只能是 `"panel"` 或 `"sidebar"`，否则抛出 `TypeError`。
+
+要把 CloverNT 的面板放进自己的容器，或者让主题接管设置入口，见[主题与界面接管](/docs/core/js-api/theming)里的 `ui.mount` 和 `ui.setHost`。
+
+### `openCloverSettings` 可选目标
+
+`target` 省略时默认打开 `"overview"`，支持以下取值：
+
+- 内建视图：`"overview"`（总览）、`"plugins"`（插件管理）、`"fonts"`（字体）、`"developer"`（开发者选项，仅在已开启开发者模式时可用）
+- 自定义页面 `id`：直接打开对应的插件设置页
+- 插件名称 `plugin`：打开归属于该插件的第一个设置页（匹配 `config.plugin === target`、`config.id === target` 或 `config.id` 以 `${target}:` 开头）
+
+面板页面（`placement: "panel"`）打开在概览之上，左上角的返回按钮回到概览；侧边栏页面直接作为首页打开。
+
+`openCloverSettings` 只作用于当前窗口：在主窗口里调用不会打开 QQ 的设置窗口，只会把目标记下来，等这个窗口里有了设置面板再打开。主题用 [`ui.setHost`](/docs/core/js-api/theming#接管设置入口) 设置了宿主时，它改为调用宿主的 `open(target)` 并返回 `true`。
+
+## `SettingsPageConfig`
+
+<TypeTable
+  type={{
+    id: {
+      type: 'string',
+      description: '必填。全局唯一标识，推荐用 "<插件名>:<页面名>" 格式；也是 openCloverSettings 的跳转目标',
+    },
+    title: {
+      type: 'string',
+      description: '必填。显示在入口列表和页面顶部标题栏中的名称',
+    },
+    plugin: {
+      type: 'string | undefined',
+      description: '所属插件名（与 clover.json 的 name 一致）。填写后会在页面头部标注来源，并让「插件管理」列表能直接关联跳转到该设置页',
+    },
+    description: {
+      type: 'string | undefined',
+      description: '显示在页面顶部的简短说明文字',
+    },
+    icon: {
+      type: 'string | undefined',
+      description: '侧边栏图标（placement 为 "sidebar" 时显示）。可传 <svg ...> 字符串（建议用 currentColor 绘制以自动跟随 QQ 亮暗色主题），或 1~2 个字符的短文本；省略时使用默认插件图标',
+    },
+    order: {
+      type: 'number | undefined',
+      description: '排序权重，越小越靠前（默认 0）；权重相同时按标题排序',
+    },
+    placement: {
+      type: '"panel" | "sidebar" | undefined',
+      description: '入口位置。默认 "panel" 会列在 CloverNT 总览页的「更多设置」下（带返回按钮）；设为 "sidebar" 则在 QQ 设置窗口左侧导航栏 CloverNT 下方单独生成一个一级菜单项',
+    },
+    'render(container)': {
+      type: '(container: HTMLElement) => SettingsPageRenderResult | Promise<SettingsPageRenderResult>',
+      description: '必填。页面每次打开时调用一次，把内容渲染进 container。支持同步或 async 函数',
+    },
+  }}
+/>
+
+### `render(container)` 的返回值与生命周期
+
+`SettingsPageRenderResult` 的类型为 `void | HTMLElement | (() => void)`：
+
+- **直接操作 `container`**：往 `container` 里追加节点后不返回值（`void`）
+- **返回 `HTMLElement`**：面板会自动将返回的元素 `append` 到 `container` 中
+- **返回清理函数 `() => void`**：当用户点击返回、切换到其他设置页、该页面被注销，或者面板本身被移除时，面板会自动调用该函数做事件解绑或定时器清理（若页面在异步 `render` 完成前就已关闭，清理函数也会立即执行）
+
+如果 `render` 抛出异常或返回的 Promise 被拒绝，CloverNT 面板会捕获错误并在页面内展示独立的错误提示卡片，不会影响整个设置窗口。
+
+## 复用面板样式
+
+为了让插件设置页与 CloverNT 原生面板保持一致的视觉与亮暗色主题适配，你可以直接在 DOM 节点上使用面板内置的 CSS 类名：
+
+<TypeTable
+  type={{
+    'clovernt-group': { type: 'CSS class', description: '设置分组：__head 里放 __title 小标题，下面是一张 clovernt-card，最后可以有 __note 说明' },
+    'clovernt-card': { type: 'CSS class', description: '圆角卡片容器，内部放置若干行 clovernt-row' },
+    'clovernt-row': { type: 'CSS class', description: '单行设置项：左边 __main（含 __title 和 __tip），右边 __tail 放控件' },
+    'clovernt-input': { type: 'CSS class', description: '跟随 QQ 主题配色的文本输入框样式' },
+    'clovernt-select': { type: 'CSS class', description: '跟随 QQ 主题配色的下拉选择框样式，用在原生 select 上' },
+  }}
+/>
+
+```html title="一个分组的结构"
+<div class="clovernt-group">
+  <div class="clovernt-group__head"><span class="clovernt-group__title">常规</span></div>
+  <div class="clovernt-card">
+    <div class="clovernt-row">
+      <div class="clovernt-row__main">
+        <div class="clovernt-row__title">命令前缀</div>
+        <div class="clovernt-row__tip">消息以它开头时触发</div>
+      </div>
+      <div class="clovernt-row__tail"><input class="clovernt-input"></div>
+    </div>
+  </div>
+  <div class="clovernt-group__note">修改后立即生效。</div>
+</div>
+```
+
+QQ 自己的按钮和开关（`q-button`、`q-switch`）在设置窗口里也能直接用。
+
+完整的类名、变量和覆盖规则见[主题与界面接管](/docs/core/js-api/theming#样式约定)。
+
+## 完整示例
+
+渲染进程本身不能直接读写本地配置文件，推荐通过 `cloverntRenderer.invoke` 与主进程的 `ctx.ipcMain.handle` 配合存取设置：
+
+```ts title="src/renderer.ts"
+import { cloverntRenderer, registerSettingsPage } from '@clovernt/sdk';
+
+registerSettingsPage({
+    id: 'my-plugin:general',
+    plugin: 'my-plugin',
+    title: '示例插件设置',
+    description: '配置自动回复前缀与开关状态。',
+    placement: 'panel',
+    async render(container) {
+        const currentPrefix = String(await cloverntRenderer.invoke('my-plugin:get-prefix') ?? '!');
+
+        const card = document.createElement('div');
+        card.className = 'clovernt-card';
+
+        const row = document.createElement('div');
+        row.className = 'clovernt-row';
+
+        const label = document.createElement('div');
+        label.className = 'clovernt-row__main';
+        label.innerHTML = '<div class="clovernt-row__title">命令前缀</div><div class="clovernt-row__tip">消息以它开头时触发</div>';
+
+        const tail = document.createElement('div');
+        tail.className = 'clovernt-row__tail';
+
+        const input = document.createElement('input');
+        input.className = 'clovernt-input';
+        input.value = currentPrefix;
+        tail.append(input);
+
+        const onChange = () => {
+            void cloverntRenderer.invoke('my-plugin:set-prefix', input.value);
+        };
+        input.addEventListener('change', onChange);
+
+        row.append(label, tail);
+        card.append(row);
+        container.append(card);
+
+        return () => {
+            input.removeEventListener('change', onChange);
+        };
+    },
+});
+```

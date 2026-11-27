@@ -1,222 +1,276 @@
 ---
 title: Events
-description: 事件基类、总线、监听器、优先级与全部内建事件
+description: 事件约定、总线、订阅与全部内建事件
 icon: Radio
-status: wip
+status: new
 ---
 
-这页覆盖 `API/Events/` 下的八个头文件，命名空间是 `CloverNT::Event`。
+这页覆盖 `CloverNT/API/Events/` 下的六个头文件，命名空间是 `CloverNT::Event`。
 
-怎么用请参阅[事件系统](/docs/core/guides/events)。
+对于概念、跨语言派发与用法示例等，请参阅[事件系统](/docs/core/guides/events)。
 
 ```cpp title="引入"
+#include <CloverNT/API/Events/Event.hpp>
+// 或按需引入：
 #include <CloverNT/API/Events/EventBus.hpp>
-#include <CloverNT/API/Events/NamedEventApi.hpp>
+#include <CloverNT/API/Events/BuiltInEvents.hpp>
 ```
 
-## Event
+## EventTopic 与令牌
 
 <TypeTable
   type={{
-    Event: {
-      type: 'class Event',
-      description: '全部事件的基类，只有一个虚析构。自定义事件继承它',
+    'EventTopic<Topic, PayloadT, Mutable = false, Cancellable = false, KernelOnly = false>': {
+      type: 'struct template',
+      description: '编译期强类型事件契约。Topic 是 Reflect::FixedString，PayloadT 为载荷类型（无载荷传 void）。',
     },
-    NamedEventType: {
-      type: 'concept',
-      description: '要求类型有一个可转成 std::string_view 的静态成员 kEventName',
-    },
-    'getEventName<T>()': {
-      type: 'constexpr std::string_view',
-      description: '编译期获取事件名，读的是 T::kEventName',
+    KernelPublishToken: {
+      type: 'class final',
+      description: '私有构造令牌，仅向内核模块（EventRuntime、PacketBridge、DllEventSource）开放友元，保证 KernelOnly = true 的内建主题无法被外部插件伪造发布',
     },
   }}
 />
 
-## Cancellable
+```cpp title="声明自定义主题"
+struct ChatFilterPayload {
+    std::string sender;
+    std::string content;
+};
+
+using ChatFilterTopic = CloverNT::Event::EventTopic<"MyPlugin:chat-filter",
+                                                    ChatFilterPayload,
+                                                    /*Mutable=*/true,
+                                                    /*Cancellable=*/true>;
+```
+
+## EventPriority 与 DeliveryMode
+
+监听器按 `Highest` → `High` → `Normal` → `Low` → `Lowest` → `Monitor` 顺序执行，同一优先级内按 `SubscriptionId` 升序（先订阅先执行）：
 
 <TypeTable
   type={{
-    'isCancelled()': { type: 'bool' },
-    'setCancelled(bool = true)': {
-      type: 'void',
-      description: '设置取消标志。取消之后，事件总线不会再调用后面的监听器',
+    'EventPriority::Highest': { type: '4', description: '最先执行' },
+    'EventPriority::High': { type: '3' },
+    'EventPriority::Normal': { type: '2', description: '默认优先级' },
+    'EventPriority::Low': { type: '1' },
+    'EventPriority::Lowest': { type: '0' },
+    'EventPriority::Monitor': {
+      type: '5',
+      description: '最后执行；即使事件已被取消仍会调用。编译期与运行期均强制只读，不可修改载荷或取消事件',
+    },
+    'DeliveryMode::Sync': {
+      type: '0',
+      description: '在发布者调用栈上同步派发（C++ 监听器始终为 Sync；在 V8 主线程上 emit 时 JS 监听器也为 Sync）',
+    },
+    'DeliveryMode::Async': {
+      type: '1',
+      description: '跨线程投递派发（在非 V8 线程上 emit 时，JS 监听器收到快照并以 Async 模式执行，不可取消）',
     },
   }}
 />
 
-## EventPriority
+## 事件上下文
 
-数值越大越先执行：
-
-<TypeTable
-  type={{
-    Monitor: { type: '5', description: '最先执行，约定上只观察不修改' },
-    Highest: { type: '4' },
-    High: { type: '3' },
-    Normal: { type: '2', description: '默认值' },
-    Low: { type: '1' },
-    Lowest: { type: '0', description: '最后执行' },
-  }}
-/>
-
-同一级内按监听器 id 升序，也就是先创建的先执行。
-
-## Listener
+监听器回调可以在参数列表末尾按需接收上下文参数（不关心上下文时可省略）：
 
 <TypeTable
   type={{
-    ListenerId: { type: 'std::uint64_t' },
-    ListenerPtr: { type: 'std::shared_ptr<ListenerBase>' },
-    'ListenerBase::id()': { type: 'ListenerId' },
-    'ListenerBase::priority()': { type: 'EventPriority' },
-    'ListenerBase::owner()': {
-      type: 'std::weak_ptr<Plugin::Plugin>',
-      description: '所有者。卸载这个插件时，它的监听器会被一并移除',
-    },
-    'Listener<T>::Callback': {
-      type: 'std::function<void(T&)>',
-      description: '强类型监听器的回调签名',
-    },
-    'Listener<T>(callback, priority, owner)': {
-      type: '构造函数',
-      description: 'priority 默认 Normal，owner 默认为空，注册时再回退到当前插件',
+    'ReadOnlyEventContext::topic()': { type: 'std::string_view', description: '当前触发的完整主题名' },
+    'ReadOnlyEventContext::sourcePlugin()': { type: 'std::string_view', description: '发布该事件的插件名（内核事件为 "CloverCore"）' },
+    'ReadOnlyEventContext::priority()': { type: 'EventPriority', description: '当前监听器所在的优先级槽位' },
+    'ReadOnlyEventContext::delivery()': { type: 'DeliveryMode', description: '派发模式（Sync / Async）' },
+    'ReadOnlyEventContext::isCancellable()': { type: 'bool', description: '当前调用点是否允许取消事件' },
+    'ReadOnlyEventContext::isCancelled()': { type: 'bool', description: '事件是否已经被前序监听器取消' },
+    'InterceptEventContext<Cancellable>::cancel()': {
+      type: 'bool noexcept（requires Cancellable）',
+      description: '继承自 ReadOnlyEventContext。仅当 Cancellable == true 时存在此方法；成功取消返回 true，此后非 Monitor 级监听器全部跳过',
     },
   }}
 />
 
-`ListenerBase` 不可拷贝，也不可移动，只能通过 `shared_ptr` 持有。
+## ScopedSubscription
+
+`Subscription.hpp` 提供移动语义的 RAII 订阅守卫：
+
+<TypeTable
+  type={{
+    SubscriptionId: { type: 'std::uint64_t', description: '订阅唯一标识（别名 ListenerId）；0（kInvalidSubscriptionId）表示无效' },
+    'ScopedSubscription::id()': { type: 'SubscriptionId' },
+    'ScopedSubscription::valid() / operator bool()': {
+      type: 'bool',
+      description: '持有非零 id 且该订阅仍在 EventBus 中存活时返回 true',
+    },
+    'ScopedSubscription::unsubscribe()': {
+      type: 'bool noexcept',
+      description: '立即从 EventBus 移除监听器并置空当前守卫；析构函数会自动调用它',
+    },
+    'ScopedSubscription::release()': {
+      type: 'SubscriptionId noexcept',
+      description: '放弃 RAII 托管并返回底层 id，析构时不再自动退订（需自行调用 EventBus::off 或依赖插件卸载清理）',
+    },
+    'ScopedSubscription::detachToPlugin()': {
+      type: 'void noexcept',
+      description: '等价于丢弃 release() 的返回值：保持订阅有效，直到所属插件卸载时由框架统一清理',
+    },
+  }}
+/>
+
+<Callout type="warn">
+  `ScopedSubscription` 不可拷贝、仅可移动。请将它存入插件类的成员变量，或显式调用 `detachToPlugin()`；否则局部变量离开作用域时析构函数会立即退订。
+</Callout>
 
 ## EventBus
 
-```cpp
-auto& bus = Event::EventBus::getInstance();
-```
+`EventBus` 的全部公开接口均为静态函数（构造函数已删除）。
 
-除了标了"成员"的，下面都是静态函数。
+未显式传入 `ownerOverride` 时，订阅与发布的归属插件取自 `Reflect::currentOwnerPluginName()`：在插件 `load()` / `unload()`、事件回调以及跨语言 `Callable` / 类方法执行期间都会自动绑定为所属插件名；在插件自建的裸线程上若未设置 `Reflect::ScopedOwnerPlugin`，则回退为 `"CloverCore"`（见[资源归属与自动清理](/docs/core/plugins/native#资源归属与自动清理)）。
+
+### 强类型主题接口（`EventTopic`）
 
 <TypeTable
   type={{
-    'registerEvent(name, owner = {})': {
-      type: 'static Expected<void>',
-      description: '声明一个事件并指定所有者。名字为空返回 InvalidArgument；owner 为空又没有当前插件返回 InvalidState；已经存在返回 AlreadyExists',
+    'on<Topic>(callback, priority = Normal, ownerOverride = {})': {
+      type: 'static Expected<ScopedSubscription>',
+      description: '按编译期契约订阅。不可变主题传非 const 引用、不可取消主题传 InterceptEventContext<true> 都会在编译期直接报错',
     },
-    'registerEvent<T>(owner = currentPlugin())': {
-      type: 'static Expected<void>',
-      description: '强类型版本，事件名取自 T::kEventName',
+    'once<Topic>(callback, priority = Normal, ownerOverride = {})': {
+      type: 'static Expected<ScopedSubscription>',
+      description: '只触发一次，首次匹配派发后自动移除',
     },
-    'addListener(listener, name)': {
-      type: 'static Expected<void>',
-      description: '把一个已有的监听器挂到某个事件上。事件不存在会自动创建；同一个监听器重复添加返回 AlreadyExists',
+    'monitor<Topic>(callback, ownerOverride = {})': {
+      type: 'static Expected<ScopedSubscription>',
+      description: '以 Monitor 优先级注册只读观察者，编译期禁止非 const 引用与 InterceptEventContext<true>',
     },
-    'addListener<T>(listener)': {
-      type: '成员 Expected<void>',
-      description: '强类型版本，事件名取自 T',
+    'emit<Topic>(payload)': {
+      type: 'static Expected<bool>',
+      description: '发布插件自有主题事件（要求 !Topic::isKernelOnly）。无载荷主题调用 emit<Topic>()。返回值表示事件**是否被取消**',
     },
-    'emplaceListener<T>(callback, priority, owner)': {
-      type: '成员 Expected<std::shared_ptr<Listener<T>>>',
-      description: '构造并添加监听器，最常用。priority 默认 Normal，owner 默认取当前插件，没有就会失败',
-    },
-    'removeListener(listener) / removeListener(id)': {
-      type: 'static Expected<void>',
-      description: '按监听器或者 id 移除',
-    },
-    'getListener(id)': { type: 'static ListenerPtr', description: '找不到返回空指针' },
-    'hasListener(id)': { type: 'static bool' },
-    'getListenerCount(eventName = {})': {
-      type: 'static std::size_t',
-      description: '某个事件上的监听器数量。不传名字会统计全部监听器的总数',
-    },
-    'events()': {
-      type: 'static std::vector<std::string>',
-      description: '已经登记的全部事件名，调试使用',
-    },
-    'publish(event, eventName)': {
-      type: 'static void',
-      description: '同步发布。返回时全部监听器都已经执行完，从事件对象上读结果',
-    },
-    'publish<T>(event)': {
-      type: '成员 void',
-      description: '强类型版本，事件名取自 T',
-    },
-    'clearPlugin(pluginName)': {
-      type: 'static Expected<void>',
-      description: '移除某个插件的全部监听器，以及它拥有的所有事件（事件上别人的监听器也一起移除）。卸载插件时框架会调用它',
-    },
-    'waitPluginIdle(pluginName)': {
-      type: 'static Expected<void>',
-      description: '等这个插件正在执行的监听器全部跑完。不能在该插件自己的监听器回调里调用，会返回 InvalidState',
+    'emit<Topic>(payload, KernelPublishToken)': {
+      type: 'static Expected<bool>',
+      description: '仅供内核模块发布 KernelOnly 内建事件',
     },
   }}
 />
 
-## NamedEvent
-
-运行时按字符串匹配、载荷是 JSON 的事件，继承了 `Event` 和 `Cancellable`。
-
-它是 C++ 和 JavaScript 互通的桥。
+### 动态字符串接口（多参数 / 跨插件按名订阅）
 
 <TypeTable
   type={{
-    'NamedEvent(name, payload)': {
-      type: 'NamedEvent(std::string, nlohmann::json)',
-      description: '只传名字的重载，载荷是 null',
+    'on(topic, callback, priority = Normal, ownerOverride = {})': {
+      type: 'static Expected<ScopedSubscription>',
+      description: '按主题字符串订阅任意参数签名的回调。不含冒号的裸名会自动补全为 "<owner>:topic"',
     },
-    'name()': { type: 'std::string const&' },
-    'payload()': {
-      type: 'nlohmann::json const& / nlohmann::json&',
-      description: '非 const 版本可以就地修改，后面的监听器都能看到',
+    'once(topic, callback, priority = Normal, ownerOverride = {})': {
+      type: 'static Expected<ScopedSubscription>',
+      description: '按主题字符串订阅一次性监听器',
     },
-    'bridgeToken() / setBridgeToken(void*)': {
-      type: 'void*',
-      description: '内部使用',
+    'monitor(topic, callback, ownerOverride = {})': {
+      type: 'static Expected<ScopedSubscription>',
+      description: '按主题字符串注册 Monitor 级只读观察者',
+    },
+    'emit(topic, args...)': {
+      type: 'static Expected<bool>',
+      description: '发布任意个数参数的动态事件。若实参中包含非 const 左值引用，同线程监听器对其的修改会自动写回原变量；尝试向 clovernt:* 或其他插件命名空间发布返回 PermissionDenied',
     },
   }}
 />
 
+如果 C++ 监听器回调的返回类型是 `Expected<U>`，当它返回错误时，`EventBus` 会自动将该错误连同主题名与所属插件记录到框架日志中。
+
+### 管理与查询接口
+
 <TypeTable
   type={{
-    'emitNamed(name, payload)': {
-      type: 'bool',
-      description: '发布一个具名事件。返回值是事件有没有被取消，不是有没有人收到',
+    'off(id)': { type: 'static bool noexcept', description: '按 SubscriptionId 移除监听器，不存在返回 false' },
+    'hasSubscription(id)': { type: 'static bool noexcept', description: '查询订阅当前是否仍然有效' },
+    'listenerCount(topic = {})': {
+      type: 'static std::size_t noexcept',
+      description: 'topic 为空时返回全局监听器总数，否则返回指定主题下的监听器数量',
     },
-    'emitNamed(name)': { type: 'bool', description: '无载荷版本，载荷是 null' },
-    'onNamed(name, callback, priority, owner)': {
-      type: 'Expected<ListenerPtr>',
-      description: '订阅具名事件。callback 签名是 void(NamedEvent&)，priority 默认 Normal，owner 默认为空并回退到当前插件。名字为空返回 InvalidArgument。事件由 CloverCore 持有',
+    'topics()': { type: 'static std::vector<std::string>', description: '列出当前至少有一个监听器的全部主题名' },
+    'normalizeSubscribeTopic(rawTopic, ownerPlugin, normalizeBare = true)': {
+      type: 'static Expected<std::string>',
+      description: '校验并规范化订阅主题名（校验非法字符与格式，必要时补全插件前缀）',
+    },
+    'normalizeEmitTopic(rawTopic, ownerPlugin, normalizeBare = true)': {
+      type: 'static Expected<std::string>',
+      description: '校验发布主题名与命名空间归属权限（拒绝 clovernt:* 与跨插件伪造前缀）',
+    },
+    'clearPlugin(pluginName) / waitPluginIdle(pluginName)': {
+      type: 'static Expected<void>',
+      description: '移除指定插件名下的全部订阅 / 等待正在执行中的该插件回调排空（插件卸载流程自动调用）',
     },
   }}
 />
 
-## 内建事件
+## 内建事件（`BuiltInEvents.hpp`）
 
-全部是 `final` 类，事件名放在 `kEventName`。
+全部定义在 `CloverNT::Event::Events` 命名空间下，`KernelOnly` 均为 `true`：
 
 <TypeTable
   type={{
-    DllLoadEvent: {
-      type: 'CloverNT.DllLoadEvent',
-      description: '不可取消。成员：baseName()、fullPath()、baseAddress()、imageSize()',
+    'Events::DllLoad': {
+      type: 'EventTopic<"clovernt:dll-load", DllLoadInfo, false, false, true>',
+      description: '进程内加载新动态库时触发（只读、不可取消）。Windows 基于加载器通知，Linux 基于 la_objopen / dlopen 拦截',
     },
-    PacketSendEvent: {
-      type: 'CloverNT.PacketSend',
-      description: '可取消。packet() 返回 Nt::Packet&',
+    'Events::PacketSend': {
+      type: 'EventTopic<"clovernt:packet-send", Nt::Packet, true, true, true>',
+      description: 'SSO 网络包即将发出时触发（可改写、可取消；需解锁 Packet 族）',
     },
-    PacketRecvEvent: {
-      type: 'CloverNT.PacketRecv',
-      description: '可取消。packet() 返回 Nt::Packet&',
+    'Events::PacketRecv': {
+      type: 'EventTopic<"clovernt:packet-recv", Nt::Packet, true, true, true>',
+      description: '收到 SSO 网络包、交给客户端业务层之前触发（可改写、可取消；需解锁 Packet 族）',
     },
-    O3SendEvent: {
-      type: 'CloverNT.O3Send',
-      description: '可取消。packet() 返回 Nt::O3Packet&',
+    'Events::O3Send': {
+      type: 'EventTopic<"clovernt:o3-send", Nt::O3Packet, true, true, true>',
+      description: 'O3 安全通道发送时触发（可改写、可取消；需解锁 Packet 族）',
     },
-    O3RecvEvent: {
-      type: 'CloverNT.O3Recv',
-      description: '可取消。packet() 返回 Nt::O3Packet&',
+    'Events::O3Recv': {
+      type: 'EventTopic<"clovernt:o3-recv", Nt::O3Packet, true, true, true>',
+      description: 'O3 安全通道接收时触发（可改写、可取消；需解锁 Packet 族）',
     },
-    CredentialEvent: {
-      type: 'CloverNT.Credential',
-      description: '不可取消。credential() 返回 const Nt::Credential&',
+    'Events::Credential': {
+      type: 'EventTopic<"clovernt:credential", Nt::Credential, false, false, true>',
+      description: '捕获或更新登录凭据时触发（只读、不可取消；需解锁 Credential 族）',
+    },
+    'Events::All': {
+      type: 'std::tuple<DllLoad, PacketSend, PacketRecv, O3Send, O3Recv, Credential>',
+      description: '全部内建事件主题的编译期元组，供 Alka 类型生成器自动导出 TypeScript 声明',
+    },
+  }}
+/>
+
+### DllLoadInfo
+
+<TypeTable
+  type={{
+    baseName: { type: 'std::string', description: '模块文件名，例如 "wrapper.node"' },
+    fullPath: { type: 'std::string', description: '模块在磁盘上的完整路径' },
+    baseAddress: { type: 'std::uint64_t', description: '模块在进程内的加载基址（JS 侧按安全整数范围映射为 number | bigint）' },
+    imageSize: { type: 'std::uint64_t', description: '映像字节大小（Linux 下无法直接从通知获取时为 0）' },
+    'moduleHandle()': { type: 'void* const noexcept', description: '将 baseAddress 转为原生模块句柄指针' },
+  }}
+/>
+
+`Nt::Packet`、`Nt::O3Packet` 与 `Nt::Credential` 的字段定义见 [Nt API 参考](/docs/core/api/nt)。
+
+## 底层扩展槽（`Listener.hpp`）
+
+常规插件只需使用 `EventBus::on` / `once` / `monitor`。若需要编写自定义语言桥接器，可直接对接 `Listener.hpp` 中的底层调用帧与槽位基类：
+
+<TypeTable
+  type={{
+    NativeArg: {
+      type: 'struct { void* ptr; Reflect::TypeId typeId; bool isConst; }',
+      description: 'C++ ↔ C++ 快路径使用的类型擦除原生参数视图',
+    },
+    EventInvocation: {
+      type: 'class',
+      description: '单次事件派发帧，封装原生参数快路径、按需惰性求值的 BridgeValue 缓存（bridgeArgs()）、写回回调（commitBridgeArgs()）与同步借用租约（borrowLease()）',
+    },
+    ListenerSlot: {
+      type: 'class（抽象基类）',
+      description: '所有 C++ 与 JS 监听器的统一底层槽位，记录 id()、priority()、isOnce()、ownerPlugin()，通过虚函数 dispatch(EventInvocation&) 执行派发',
     },
   }}
 />

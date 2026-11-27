@@ -2,7 +2,6 @@
 title: 内存与特征码
 description: 找模块、扫特征码、读写内存与打补丁
 icon: MemoryStick
-status: wip
 ---
 
 这部分是[挂钩函数](/docs/core/guides/hooking)的前置技能。
@@ -31,7 +30,7 @@ logger().info("base = {:#x}, size = {:#x}", module->base(), module->size());
   type={{
     'findModule(name = {})': {
       type: 'Expected<Module>',
-      description: '按名字找已加载的模块。名字是子串匹配，不传名字取的是主程序。找不到会返回 ModuleNotFound',
+      description: '按名字找已加载的模块，不传名字取的是主程序，找不到会返回 ModuleNotFound。Windows 上按模块名匹配（规则同 GetModuleHandle，不区分大小写），Linux 上按已加载对象路径的子串匹配',
     },
     'enumerateModules()': {
       type: 'std::vector<Module>',
@@ -40,7 +39,7 @@ logger().info("base = {:#x}, size = {:#x}", module->base(), module->size());
   }}
 />
 
-由于是子串匹配，所以模块名尽量不要写出歧义。
+Linux 上是子串匹配，返回第一个命中的模块，所以模块名尽量写全，不要写出歧义。
 
 `Module` 能做的事：
 
@@ -250,8 +249,8 @@ if (!old) return;
 ```
 
 <Callout type="warn">
-  `isReadable` 和 `isWritable` 只能说明"检查的那一刻是可读的"。  
-  检查完、真正读之前，别的线程完全可能把这页释放掉。  
+  `isReadable` 和 `isWritable` 只能说明"检查的那一刻是可读的"。
+  检查完、真正读之前，别的线程完全可能把这页释放掉。
   虽然它们能挡掉绝大多数野指针，但这不是安全保证，当心竞态。
 
   改完保护记得改回去，让代码页长期保持可写既危险也容易被发现。

@@ -1,266 +1,299 @@
 ---
 title: 事件系统
-description: 发布与监听事件，以及使用跨语言事件
+description: 统一事件总线、类型契约与跨语言零宏反射
 icon: Radio
-status: wip
+status: new
 ---
 
-事件系统是 CloverCore 里用得最多，也是最实用的东西。
+CloverCore 的事件系统采用**统一架构**，C++ 与 JavaScript 共享同一个 `EventBus`、同一套命名空间（`<namespace>:<topic>`）和同一条优先级时间线。
 
-## 事件类型
+- **C++ ↔ C++ 零开销快路径**：两端类型完全一致时直接传递原生引用或指针，不做任何中间序列化。
+- **C++ ↔ JS 按需无损桥接**：只有跨越语言或动态签名边界时，才通过反射引擎 `CloverNT::Reflect` 按需转换。聚合体、`Uint8Array`、64 位整数、共享 C++ 对象（`Proxy`）、跨语言函数（`Callable`）与 `Promise` / `Async<T>` 都能直接传递，无需手写 JSON。
 
-<Tabs items={['强类型事件', '具名事件']}>
-  <Tab value="强类型事件">
+## 命名空间与权限边界
 
-  一个继承 `Event::Event` 的 C++ 类，事件名是类里的 `kEventName` 常量，载荷就是这个类的成员。
-
-  适合只在 C++ 里用的事件：类型安全，没有序列化开销，监听器拿到的是你定义的类型。
-
-  </Tab>
-  <Tab value="具名事件">
-
-  事件名是运行时的字符串，载荷是一份 JSON。
-
-  适合要跨语言的事件：C++ 和 JavaScript 之间的互通就靠它。
-  
-  代价是载荷要经过 JSON 序列化。
-
-  </Tab>
-</Tabs>
-
-## 内建事件
-
-框架自带如下几个事件（他们都是强类型的）：
+所有事件主题都遵循 `<namespace>:<topic>` 格式：
 
 <TypeTable
   type={{
-    DllLoadEvent: {
-      type: 'CloverNT.DllLoadEvent',
-      description: '一个模块被加载进进程时触发。可以取到 baseName()、fullPath()、baseAddress()、imageSize()。不可取消',
+    'clovernt:*': {
+      type: '内核保留命名空间',
+      description: '专供框架内建事件使用（如 clovernt:dll-load、clovernt:packet-recv）。任何插件都可以订阅，但只有持有私有令牌 KernelPublishToken 的内核桥可以发布，C++ 与 JS 插件尝试 emit 都会被拒绝',
     },
-    PacketSendEvent: {
-      type: 'CloverNT.PacketSend',
-      description: 'SSO 网络包发出前。可取消',
+    '<插件名>:*': {
+      type: '插件自有命名空间',
+      description: '例如插件 MyPlugin 可以发布 MyPlugin:ready、MyPlugin:rpc。尝试往其他插件的命名空间（如 OtherPlugin:foo）发布事件会返回 PermissionDenied',
     },
-    PacketRecvEvent: {
-      type: 'CloverNT.PacketRecv',
-      description: 'SSO 网络包收到时。可取消',
-    },
-    O3SendEvent: {
-      type: 'CloverNT.O3Send',
-      description: 'O3 网络包发出前。可取消',
-    },
-    O3RecvEvent: {
-      type: 'CloverNT.O3Recv',
-      description: 'O3 网络包收到时。可取消',
-    },
-    CredentialEvent: {
-      type: 'CloverNT.Credential',
-      description: '登录态就绪时触发。不可取消',
+    '裸事件名（无冒号）': {
+      type: '自动补全当前插件前缀',
+      description: '使用字符串重载 on("ready", ...) 或 emit("ready", ...) 时，若名称不含冒号，会自动规范化为 "<当前插件名>:ready"。跨插件订阅别人的事件时请写完整限定名 "OtherPlugin:ready"',
     },
   }}
 />
 
-网络包和凭据相关的事件，用法见[网络包](/docs/core/guides/packets)。
+## 内建事件一览
 
-## 监听事件
+全部内建事件定义在 `<CloverNT/API/Events/BuiltInEvents.hpp>` 的 `CloverNT::Event::Events` 命名空间下，并通过 `Events::All` 元组在编译期自动同步生成 TypeScript 的 `CloverBuiltinEventSpecs`，两端永远保持一致：
 
-```cpp
-using namespace CloverNT;
-
-bool load() {
-    auto listener = Event::EventBus::getInstance().emplaceListener<Event::DllLoadEvent>(
-            [this](Event::DllLoadEvent& event) {
-                logger().info("module loaded: {}", event.baseName());
-            });
-
-    if (!listener) {
-        logger().error("listen failed: {}", listener.error().message);
-        return false;
-    }
-    return true;
-}
-```
-
-有几点要注意：
-
-- `emplaceListener`、`addListener` 和 `publish` 的强类型版本都是**成员函数**，要通过 `EventBus::getInstance()` 调用。
-- 返回的是 `Expected`，必须检查。最常见的失败是 `No current plugin is available`，参见下文的"所有者"。
-- 事件总线自己持有监听器，返回的 `shared_ptr` 无需存储。
-- 监听器在发布事件的那个线程上**同步**执行，例如`DllLoadEvent` 就是在加载模块的线程上触发的，所以不要在回调里做耗时的事。
+| C++ Topic 类型 | 主题字符串（JS / 动态订阅） | 载荷类型（C++ / TS） | 可修改 | 可取消 |
+| --- | --- | --- | --- | --- |
+| `Events::DllLoad` | `"clovernt:dll-load"` | `Event::DllLoadInfo` / `DllLoadInfo` | 否 | 否 |
+| `Events::PacketSend` | `"clovernt:packet-send"` | `Nt::Packet` / `Packet` | 是 | 是 |
+| `Events::PacketRecv` | `"clovernt:packet-recv"` | `Nt::Packet` / `Packet` | 是 | 是 |
+| `Events::O3Send` | `"clovernt:o3-send"` | `Nt::O3Packet` / `O3Packet` | 是 | 是 |
+| `Events::O3Recv` | `"clovernt:o3-recv"` | `Nt::O3Packet` / `O3Packet` | 是 | 是 |
+| `Events::Credential` | `"clovernt:credential"` | `Nt::Credential` / `Credential` | 否 | 否 |
 
 <Callout type="info">
-  模块加载事件**只告诉你之后发生的加载**。
-  
-  想等某个模块出现，先用 [`findModule`](/docs/core/guides/memory) 看它是不是已经加载了，没有再等事件。
+  `Packet*`、`O3*` 与 `Credential` 事件受敏感接口开关保护，默认不触发，详见[网络包指南](/docs/core/guides/packets#默认上锁)。
 </Callout>
 
+## 订阅与生命周期
 
-### 所有者
-
-监听器和 Hook 一样，会记在某个插件名下，卸载时按所有者自动移除。
-
-所有者默认取"当前插件"，它只在 `load()` 和 `unload()` 期间有值。
-
-所以在**事件回调里再注册监听器**，或者在自己开的线程里注册，都要这样显式传：
+<Tabs items={['C++', 'JavaScript']}>
+  <Tab value="C++">
 
 ```cpp
-std::weak_ptr<Plugin::Plugin> mOwner;   // 成员变量
+#include <CloverNT/API/Events/BuiltInEvents.hpp>
+#include <CloverNT/API/Events/EventBus.hpp>
 
-bool load() {
-    mOwner = Plugin::PluginManager::currentPlugin();   // 只有在 load() 里取得到
-    // ...
-}
+using namespace CloverNT;
 
-Event::EventBus::getInstance().emplaceListener<Event::DllLoadEvent>(
-        callback, Event::EventPriority::Normal, mOwner);
+class MyPlugin : public Plugin::PluginBase {
+public:
+    bool load() {
+        // 1. 存入成员变量：ScopedSubscription 析构时自动退订
+        auto dllSub = Event::EventBus::on<Event::Events::DllLoad>(
+                [this](const Event::DllLoadInfo& info) {
+                    logger().info("loaded module: {} @ {:#x}", info.baseName, info.baseAddress);
+                });
+        if (!dllSub) {
+            return false;
+        }
+        mDllSub = std::move(*dllSub);
+
+        // 2. 或者调用 detachToPlugin()：交由框架在插件卸载时自动清理
+        auto onceSub = Event::EventBus::once<Event::Events::Credential>(
+                [this](const Nt::Credential& cred) {
+                    logger().info("logged in as {}", cred.uin);
+                });
+        if (!onceSub) {
+            return false;
+        }
+        onceSub->detachToPlugin();
+        return true;
+    }
+
+private:
+    Event::ScopedSubscription mDllSub;
+};
+```
+
+<Callout type="warn">
+  `EventBus::on` / `once` / `monitor` 返回的是 **RAII Guard `Expected<ScopedSubscription>`**。
+  如果你把返回值放进局部变量却既没有移动进成员变量、也没有调用 `detachToPlugin()`（或 `release()`），函数返回时 `~ScopedSubscription()` 会**立即取消订阅**！
+</Callout>
+
+  </Tab>
+  <Tab value="JavaScript">
+
+```ts
+import { definePlugin, EventPriority } from '@clovernt/sdk';
+
+export default definePlugin({
+    onLoad(ctx) {
+        // 通过 ctx.events 注册的监听器归属当前插件，卸载时自动移除
+        ctx.events.on('clovernt:dll-load', (info, ev) => {
+            ctx.logger.info(`[${ev.topic}] ${info.baseName} (${info.imageSize} bytes)`);
+        });
+
+        // 只读观察（Monitor 级，即使事件已被取消仍会执行）
+        ctx.events.monitor('clovernt:packet-recv', (packet) => {
+            ctx.logger.info(`recv ${packet.command}: ${packet.body.byteLength} bytes`);
+        });
+    },
+});
+```
+
+  </Tab>
+</Tabs>
+
+## 上下文、修改与取消
+
+监听器回调可以在参数末尾接收一个**事件上下文**（C++ 中可选，JS 中始终作为最后一个参数传入）：
+
+- **C++**：
+  - 可取消事件的拦截监听器：末尾可接 `Event::InterceptEventContext<true>& ctx`，调用 `ctx.cancel()` 取消事件。
+  - 不可取消事件或 `EventBus::monitor` 观察者：末尾可接 `const Event::ReadOnlyEventContext& ctx`（没有 `cancel()` 方法，编译期直接杜绝误取消）。
+  - 修改载荷：对 `Mutable = true` 的主题，把回调参数写成非 `const` 左值引用（例如 `Nt::Packet& packet`），就地修改即可向后传递；对不可变主题或 `monitor` 写成非 `const` 引用会触发 `static_assert`。
+- **JavaScript**：
+  - 末尾参数 `ctx` 包含 `topic`、`sourcePlugin`、`delivery`（`"sync" | "async"`）、`canCancel`、`cancelled`，以及在可取消拦截阶段可用的 `cancel()`。
+  - `ctx.events.monitor(name, cb)` 在 TypeScript 类型上会把载荷映射为 `Readonly` 并隐去 `ctx.cancel`，运行期也会禁止写回与取消。
+
+```cpp title="C++ 拦截、修改与取消"
+auto sub = Event::EventBus::on<Event::Events::PacketSend>(
+        [](Nt::Packet& packet, Event::InterceptEventContext<true>& ctx) {
+            if (packet.command == "Blocked.Command") {
+                ctx.cancel(); // 取消发送，后续非 Monitor 监听器不再执行
+                return;
+            }
+            if (packet.command == "Rewrite.Command") {
+                packet.body = buildNewBody(); // 原地改写，后续监听器和底层发送看到的都是新内容
+            }
+        },
+        Event::EventPriority::High);
 ```
 
 ## 优先级
 
-`EventPriority` 一共六级，**数值越大越先执行**：
+C++ 与 JS 监听器在同一条队列中按以下顺序依次执行：
 
-<TypeTable
-  type={{
-    Monitor: { type: '5', description: '最先执行，约定上只观察不修改' },
-    Highest: { type: '4' },
-    High: { type: '3' },
-    Normal: { type: '2', description: '默认值' },
-    Low: { type: '1' },
-    Lowest: { type: '0', description: '最后执行' },
-  }}
-/>
+`Highest (4)` → `High (3)` → `Normal (2，默认)` → `Low (1)` → `Lowest (0)` → `Monitor (5)`
 
-同一级里，先注册的先执行。
+- 同一优先级内按订阅先后（`SubscriptionId` 升序）执行。
+- 一旦某个监听器取消了事件，后续 `High` / `Normal` / `Low` / `Lowest` 级监听器都会被跳过，**只有 `Monitor` 级监听器仍会执行**，并通过 `ctx.isCancelled()` / `ctx.cancelled` 观察最终裁决。
+- `Monitor` 级监听器严格只读，用来做日志、统计或审计，不能修改载荷也不能取消事件。
 
-<Callout type="info">
-  和不少事件框架相反，`Monitor` 在这里是**最先**执行的，`Lowest` 才是最后。
-</Callout>
+## 定义自定义事件
 
-## 取消事件
+### 方式一：编译期强类型 `EventTopic`（推荐）
 
-继承了 `Cancellable` 的事件可以被取消：
+在公共头文件里用 `Event::EventTopic` 定义契约，并在 TypeScript 里用模块增强声明同名键：
+
+<Tabs items={['C++ 定义与发布', 'TypeScript 声明与监听']}>
+  <Tab value="C++ 定义与发布">
 
 ```cpp
-[](Event::PacketSendEvent& event) {
-    if (shouldBlock(event)) {
-        event.setCancelled(true);
+#include <CloverNT/API/Events/EventBus.hpp>
+#include <string>
+
+struct GreetEvent {
+    std::string user;
+    std::string text;
+};
+
+// <主题名, 载荷类型, Mutable, Cancellable>
+using GreetTopic = CloverNT::Event::EventTopic<"MyPlugin:greet",
+                                               GreetEvent,
+                                               /*Mutable=*/true,
+                                               /*Cancellable=*/true>;
+
+void sendGreeting() {
+    GreetEvent ev{.user = "Alice", .text = "Hello"};
+    auto cancelled = CloverNT::Event::EventBus::emit<GreetTopic>(ev);
+    if (cancelled && !*cancelled) {
+        // 如果 C++ 或同线程 JS 监听器改写了 ev.text，这里已经拿到最新值
     }
 }
 ```
 
-取消之后，**后面的监听器不会再被调用**。事件总线每次调用监听器之前都会检查一次，发现已取消就不再继续。
-
-取消到底意味着什么，由事件的发布方决定。
-
-## 发布事件
-
-<Tabs items={['强类型', '具名']}>
-  <Tab value="强类型">
-
-定义一个事件类。事件名原则上要带上插件名做前缀做命名空间隔离：
-
-```cpp
-class GreetEvent final : public Event::Event, public Event::Cancellable {
-public:
-    static constexpr std::string_view kEventName = "MyPlugin.Greet";
-
-    explicit GreetEvent(std::string who) : who(std::move(who)) {}
-    std::string who;
-};
-```
-
-发布：
-
-```cpp
-GreetEvent event{"world"};
-Event::EventBus::getInstance().publish(event);
-
-if (event.isCancelled()) {
-    // 有监听器取消了它
-}
-```
-
-`publish` 是同步的，返回时所有监听器都已经跑完。
-
-事件不用提前注册，第一次有人监听它的时候会自动创建。
-
-想让事件归你的插件所有，可以这样在 `load()` 里显式注册：
-
-```cpp
-(void) Event::EventBus::registerEvent<GreetEvent>();
-```
-
-<Callout type="warn">
-  事件的所有者被卸载时，**事件本身会被整个移除，别的插件挂在上面的监听器也会跟着消失**。  
-  如果事件会被别的插件监听，可以用 `EventBus::registerEvent(name, PluginManager::getPlugin("CloverCore"))` 把它挂在 CloverCore 名下，具名事件就是这么做的。
-</Callout>
+无载荷事件可以把第二个模板参数写成 `void`：`EventTopic<"MyPlugin:ping", void>`。
 
   </Tab>
-  <Tab value="具名">
+  <Tab value="TypeScript 声明与监听">
 
-一行就够：
+```ts
+import { definePlugin } from '@clovernt/sdk';
 
-```cpp
-const bool cancelled = Event::emitNamed("MyPlugin.Greet", nlohmann::json{{"who", "world"}});
-```
+interface GreetEvent {
+    user: string;
+    text: string;
+}
 
-注意返回值是**事件是否被取消**，不是"有没有人收到"。
+declare module '@clovernt/sdk' {
+    interface CloverEventMap {
+        // 单载荷可直接写对象类型，或写成元组 [ev: GreetEvent]；无载荷写 void
+        'MyPlugin:greet': GreetEvent;
+    }
+}
 
-监听：
-
-```cpp
-auto listener = Event::onNamed("MyPlugin.Greet", [](Event::NamedEvent& event) {
-    const auto who = event.payload().value("who", "");
-    // event.setCancelled(true);
+export default definePlugin({
+    onLoad(ctx) {
+        ctx.events.on('MyPlugin:greet', (ev, ctrl) => {
+            if (ev.user === 'Blocked') {
+                ctrl.cancel();
+                return;
+            }
+            ev.text += ' (checked by JS)'; // 同线程同步发布时直接写回 C++ 的 GreetEvent！
+        });
+    },
 });
 ```
-
-具名事件继承了 `Cancellable`，所以同样可以取消。
 
   </Tab>
 </Tabs>
 
-## 跨语言
+### 方式二：动态多参数事件
 
-具名事件是 C++ 和 JavaScript 互通的桥梁：
+不想单独定义结构体时，可以直接按主题字符串发布与监听任意个数的参数：
 
-- C++ 用 `emitNamed` 发的，JS 用 `events.on` 能收到
-- JS 用 `events.emit` 发的，C++ 用 `onNamed` 能收到。
+```cpp
+// C++ 发布多参数（"rpc" 会自动补全为 "<当前插件名>:rpc"）
+int score = 10;
+Event::EventBus::emit("rpc", std::string{"round-1"}, score); // 非 const 左值引用支持跨语言写回
 
-载荷经过 JSON，所以有几条限制：
+// C++ 订阅多参数
+auto sub = Event::EventBus::on("MyPlugin:rpc", [](const std::string& tag, int& currentScore) {
+    currentScore += 5;
+});
+```
 
-- 函数、Symbol、BigInt 传不过去，会变成 `null`
-- 数字在 JS 一侧是 `double`，超过 2^53 的整数会丢精度。这也是内建事件里地址之类的值用字符串传递的原因
+```ts
+// TypeScript 声明多参数元组
+declare module '@clovernt/sdk' {
+    interface CloverEventMap {
+        'MyPlugin:rpc': [tag: string, score: number];
+    }
+}
+```
 
-**取消能不能跨语言，取决于事件是在哪个线程发布的：**
+## 跨语言零宏反射能力
+
+事件参数与返回值由 `CloverNT::Reflect` 自动桥接，支持远超 JSON 的完整类型体系：
+
+| 类别 | C++ 类型 | JavaScript 形态 | 说明 |
+| --- | --- | --- | --- |
+| 基础与大整数 | `bool`、`int32_t`、`double`、`int64_t` / `uint64_t`、`std::string` | `boolean`、`number`、`number \| bigint`、`string` | 超出 JS 安全整数范围的 64 位整数自动转为 `bigint` |
+| 二进制 | `std::vector<uint8_t>`、`std::array<uint8_t, N>`、`std::span<const uint8_t>` | `Uint8Array` | 直接映射二进制缓冲区，无需十六进制字符串编码 |
+| 聚合结构体 | 任意最多 24 个字段的 C++20/23 聚合 `struct` | 普通对象 `{ field: ... }` | 编译期自动提取字段名与类型，支持任意嵌套 |
+| 容器与代数类型 | `std::vector`、`std::map` / `unordered_map`、`std::optional`、`std::variant`、`std::tuple` | `Array`、普通对象、`T \| undefined`、联合类型、定长数组 | 递归检查每个元素的类型 |
+| C++ 共享类实例 | `std::shared_ptr<T>` / `std::shared_ptr<const T>`（特化 `Reflect::Class<T>`） | 活体 `Proxy` 对象 | 在 JS 里直接读写属性、调用成员方法与重载；`const T` 自动只读；插件卸载自动撤销 |
+| 作用域借用引用 | `Reflect::Borrowed<T>`（`Reflect::borrow(obj)`） | 受租约保护的 `Proxy` | 仅在当前同步调用期间有效，回调返回后自动失效，JS 保留引用再访问会报 `BorrowExpired` |
+| 跨语言函数 | `Reflect::Callable<R(Args...)>` / `std::function<R(Args...)>` | `Function` | C++ 传 lambda 给 JS 直接调用，或 JS 传函数给 C++ 调用（支持 `tryInvoke`、`post`、`invokeAsync`） |
+| 异步与协程 | `Reflect::Async<T>` | `Promise<T>` | C++ 支持 `co_await` 与 `.then()`，无缝对接 JS `async` 函数 |
+| JS 原生对象 | `Reflect::ObjectRef` / `Reflect::Proxy<I>` | 任意 `Object` | 在 C++ 侧按属性名或强类型接口 `Reflect::Interface<I>` 访问 JS 对象与方法 |
+
+详细的类反射、借用与异步用法见 [Reflect API 参考](/docs/core/api/reflect)。
+
+## 同线程同步派发与跨线程异步派发
+
+C++ 监听器始终在 `emit` 所在的调用线程上**同步**执行。而 JavaScript 只能运行在主进程的 V8 主线程上，因此 JS 监听器的派发方式取决于 `emit` 发生在哪个线程：
 
 <TypeTable
   type={{
-    'JS 线程上发布': {
-      type: '同步',
-      description: 'JS 监听器在发布时同步执行，拿的到取消用的 control，取消对发布方有效',
+    '在 JS 主线程上 emit': {
+      type: 'delivery = "sync"',
+      description: 'C++ 与 JS 监听器在同一调用栈内严格按优先级交替执行。JS 里 ctx.canCancel 反映事件本身是否可取消，调用 ctx.cancel() 立即生效，对可变载荷对象属性的修改也会当场写回 C++',
     },
-    '其他线程上发布': {
-      type: '异步',
-      description: 'JS 监听器被排进队列，稍后在 JS 线程上执行，拿到的是一份 JSON 快照，取消不了，也改不了载荷',
+    '在非 JS 线程上 emit（如网络线程、后台线程）': {
+      type: 'delivery = "async"',
+      description: '为避免后台线程等待 V8 事件循环造成死锁，C++ 监听器先在原线程同步跑完；若事件未被取消（或 JS 监听器为 Monitor 级），参数会被封送为快照并投递到 JS 主线程异步执行。此时 JS 收到的 ctx.delivery 为 "async"、ctx.canCancel 为 false，且不允许携带 Borrowed<T> 借用引用',
     },
   }}
 />
 
-内建事件在 JS 里是**只读**的：JS 能观察它们，但是取消不了。
+## 签名或类型不匹配时会发生什么
 
-详见 [JS 事件 API](/docs/core/js-api/events)。
+当动态订阅（字符串主题）或跨语言调用两端的参数数量、字段名或类型不一致时，**不会导致未定义行为或进程崩溃**：
 
-## 清理
-
-监听器按所有者自动移除，一般不用管。
-
-如果你想在卸载之前主动移除一个，可以用 `EventBus::removeListener`，参数是 `emplaceListener` 返回的监听器，或者它的 id。
+1. 反射层会生成带精确字段路径的 `BridgeErrorCode` 错误（例如 `arg[0].origin.x: expected number, got string`、`ArityMismatch`、`MissingField`、`ReadonlyViolation`）。
+2. 在 `EventBus` 派发中，框架会在日志中记录出错的主题、所属插件和字段路径，并**安全跳过当前不匹配的监听器**，其余监听器与宿主逻辑不受影响。
+3. 在 C++ 侧调用 `Callable::tryInvoke` 或 `ObjectRef::call` 时，错误通过 `Expected<R>` 直接返回；在 JS 侧调用不匹配的原生方法或已卸载插件的句柄（`ObjectRevoked`）时，会抛出带明确原因的 JS 异常。
 
 ## 参考
 
 <Cards>
-  <Card title="Events API 参考" href="/docs/core/api/events" />
-  <Card title="JS 事件 API" href="/docs/core/js-api/events" />
+  <Card title="Events API 参考（C++）" href="/docs/core/api/events" description="EventTopic、EventBus、ScopedSubscription 与内建事件。" />
+  <Card title="Reflect API 参考（C++）" href="/docs/core/api/reflect" description="聚合反射、Class 绑定、Borrowed、Callable 与 Async<T>。" />
+  <Card title="JS 事件 API" href="/docs/core/js-api/events" description="ctx.events、CloverEventMap 与跨语言事件用法。" />
 </Cards>

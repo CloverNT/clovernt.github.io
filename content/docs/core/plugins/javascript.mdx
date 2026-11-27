@@ -2,7 +2,6 @@
 title: JavaScript 插件开发
 description: 运行在 QQNT 前端层的插件
 icon: Braces
-status: wip
 ---
 
 JavaScript 插件跑在 QQ 的 Electron 里，适合改些界面、加点 UI 等需求。
@@ -40,21 +39,58 @@ JavaScript 插件跑在 QQ 的 Electron 里，适合改些界面、加点 UI 等
     },
     preloadEntry: {
       type: 'preload',
-      description: '注册成 Electron 的 preload 脚本，每个会话都会注册。能用 ipcRenderer、contextBridge 这些 preload 环境里的东西',
+      description: '注册成 Electron 的 preload 脚本，每个会话都会注册，所以所有页面都会运行它，包括不是 QQ 自己的页面。能用 ipcRenderer、contextBridge 这些 preload 环境里的东西',
     },
     rendererEntry: {
-      type: '渲染进程的页面',
-      description: '源码文本，由 CloverCore 自带的 preload 通过 IPC 取回，包进 (function(){ ... })() 里在页面主世界执行。不是模块，没有 require',
+      type: '渲染进程的顶层页面',
+      description: '源码文本，由 CloverCore 自带的 preload 通过 IPC 取回，包进 (function(){ ... })() 里在页面主世界执行，只在 QQ 自己的顶层页面（top frame）里执行。不是模块，没有 require',
     },
   }}
 />
 
 需要注意：
 
-- JS 插件需要等 Electron 的 `app` 就绪之后才开始加载，时序比 native 插件晚一点。
+- JS 插件要等 QQ 的主进程第一次加载 `electron` 模块之后才开始加载，时序比 native 插件晚一点。这时 `app` 不一定已经就绪，插件也可能是 QQ 运行中途才加载的。要在 app 就绪之后做事，用 `ctx.electron.app.whenReady()`：已经就绪时它会直接 resolve，而 `ready` 事件不会再触发一次。
 - `rendererEntry` 的源码是每次页面请求时现读的磁盘文件。
-- 渲染进程里有一个全局对象 `clovernt` ，有且只有 `log`、`invoke`、`send`、`on` 四个成员，用来和主进程通信。
-- 加载或重载带有 `preloadEntry` / `rendererEntry` 的插件之后，CloverCore 会**重新加载所有窗口**，来让新入口生效。
+- 页面加载时先注入并等待主世界的 `window.clovernt` 引导脚本执行完毕，然后执行 CloverNT 自己的界面脚本，再按插件名的顺序依次 `await` 执行各插件的 `rendererEntry`，一个执行完才轮到下一个。某个入口抛错只会记一条 `renderer entry failed` 的错误日志，不影响后面的入口。
+- preload 环境里的全局 `clovernt` 提供 `log`、`invoke`、`send`、`on` 四个成员；渲染进程页面主世界的全局 `clovernt`（SDK 中导出为 `cloverntRenderer`）在此基础上还有 `ui`（向设置面板注册页面、打开设置页，见[设置面板 UI](/docs/core/js-api/settings)）、`runtime`（见[运行时与插件](/docs/core/js-api/runtime)）和 `fonts`（见[字体](/docs/core/js-api/fonts)）。两边都只在 QQ 自己的页面里有，见下一节。
+- 重载带有 `preloadEntry` / `rendererEntry` 的插件之后，CloverCore 会**重新加载所有窗口**，来让新入口生效。运行时用 `loadPlugin` 新加载的插件不会触发重新加载，已经打开的页面要等下次加载时才会运行它的入口；卸载插件也不会，已经执行过的渲染入口代码会留在页面里，直到页面重新加载。
+
+## 哪些页面能用 clovernt
+
+CloverNT 只信任 QQ 自己的页面，也就是来源是 `app://.` 的页面。内置浏览器打开的网站、频道（`pd.qq.com`）等 webview、BrowserView，以及 QQ 用 `app://` 加其他主机名加载的页面，都不算。
+
+<TypeTable
+  type={{
+    'QQ 自己的页面': {
+      type: 'app://.',
+      description: 'preload 里有基础 clovernt；顶层 frame（process.isMainFrame）的主世界里有完整的 window.clovernt 且会执行 rendererEntry（子 iframe 不注入主世界引导和 rendererEntry），CloverNT 的 IPC 通道都能用',
+    },
+    '其他页面': {
+      type: '其他来源',
+      description: '只应用用户设置的字体。没有 clovernt，不执行 rendererEntry，CloverNT 的 IPC 通道不对它们开放（读取字体设置除外）',
+    },
+  }}
+/>
+
+`preloadEntry` 在所有页面里都会运行。在其他页面里用 SDK 会抛出 `@clovernt/sdk: the CloverNT runtime is not available`，只给 QQ 页面用的代码先判断来源：
+
+```js title="preload.js"
+if (location.origin === 'app://.') {
+    clovernt.log('MyJsPlugin').info('preload in a QQ page');
+}
+```
+
+CloverNT 只替自己的通道检查调用方，插件用 `ctx.ipcMain` 注册的通道不检查。只想给 QQ 自己的页面用的话，在处理器里判断 `event.senderFrame?.origin`：
+
+```ts title="src/main.ts"
+ctx.ipcMain.handle('demo:ping', (event) => {
+    if (event.senderFrame?.origin !== 'app://.') {
+        throw new Error('demo:ping is only available to QQ pages');
+    }
+    return 'pong';
+});
+```
 
 ## 入口的导出
 
@@ -123,7 +159,7 @@ export default {
 入口如果抛出异常则记作加载失败：已经注册的清理回调会先跑一遍，之后回滚模块缓存，插件标记成 `Failed`。
 
 <Callout type="info">
-  两个钩子都是**同步**调用的。`onLoad` 写成 `async` 的话，返回的 promise 会被丢掉，CloverCore 只会打一条 `returned a Promise` 的警告，里面抛出的错误也不算加载失败。  
+  两个钩子都是**同步**调用的。`onLoad` 写成 `async` 的话，返回的 promise 会被丢掉，CloverCore 只会打一条 `returned a Promise` 的警告，里面抛出的错误也不算加载失败。
   如果要同步拿异步结果，应当用 [`clovernt.deasync`](/docs/core/js-api#deasync)。
 </Callout>
 
@@ -132,11 +168,11 @@ export default {
 </Callout>
 
 <Callout type="info">
-  插件目录里如果带了 `"type": "module"` 的 `package.json`，主进程入口要用 `.cjs` 扩展名，否则 Node 会把 `.js` 按 ESM 处理。  
+  插件目录里如果带了 `"type": "module"` 的 `package.json`，主进程入口要用 `.cjs` 扩展名，否则 Node 会把 `.js` 按 ESM 处理。
   模板的产物就叫 `main.cjs`，`clover.json` 的 `entry` 也会跟着写 `main.cjs`。
 
   真正的 ESM 入口（`.mjs`，或者 `"type": "module"` 下的 `.js`）也能被 `require` 进来，但顶层 `await` 会直接报错，而且 Node 的 ESM 缓存清不掉，重载之后跑的还是旧代码。
-  
+
   所以目前仍然建议打成 CommonJS，也许我们将来会解决这个问题。
 </Callout>
 
@@ -144,7 +180,7 @@ export default {
 
 `ctx` 是 `CloverContext`，主要包含以下几类东西：
 
-- 身份信息：`name`、`version`、`loaderVersion`、`coreDir`、`plugins`
+- 身份与环境信息：`name`、`version`、`loaderVersion`、`qqVersion`、`coreDir`、`pluginsDir`、`plugins`
 - 日志：`logger`
 - Electron：`electron`、`app`、`ipcMain`、`onHeadersReceived`
 - 带自动清理的定时器：`setTimeout`、`setInterval`
@@ -182,20 +218,31 @@ export default {
 
 <Callout type="warn">
   **类型要和运行时部署的 CloverCore 对得上。** `node_modules/@clovernt/sdk/package.json` 里的 `cloverCore.version` 是这份类型对应的 CloverCore 版本，和插件运行时拿到的 `ctx.version` 是同一个字符串。
-  
+
   如果对不上请更新 SDK，或者换一个对应版本的 CloverCore。
 </Callout>
 
-包里是全部类型声明和一个转发到全局 `clovernt` 的代理（`index.js`）：
+包里包含全部类型声明，以及转发到全局 `clovernt` 的运行时代理（`index.js`）：
 
 <Files>
   <Folder name="node_modules/@clovernt/sdk" defaultOpen>
     <File name="index.js" />
     <File name="index.d.ts" />
-    <File name="sdk.d.ts" />
-    <File name="bridge.d.ts" />
-    <File name="log.d.ts" />
     <File name="clovernt.gen.d.ts" />
+    <Folder name="sdk">
+      <File name="index.d.ts" />
+      <File name="plugin.d.ts" />
+      <File name="runtime.d.ts" />
+      <File name="events.d.ts" />
+      <File name="settings.d.ts" />
+    </Folder>
+    <Folder name="shared">
+      <File name="log.d.ts" />
+      <File name="public.d.ts" />
+      <File name="settings.d.ts" />
+    </Folder>
+    <File name="package.json" />
+    <File name="LICENSE" />
   </Folder>
 </Files>
 
@@ -205,23 +252,19 @@ export default {
 import type { CloverContext } from '@clovernt/sdk';
 ```
 
-要用 `clovernt` 这个值也行，打包器会把那个代理一起打进插件。
+要用 `clovernt`、`cloverntRenderer` 或 `registerSettingsPage` 这些运行时导出也行，打包器会把代理一起打进插件。
 
 但这要求它留在 **`devDependencies`** 里：tsup 默认把 `dependencies` 当成外部依赖不打包，而插件目录下并没有 `node_modules`，运行时会找不到这个包。
 
-CloverCore 部署出来的 `framework/` 目录里也有同一份 SDK，运行时真正用到的只有 `clovernt-preload.js`：
+CloverCore 部署出来的 `framework/` 目录则包含主进程、preload、设置面板渲染脚本与静态资源。其中 `sdk/` 和上面的包是同一份类型与代理，运行时不会加载它：
 
 <Files>
   <Folder name="plugins/CloverCore/framework" defaultOpen>
+    <File name="clovernt-main.js" />
     <File name="clovernt-preload.js" />
-    <Folder name="sdk">
-      <File name="index.js" />
-      <File name="index.d.ts" />
-      <File name="sdk.d.ts" />
-      <File name="bridge.d.ts" />
-      <File name="log.d.ts" />
-      <File name="clovernt.gen.d.ts" />
-    </Folder>
+    <File name="clovernt-renderer.js" />
+    <Folder name="assets" />
+    <Folder name="sdk" />
   </Folder>
 </Files>
 

@@ -2,7 +2,6 @@
 title: 工具链要求
 description: 编译器、标准库与构建系统
 icon: Wrench
-status: wip
 ---
 
 为了省时间，我们先提供要求，具体原因后文会讲。
@@ -34,7 +33,7 @@ status: wip
 
 CloverNT 的公开接口里到处是 `std::` 的类型：`Expected<T>` 是 `std::expected`，`PluginBase::directory()` 返回 `std::filesystem::path`。
 
-事件载荷里有 `nlohmann::json`，`Logger` 收的是 `std::format_string`。
+事件与跨语言反射里直接传递 `std::string`、`std::vector`、`std::shared_ptr`，`Logger` 收的是 `std::format_string`。
 
 而且 CloverCore 还提供了 Node.js / V8 的接口，它们也大量使用标准库设施。
 
@@ -44,7 +43,7 @@ CloverNT 的公开接口里到处是 `std::` 的类型：`Expected<T>` 是 `std:
 
 <Callout type="error">
   混用标准库的后果一般有两种：
-  - 运气好是链接期会有一堆 `std::` 符号找不到。  
+  - 运气好是链接期会有一堆 `std::` 符号找不到。
   - 运气不好是链接通过，运行时在某次跨 ABI 传递 `std::string` 或 `std::vector` 时崩溃。
 </Callout>
 
@@ -115,7 +114,11 @@ libc++ 和 QQNT SDK 不走 FetchContent：它们是按平台和架构下载的�
 | 换个位置 | 环境变量 `LIBCXX_CACHE_DIR` | 环境变量或 CMake 变量 `QQNT_SDK_CACHE_DIR` |
 | 强制重新解析版本 | `-D LIBCXX_UPDATE=ON` | `-D QQNT_SDK_UPDATE=ON` |
 
-libc++ 把上次解析到的 Release tag 记在缓存目录里，命中缓存时连 GitHub API 都不会查。QQNT SDK 每次配置会查一次 Release 元数据（日志里是 `QQNTSdk: querying ...`），包已经缓存过就只打一行 `already cached`，不再下载；完全不想联网的话加 `-D QQNT_SDK_OFFLINE=ON`。
+libc++ 把上次解析到的 Release tag 记在缓存目录里，命中缓存时连 GitHub API 都不会查。
+
+QQNT SDK 在同一个构建目录里会沿用上次解析的结果（日志里是 `QQNTSdk: using cached SDK ...`）；换了新的构建目录，会先查一次 Release 元数据（`QQNTSdk: querying ...`），包已经缓存过就只打一行 `already cached`，不再下载。
+
+完全不想联网的话加 `-D QQNT_SDK_OFFLINE=ON`。
 
 ## CMake 配置命令示例
 
@@ -149,7 +152,7 @@ clang-cl 下不指定的话 CMake 会默认成 Debug，原因和处理办法见[
 <Accordions>
   <Accordion title="CloverNT 插件必须用 Clang 编译">
 
-  编译期错误，模板内代码拦截掉了。
+  CMake 配置阶段就会报错：模板的 `CMakeLists.txt` 和 CloverCore 引入的 `Libc++.cmake` 都会检查编译器。
 
   检查 `CMAKE_CXX_COMPILER` 是不是指到了 `cl.exe` 或者 `g++`，Windows 上要写成 `clang-cl`。
 

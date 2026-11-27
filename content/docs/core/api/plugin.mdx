@@ -2,7 +2,6 @@
 title: Plugin
 description: 插件基类、注册宏、清单结构与插件管理器
 icon: Blocks
-status: wip
 ---
 
 写法和注意事项在[开发 Native 插件](/docs/core/plugins/native)里讲，这里只做参考。
@@ -55,7 +54,7 @@ status: wip
     },
     'bool unload()': {
       type: '可选',
-      description: '定义了才会注册卸载回调，插件才能被热卸载。签名对不上也不会报错，只是不会被识别',
+      description: '定义了才会注册卸载回调，插件才能被热卸载和热重载。签名对不上也不会报错，只是不会被识别',
     },
   }}
 />
@@ -115,11 +114,11 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
     'NativePlugin::directory()': { type: 'std::filesystem::path const&' },
     'NativePlugin::entryPath()': {
       type: 'std::filesystem::path const&',
-      description: 'clover.json 里 entry 解析之后的绝对路径',
+      description: 'clover.json 里 entry 解析之后的绝对路径，指向插件目录里的原文件',
     },
     'NativePlugin::nativeHandle()': {
       type: 'void*',
-      description: '动态库的系统句柄',
+      description: '动态库的系统句柄。Windows 上对应的是加载用的副本，不是 entryPath()',
     },
     'NativePlugin::Callback': {
       type: 'bool (*)(NativePlugin&)',
@@ -204,7 +203,7 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
     },
     'currentPlugin()': {
       type: 'static std::shared_ptr<Plugin>',
-      description: '当前线程所属的插件。只在框架调用该插件的 load() / unload() 期间有值，别处都是空',
+      description: '框架在这个线程上调用某个 native 插件的 load() / unload() 期间，返回那个插件；其他时候返回 CloverCore 自己的插件对象。插件运行时不可用时是空指针',
     },
     'plugins()': {
       type: 'static std::vector<std::shared_ptr<Plugin>>',
@@ -216,7 +215,7 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
     },
     'loadPlugin(name)': {
       type: 'static Expected<void>',
-      description: '运行时加载。目前只支持 js 类型和有对应加载器的自定义类型，native 会返回 Unsupported',
+      description: '运行时加载。支持 native、js 和有对应加载器的自定义类型。native 和 js 插件会重新读取 plugins/<name>/ 下最新的 clover.json，自定义类型用扫描时登记的清单。硬依赖必须已经加载',
     },
     'unloadPlugin(name)': {
       type: 'static Expected<void>',
@@ -224,15 +223,15 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
     },
     'reloadPlugin(name)': {
       type: 'static Expected<void>',
-      description: '重载。目前只支持 js 类型和有对应加载器的自定义类型',
+      description: '重载。支持 native、js 和有对应加载器的自定义类型。native 的规则见"插件生命周期"',
     },
     'unloadAllPlugins()': {
       type: 'static Expected<void>',
-      description: '按加载顺序的相反顺序卸载全部插件，退出时用的就是它',
+      description: '按加载顺序的相反顺序卸载全部插件。和 unloadPlugin 不同，没有定义 unload() 的 native 插件也会被卸载，unload() 失败也会强制清理。某个插件清理失败时停在那里并返回错误',
     },
     'rescan()': {
       type: 'static Expected<std::size_t>',
-      description: '重新扫描插件目录，发现新增的插件目录。已知的忽略，新发现的自定义类型插件会立即交给对应加载器加载，返回值就是这类插件的数量。新发现的 native 和 js 插件只会被登记，不会被自动加载',
+      description: '重新扫描插件目录，发现新增的插件目录。已知的忽略，新发现的自定义类型插件会交给对应加载器加载（JS 插件还在加载时，等它们加载完），返回值就是这类插件的数量。新发现的 native 和 js 插件只会被登记，不会被自动加载，要加载的话调用 loadPlugin',
     },
     'registerLoader(loader)': {
       type: 'static Expected<void>',
@@ -275,7 +274,7 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
     },
     'PluginLoader::unload(name)': {
       type: 'virtual Expected<void>（纯虚）',
-      description: '卸载。返回 Inactive 错误会被当成"没什么可卸的"而忽略',
+      description: '卸载。批量卸载和退出时，返回 Inactive 错误会被当成"没什么可卸的"而忽略；通过 unloadPlugin 主动卸载时，错误原样返回给调用方',
     },
     'PluginLoader::reload(name)': {
       type: 'virtual Expected<void>（纯虚）',

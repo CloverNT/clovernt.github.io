@@ -2,7 +2,6 @@
 title: JavaScript SDK
 description: '@clovernt/sdk 的入口、全局对象与类型总览'
 icon: Braces
-status: wip
 ---
 
 JavaScript 插件能用的 API，都挂在一个叫 `clovernt` 的全局对象上。
@@ -12,7 +11,7 @@ JavaScript 插件能用的 API，都挂在一个叫 `clovernt` 的全局对象�
 怎么写 JS 插件见[开发 JavaScript 插件](/docs/core/plugins/javascript)。
 
 ```ts title="引入"
-import { clovernt, definePlugin } from '@clovernt/sdk';
+import { clovernt, cloverntRenderer, definePlugin } from '@clovernt/sdk';
 import type { CloverContext, PluginDefinition } from '@clovernt/sdk';
 ```
 
@@ -20,69 +19,83 @@ import type { CloverContext, PluginDefinition } from '@clovernt/sdk';
 
 你应该用 git 依赖安装，装法详见开发页里的"类型声明"一节。
 
-## clovernt 全局
+除了类型，SDK 在运行时只导出这几个值：`clovernt`、`cloverntRenderer`、`definePlugin`、`EventPriority`，以及设置页用的 `registerSettingsPage`、`unregisterSettingsPage`、`openCloverSettings`（见[设置面板 UI](/docs/core/js-api/settings)）。其余都是类型，用 `import type` 引入。
 
-SDK 导出的 `clovernt` 其实是一个 `Proxy`，每次访问属性都转发给 `globalThis.clovernt`。
+## clovernt 全局与代理
 
-所以模块可以在运行时就绪之前被导入，访问属性时才会获取全局。
+SDK 导出了两个按需转发到 `globalThis.clovernt` 的 `Proxy`：
+
+- `clovernt`：类型收窄为 `MainCloverApi`，供**主进程**入口使用
+- `cloverntRenderer`：类型收窄为 `RendererCloverApi`，供**渲染进程页面（main world）**使用
+
+模块可以在运行时就绪之前被导入，只有实际读取属性时才会去取 `globalThis.clovernt`。
 
 <Callout type="warn">
-  在 CloverCore 之外的环境里（比如单元测试）`import` 不会立刻出错。  
-  **但是一访问属性就会抛出**：`@clovernt/sdk: the CloverNT runtime is not available (the clovernt global is missing)`。
-  
+  在 CloverCore 之外的环境里（比如单元测试）`import` 不会立刻出错。
+  **但是一访问属性就会抛出**：`@clovernt/sdk: the CloverNT runtime is not available (the \`clovernt\` global is missing)`。
+
   写测试的话要自己提供一个假的 `globalThis.clovernt`。
+
+  插件的 `preloadEntry` 在不是 QQ 自己的页面里运行时，也会这样抛出。
 </Callout>
 
-全局对象在不同位置的成员不一样：
+全局对象在不同上下文里的成员不一样：
 
 <TypeTable
   type={{
     主进程: {
-      type: '完整的 CloverApi',
-      description: '下面表格里的全部成员，只有 invoke、send、on 三个没有',
+      type: 'MainCloverApi（即 clovernt）',
+      description: '完整的后端运行时能力：环境信息、events、packet、deasync、log 与插件生命周期管理',
     },
-    'preload / 渲染进程': {
-      type: '只有四个成员',
-      description: 'log、invoke、send、on。用来和主进程通信、输出日志，别的都没有',
+    preload: {
+      type: '基础 IPC 桥',
+      description: '仅包含 log、invoke、send、on 四个成员，用来和主进程通信、输出日志。只在 QQ 自己的页面里有',
+    },
+    '渲染进程（main world）': {
+      type: 'RendererCloverApi（即 cloverntRenderer）',
+      description: '在 preload 的四个成员之上，再加 ui（设置面板）、runtime（运行信息与插件管理）和 fonts（字体）。只在 QQ 自己的页面里有',
     },
   }}
 />
 
-这就是 `CloverApi` 的类型里一大半成员是可选的原因。
+联合类型 `CloverApi` 定义为 `MainCloverApi | RendererCloverApi`。
 
-## CloverApi
+QQ 自己的页面指来源是 `app://.` 的页面。
+
+内置浏览器打开的网站、频道等 webview 和 BrowserView 里都没有 `clovernt`，详见[哪些页面能用 clovernt](/docs/core/plugins/javascript#哪些页面能用-clovernt)。
+
+## MainCloverApi（主进程）
 
 <TypeTable
   type={{
     version: { type: 'string', description: 'CloverCore 的版本号' },
-    loaderVersion: { type: 'string | undefined', description: 'CloverLoader 的版本号' },
-    coreDir: { type: 'string | undefined', description: 'CloverCore 所在目录的绝对路径' },
+    loaderVersion: { type: 'string', description: 'CloverLoader 的版本号' },
+    qqVersion: { type: 'string', description: '宿主 QQ 的版本号' },
+    coreDir: { type: 'string', description: 'CloverCore 所在目录的绝对路径' },
+    pluginsDir: { type: 'string', description: '插件根目录（plugins/）的绝对路径' },
     plugins: {
-      type: 'PluginInfo[] | undefined',
-      description: 'JS 插件的列表，不含 native 插件。每项有 name，以及 main、preload、renderer 三个入口的绝对路径（没声明的是 undefined）。每次访问都是最新的',
+      type: 'LoadedPlugin[]',
+      description: '已加载 JS 插件列表（PluginListing[] 别名），不含 native 和其他类型的插件，启动时排队等待加载的 JS 插件也会列出。每项有 name，以及 main、preload、renderer 三个入口的绝对路径（未声明则为 undefined）。每次访问都是最新的',
     },
     'log(scope)': {
       type: 'CloverLogger',
       description: '取一个带作用域的日志器，scope 就是日志标题，通常填插件名',
     },
-    events: { type: 'CloverEvents | undefined', description: '事件 API，见下方「事件 API」一章' },
-    packet: { type: 'PacketApi | undefined', description: '封包 API，见下方「封包 API」一章' },
+    events: { type: 'CloverEvents', description: '事件 API，见「事件 API」一章' },
+    packet: { type: 'PacketApi', description: '网络包 API，见「网络包 API」一章' },
     deasync: {
-      type: 'Deasync | undefined',
-      description: '把异步变成同步，见下',
+      type: 'Deasync',
+      description: '把异步结果同步拿到，见下',
     },
-    'invoke(channel, ...args)': { type: 'Promise<unknown> | undefined', description: '仅 preload 和渲染进程。对应 ipcRenderer.invoke' },
-    'send(channel, ...args)': { type: 'void | undefined', description: '仅 preload 和渲染进程。对应 ipcRenderer.send' },
-    'on(channel, callback)': { type: 'void | undefined', description: '仅 preload 和渲染进程。对应 ipcRenderer.on，callback 收到的参数不含 event' },
-    'loadPlugin(name)': { type: 'boolean | undefined', description: '运行时加载，只支持 js 类型。成功为 true' },
-    'unloadPlugin(name)': { type: 'boolean | undefined', description: '卸载' },
-    'reloadPlugin(name)': { type: 'boolean | undefined', description: '重载，只支持 js 类型' },
-    'rescan()': { type: 'number | undefined', description: '重新扫描插件目录，返回新发现并排队加载的自定义类型插件数量，失败返回 0' },
+    'loadPlugin(name)': { type: 'boolean', description: '运行时加载，支持 js、native 和有加载器的自定义类型。成功为 true' },
+    'unloadPlugin(name)': { type: 'boolean', description: '卸载插件' },
+    'reloadPlugin(name)': { type: 'boolean', description: '重载，支持 js、native 和有加载器的自定义类型。native 插件要定义了 unload() 才能重载' },
+    'rescan()': { type: 'number', description: '重新扫描插件目录，返回新发现并排队加载的自定义类型插件数量，失败返回 0。新发现的 native 和 js 插件不会自动加载，要再调 loadPlugin' },
     'registerLoader(config)': {
-      type: 'boolean | undefined',
+      type: 'boolean',
       description: '注册自定义加载器，用来支持新的插件 type。config 是 { id, load(name), unload(name), reload(name) }，三个方法都返回 { ok, error? }',
     },
-    'unregisterLoader(id)': { type: 'boolean | undefined' },
+    'unregisterLoader(id)': { type: 'boolean', description: '注销自定义加载器' },
   }}
 />
 
@@ -111,6 +124,41 @@ SDK 导出的 `clovernt` 其实是一个 `Proxy`，每次访问属性都转发�
 
 能用 `async` / `await` 的地方，不要用它。
 
+## RendererCloverApi（渲染进程 / preload）
+
+<TypeTable
+  type={{
+    'log(scope)': {
+      type: 'CloverLogger',
+      description: '通过 IPC 把日志转发回主进程统一输出',
+    },
+    'invoke(channel, ...args)': {
+      type: 'Promise<unknown>',
+      description: '对应 ipcRenderer.invoke，调用主进程的 ipcMain.handle',
+    },
+    'send(channel, ...args)': {
+      type: 'void',
+      description: '对应 ipcRenderer.send，向主进程单向发送消息',
+    },
+    'on(channel, listener)': {
+      type: '() => void',
+      description: '对应 ipcRenderer.on（listener 收到的参数已剥掉 event），返回取消订阅函数',
+    },
+    ui: {
+      type: 'CloverUiApi',
+      description: '仅渲染进程页面（main world）可用，preload 中不存在。注册设置页、打开 CloverNT 设置，也能把设置面板挂进自己的容器或接管设置入口，见「设置面板 UI」和「主题与界面接管」',
+    },
+    runtime: {
+      type: 'CloverRuntimeApi',
+      description: '仅页面可用。CloverNT 概览和插件管理用到的运行信息与插件操作，见「运行时与插件」',
+    },
+    fonts: {
+      type: 'CloverFontsApi',
+      description: '仅页面可用。读取和修改 CloverNT 应用到 QQ 所有窗口的字体，见「字体」',
+    },
+  }}
+/>
+
 ## 日志
 
 <TypeTable
@@ -119,14 +167,14 @@ SDK 导出的 `clovernt` 其实是一个 `Proxy`，每次访问属性都转发�
       type: 'interface',
       description: 'debug、info、warn、error、fatal，每个收一个字符串',
     },
-    LogLevel: {
-      type: '{ Debug: 0, Info: 1, Warning: 2, Error: 3, Fatal: 4 }',
-      description: '和 C++ 的 LogLevel 一一对应。注意和 CloverLoader C 接口的 CloverLogLevel 不一样。',
-    },
   }}
 />
 
-主进程里 `ctx.logger` 的实际类型比 `CloverLogger` 更丰富，还有 `setMinLevel`、`setLogFile` 等，和 C++ 的 `Logger` 对应。
+主进程里 `ctx.logger` 和 `clovernt.log(scope)` 返回的对象比 `CloverLogger` 更丰富，还有 `setMinLevel`、`setLogFile`、`shouldLog`、`flush` 等，和 C++ 的 `Logger` 对应，只是 SDK 的类型里没有声明。preload 和页面里的日志器只有上面五个方法。
+
+用到级别的地方传数字：Debug 0、Info 1、Warning 2、Error 3、Fatal 4，和 C++ 的 `LogLevel` 一一对应。SDK 没有导出 `LogLevel`。
+
+注意它和 CloverLoader C 接口的 `CloverLogLevel` 不一样。
 
 参见[日志](/docs/core/guides/logging)。
 
@@ -140,7 +188,7 @@ SDK 导出的 `clovernt` 其实是一个 `Proxy`，每次访问属性都转发�
     },
     PluginHooks: {
       type: '{ onLoad(ctx): void; onUnload?(): void }',
-      description: '对象形式。两个钩子都是同步调用的，返回的 promise 会被丢掉并打一条警告',
+      description: '对象形式。两个钩子都是同步调用的。onLoad 返回的 promise 会被丢掉并打一条警告，onUnload 返回的 promise 也不会被等待',
     },
     PluginSetup: {
       type: '(ctx) => void | (() => void)',
@@ -148,17 +196,34 @@ SDK 导出的 `clovernt` 其实是一个 `Proxy`，每次访问属性都转发�
     },
     PluginDefinition: {
       type: 'PluginHooks | PluginSetup',
-      description: 'definePlugin 接受的类型。旧名字 PluginEntry 保留为它的别名',
+      description: 'definePlugin 接受的插件入口类型',
     },
   }}
 />
 
 CloverCore 怎么从模块的导出里认出这几种形状，可参见[开发 JavaScript 插件](/docs/core/plugins/javascript#clovercore-识别的入口)。
 
+## 类型一览
+
+| 分类 | 类型 |
+| --- | --- |
+| 插件入口与上下文 | `CloverContext`、`PluginDefinition`、`PluginHooks`、`PluginSetup` |
+| 插件列表与加载器 | `LoadedPlugin`、`DiscoveredPlugin`、`LoaderConfig`、`LifecycleResult` |
+| 全局对象 | `CloverApi`、`MainCloverApi`、`RendererCloverApi`、`Deasync`、`CloverLogger` |
+| 事件 | `CloverEvents`、`CloverEventMap`、`CloverBuiltinEventMap`、`CloverBuiltinEventSpecs`、`CloverBuiltinEventName`、`EventControl`、`CancellableEventContext`、`ReadonlyEventContext`、`EventPriorityValue`、`EventArgsOf`、`MonitorEventArgsOf`、`EventContextFor`、`DllLoadInfo` |
+| 网络包 | `PacketApi`、`Packet`、`O3Packet`、`Credential`、`Encryption` |
+| 设置页与界面 | `CloverUiApi`、`SettingsPageConfig`、`SettingsPagePlacement`、`SettingsPageRenderResult`、`SettingsPageCleanup`、`CloverPanelHandle`、`CloverMountOptions`、`CloverSettingsHost`、`CloverHostOptions` |
+| 运行信息与插件管理 | `CloverRuntimeApi`、`CloverRuntimeInfo`、`CloverPluginInfo`、`CloverPluginKind`、`CloverPluginEntryKind`、`CloverPluginDependency`、`CloverPluginActionResult`、`CloverRescanResult`、`CloverFolder` |
+| 字体 | `CloverFontsApi`、`CloverFontSettings`、`CloverFontChoice`、`CloverFontKind`、`CloverInstalledFont`、`CloverInstalledFace` |
+
 ## 分章
 
 <Cards>
   <Card title="CloverContext" href="/docs/core/js-api/context" description="插件入口收到的上下文。" />
   <Card title="事件 API" href="/docs/core/js-api/events" description="监听与发布事件。" />
-  <Card title="封包 API" href="/docs/core/js-api/packet" description="收发 SSO 封包。" />
+  <Card title="网络包 API" href="/docs/core/js-api/packet" description="收发 SSO 网络包。" />
+  <Card title="设置面板 UI" href="/docs/core/js-api/settings" description="在渲染进程向 CloverNT 设置面板注册自定义页面。" />
+  <Card title="运行时与插件" href="/docs/core/js-api/runtime" description="在页面里读取运行信息、管理插件。" />
+  <Card title="字体" href="/docs/core/js-api/fonts" description="读取和修改 CloverNT 应用的字体。" />
+  <Card title="主题与界面接管" href="/docs/core/js-api/theming" description="样式约定，在自己的容器里显示设置面板。" />
 </Cards>

@@ -2,10 +2,9 @@
 title: CloverContext
 description: 插件入口收到的上下文对象
 icon: Package
-status: wip
 ---
 
-`ctx` 是 JS 插件入口收到的唯一参数。它和全局的 `clovernt` 不同：这里的成员都是必选的。
+`ctx` 是 JS 插件入口收到的唯一参数。和主进程的全局 `clovernt` 相比，它多了插件自己的名字和日志器、Electron 的入口，以及卸载时会自动清理的那些方法；`deasync` 和管理插件的方法只在 `clovernt` 上。
 
 **用 `ctx` 注册的东西，卸载时会自动清理**。
 
@@ -26,15 +25,17 @@ export default definePlugin({
     name: { type: 'string', description: '当前插件名，取自 clover.json' },
     version: { type: 'string', description: 'CloverCore 的版本号' },
     loaderVersion: { type: 'string', description: 'CloverLoader 的版本号' },
+    qqVersion: { type: 'string', description: '宿主 QQ 的版本号' },
     coreDir: { type: 'string', description: 'CloverCore 所在目录的绝对路径' },
+    pluginsDir: { type: 'string', description: '插件根目录（plugins/）的绝对路径' },
     plugins: {
-      type: 'PluginInfo[]',
-      description: 'JS 插件的列表，不含 native 插件。每次访问都是最新的',
+      type: 'LoadedPlugin[]',
+      description: '已加载 JS 插件列表（PluginListing[] 别名），不含 native 和其他类型的插件，启动时排队等待加载的 JS 插件也会列出。每次访问都是最新的',
     },
   }}
 />
 
-`PluginInfo` 里入口字段叫 `main`、`preload`、`renderer`，和 `clover.json` 里的 `entry`、`preloadEntry`、`rendererEntry` 一一对应，但名字不一样。
+`LoadedPlugin` 里入口字段叫 `main`、`preload`、`renderer`，和 `clover.json` 里的 `entry`、`preloadEntry`、`rendererEntry` 一一对应，但名字不一样。
 
 值是解析后的绝对路径。
 
@@ -85,12 +86,12 @@ export default definePlugin({
   }}
 />
 
-<Callout type="warn">
-  `onHeadersReceived` 要留意：Electron 里 `webRequest` 的每个事件**只能有一个监听器**，后注册的会替换先注册的。
-  
-  而卸载时清理做的是 `webRequest.onHeadersReceived(null)`，把整个监听器置空，不管它是不是你的。
+<Callout type="info">
+  CloverCore 对 `ctx.onHeadersReceived` 做了按 `session.webRequest` 的**多路复用**：多个插件可以同时在同一个 `session` 上注册监听器，框架会按注册顺序串联执行——前一个监听器返回的 `responseHeaders` / `statusLine` 会继续传给下一个监听器，而任一监听器返回 `{ cancel: true }` 时会立即短路取消请求。卸载单个插件时也只会移除它自己的那一项，不会清掉其他插件的监听器（除非直接绕过 `ctx` 调用原生 `session.webRequest.onHeadersReceived`）。
+</Callout>
 
-  所以两个插件都用它的话，后加载的会把先加载的顶掉，任何一个被卸载时又会把对方的清掉。
+<Callout type="info">
+  CloverNT 只替自己的通道检查调用方，`ctx.ipcMain` 注册的通道不检查。只想给 QQ 自己的页面用的话，在处理器里判断 `event.senderFrame?.origin === 'app://.'`，见[哪些页面能用 clovernt](/docs/core/plugins/javascript#哪些页面能用-clovernt)。
 </Callout>
 
 ## 定时器
@@ -138,9 +139,11 @@ export default definePlugin({
 
 ## 卸载之后
 
-插件卸载完成后，`ctx` 上的方法会变成空操作：`setTimeout` 不会再创建定时器，`ipcMain.handle` 不会再注册。
+插件卸载完成后，`ctx` 上那些会自动清理的方法会变成空操作：`app.on`、`ipcMain.on` / `handle`、`onHeadersReceived`、`setTimeout` / `setInterval` 和 `onUnload`。比如 `setTimeout` 不会再创建定时器，`ipcMain.handle` 不会再注册。
 
 如果你的代码有异步的东西留下了，在卸载之后才执行到这些调用，它们会悄悄什么都不做，不会报错。
+
+`ctx.events`、`ctx.packet` 和 `ctx.logger` 不在此列，卸载之后照样能用。这时再用 `ctx.events` 注册的监听器，不会随这次卸载移除。
 
 ## 完整示例
 
@@ -158,7 +161,7 @@ export default definePlugin({
         ctx.setInterval(() => log.info('still alive'), 60_000);
 
         // events.on 注册的监听器也会在卸载时自动移除
-        ctx.events.on('dll-load', (payload) => {
+        ctx.events.on('clovernt:dll-load', (payload) => {
             log.info(`module loaded: ${payload.baseName}`);
         });
 
