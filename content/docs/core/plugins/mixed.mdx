@@ -1,0 +1,251 @@
+---
+title: 开发混合插件
+description: 在单一逻辑插件中组合 Native、JavaScript 与自定义加载器子单元
+icon: Layers
+status: new
+---
+
+很多功能完整的插件往往既需要 **C++ 原生能力**（Hook 函数、特征码扫描、高性能处理），又需要 **JavaScript / Electron 能力**（向 CloverNT 设置面板注册配置界面、操作 DOM 或拦截渲染请求）。
+
+如果把它们拆成两个独立插件，用户不仅要同时安装和开关两份插件，版本同步和配置目录共享也很繁琐。
+
+`type: "mixed"` 允许你在**同一个插件目录、同一份 `clover.json`** 下内联声明多个子插件单元（`plugins` 数组），让它们对外作为一个完整的逻辑插件运行与管理。
+
+## 目录结构示例
+
+<Files>
+  <Folder name="ExampleMixed" defaultOpen>
+    <File name="clover.json" />
+    <Folder name="bin" defaultOpen>
+      <File name="ExampleCore.dll" />
+    </Folder>
+    <Folder name="dist" defaultOpen>
+      <File name="main.cjs" />
+      <File name="renderer.js" />
+    </Folder>
+    <Folder name="assets">
+      <File name="icon.png" />
+    </Folder>
+  </Folder>
+</Files>
+
+## 清单声明（`clover.json`）
+
+混合插件在顶层设置 `"type": "mixed"`，并在必填的非空数组 `"plugins"` 中列出各个子单元：
+
+```json title="clover.json"
+{
+  "name": "ExampleMixed",
+  "type": "mixed",
+  "version": "1.0.0",
+  "author": "CloverNT",
+  "description": "C++ 底层逻辑 + JS 设置界面混合插件",
+  "logo": "assets/icon.png",
+  "plugins": [
+    {
+      "id": "core",
+      "type": "native",
+      "entry": "bin/ExampleCore.dll",
+      "platform": "windows"
+    },
+    {
+      "id": "core-linux",
+      "type": "native",
+      "entry": "bin/ExampleCore.so",
+      "platform": "linux"
+    },
+    {
+      "id": "ui",
+      "type": "js",
+      "entry": "dist/main.cjs",
+      "rendererEntry": "dist/renderer.js"
+    }
+  ]
+}
+```
+
+### 清单规则
+
+- **顶层禁止直接写入口**：`"type": "mixed"` 的顶层清单不能再包含 `entry`、`preloadEntry` 或 `rendererEntry`，所有入口一律写在 `plugins` 数组里的对应子单元中；反之，非 `mixed` 插件也不能包含 `plugins` 字段。
+- **插件名不含 `#`**：顶层插件 `name` 与子单元 `id` 均不能包含 `#`、`:`、`/`、`\` 或控制字符（`#` 由框架内部保留用于拼装子单元归属键 `<插件名>#<单元id>`）。
+- **子单元字段**：
+
+<TypeTable
+  type={{
+    id: {
+      type: 'string',
+      description: '子单元在同一混合插件内的唯一标识。省略时自动按数组下标生成 "unit0"、"unit1"……（显式填写的 id 也不能与自动生成的名字冲突）',
+    },
+    type: {
+      type: 'string',
+      required: true,
+      description: '子单元类型：支持内建的 "native"、"js"，以及实现了子单元协议的外部加载器 id。禁止嵌套 "mixed" 或使用 "raw"、"core"、"clover"、"cloverjs"、"clovermixed"',
+    },
+    entry: {
+      type: 'string',
+      description: '相对插件根目录的入口路径。native 子单元必填；js 子单元与 preloadEntry / rendererEntry 三选一即可',
+    },
+    preloadEntry: {
+      type: 'string',
+      description: '仅 js（或外部加载器）子单元可选：Electron preload 入口相对路径',
+    },
+    rendererEntry: {
+      type: 'string',
+      description: '仅 js（或外部加载器）子单元可选：渲染进程页面入口相对路径',
+    },
+    platform: {
+      type: '"windows" | "linux" | "any"',
+      description: '子单元级平台过滤。不匹配当前系统的子单元在解析阶段自动忽略，借此可在同一份清单里并列声明 Windows（.dll）和 Linux（.so）原生单元',
+    },
+    extraInfo: {
+      type: 'Record<string, string>',
+      description: '传递给该子单元的字符串键值对；子单元 JSON 顶层未知的字符串字段也会自动并入 extraInfo',
+    },
+  }}
+/>
+
+<Callout type="info">
+  如果某个非被动混合插件在经过 `platform` 过滤后，当前系统上没有任何匹配的子单元，启动时它会被按平台不兼容跳过。
+</Callout>
+
+## 双层身份：共享命名空间，隔离资源回收
+
+混合插件最核心的设计是**对外统一逻辑身份、对内按子单元隔离资源**：
+
+1. **共享目录与日志名**：
+   - Native 子单元中 `directory()`、`dataDir()`、`configDir()` 与 `name()` 均指向顶层混合插件目录与名称（如 `"ExampleMixed"`），`logger()` 默认使用顶层插件名作为标题。
+   - JS 子单元收到的 `ctx.name` 与 `ctx.logger` 同样是顶层逻辑插件名 `"ExampleMixed"`，同一混合插件内多个 JS 子单元也可以各自拥有独立的 `entry`、`preloadEntry` 与 `rendererEntry`。
+2. **共享事件与 `Bridge` 私有命名空间**：
+   - 同属 `ExampleMixed` 的 `core`（C++）、`ui`（主进程 JS）以及渲染进程前端共享 `<插件名>:*` 事件命名空间与 [`CloverNT::Bridge`](/docs/core/guides/bridge) 的 `Visibility::Private` 命名空间。
+   - 任一子单元调用 `EventBus::emit("ready", ...)` 或 `ctx.events.emit('ready', ...)`，都会发布到 `"ExampleMixed:ready"`，且监听器收到的 `sourcePlugin` 统一为顶层插件名 `"ExampleMixed"`（不含 `#core` 或 `#ui` 后缀）。
+   - C++ 子单元通过 `Bridge::expose` / `Bridge::handle` / `Bridge::createStream` / `Bridge::openSharedMemory` 创建的私有端点，同插件的主进程 JS（`ctx.bridge`）可直接访问；若同时标记 `Exposure::Renderer`，渲染进程页面也能通过 `cloverntRenderer.bridge.plugin('ExampleMixed')` 直接零中转调用或订阅，而对其他外部插件保持隔离。
+3. **精细化 `<插件名>#<id>` 资源归属**：
+   - 在框架内部，每个子单元注册的 Hook、内存补丁、事件监听器、`Bridge` 端点/流/共享内存、跨语言 `CloverReflect` 对象以及 JS `ctx` 副作用都记录在 `<插件名>#<单元id>` 名下。
+   - 当某个子单元在加载中途失败需要回滚，或整个混合插件按逆序卸载时，每个子单元的资源都能精确独立回收，互不干扰。
+
+## C++ 与 JS 子单元协同示例
+
+借助 [`CloverNT::Bridge`](/docs/core/guides/bridge)，C++ 子单元注册的 RPC 与数据流既能被主进程 JS 子单元直接调用，也可以设置 `Exposure::Renderer` 让渲染进程设置页**零手写 IPC 转发**直连 C++（甚至支持 CloverWire 二进制零解包直通）：
+
+<Tabs items={['C++ 子单元（core）', 'JS 主进程子单元（ui）', 'JS 渲染进程设置页（ui）']}>
+  <Tab value="C++ 子单元（core）">
+
+```cpp title="src/Plugin.cpp"
+#include <CloverNT/API/Bridge/Bridge.hpp>
+#include <CloverNT/API/Plugin/PluginBase.hpp>
+#include <CloverNT/API/Plugin/RegisterHelper.hpp>
+
+using namespace CloverNT;
+
+struct StatsSnapshot {
+    int64_t interceptedCount{};
+    bool    enabled{true};
+};
+
+class ExampleMixedCore : public Plugin::PluginBase {
+public:
+    bool load() {
+        // 注册在同一混合插件内部可见、同时开放给渲染进程直连的 RPC（自动支持结构化调用与 CloverWire）
+        auto rpc = Bridge::Bridge::handle(
+                "getStats",
+                [this]() -> StatsSnapshot {
+                    return StatsSnapshot{
+                        .interceptedCount = mCount,
+                        .enabled          = mEnabled,
+                    };
+                },
+                Bridge::HandleOptions{
+                    .visibility = Bridge::Visibility::Private,
+                    .exposure   = Bridge::Exposure::Renderer,
+                    .execution  = Bridge::ExecutionPolicy::WorkerPool,
+                });
+        if (!rpc) {
+            return false;
+        }
+        mStatsRpc = std::move(*rpc);
+        logger().info("native core unit initialized");
+        return true;
+    }
+
+    // 定义 unload() 后，若其他子单元也全部可卸载，整个混合插件即可热卸载与热重载
+    bool unload() {
+        mStatsRpc.reset();
+        return true;
+    }
+
+private:
+    int64_t              mCount{42};
+    bool                 mEnabled{true};
+    Bridge::ScopedHandle mStatsRpc;
+};
+
+CloverNT_REGISTER_PLUGIN(ExampleMixedCore)
+```
+
+  </Tab>
+  <Tab value="JS 主进程子单元（ui）">
+
+```ts title="src/main.ts"
+import { definePlugin } from '@clovernt/sdk';
+
+interface StatsSnapshot {
+    interceptedCount: number;
+    enabled: boolean;
+}
+
+export default definePlugin((ctx) => {
+    // 主进程子单元共享 ExampleMixed 私有 Bridge 命名空间，可直接调用 C++ 端点
+    void ctx.bridge.call('getStats').then((raw) => {
+        const stats = raw as StatsSnapshot;
+        ctx.logger.info(`core ready, initial count = ${stats.interceptedCount}`);
+    });
+});
+```
+
+  </Tab>
+  <Tab value="JS 渲染进程设置页（ui）">
+
+```ts title="src/renderer.ts"
+import { cloverntRenderer, registerSettingsPage, Wire } from '@clovernt/sdk';
+
+const StatsSchema = Wire.struct({
+    interceptedCount: Wire.i64,
+    enabled: Wire.bool,
+});
+
+registerSettingsPage({
+    id: 'example-mixed-settings',
+    title: 'ExampleMixed 设置',
+    async render(container) {
+        const api = cloverntRenderer.bridge.plugin('ExampleMixed');
+        // 通过 CloverWire 二进制零解包直调 C++ WorkerPool（也可直接 await api.call('getStats')）
+        const stats = await api.callTyped('getStats', [], StatsSchema);
+
+        const info = document.createElement('div');
+        info.textContent = `已处理计数：${stats.interceptedCount}（状态：${stats.enabled ? '开启' : '关闭'}）`;
+        container.append(info);
+    },
+});
+```
+
+  </Tab>
+</Tabs>
+
+## 生命周期与事务回滚
+
+混合插件遵循**严格统一生命周期**：
+
+- **扫描与限定名**：混合插件的类别前缀为 `clovermixed`，扫描结果与管理接口中的完整限定 ID 为 `clovermixed:<插件名>`（也可以直接传不带前缀的 `<插件名>`）。
+- **分阶段加载**：
+  - **启动阶段**：按清单声明顺序先同步加载所有 `native` 子单元 → 等 Electron 就绪后依次加载所有 `js` 子单元 → 最后交由对应的外部加载器加载自定义类型子单元。全部子单元都成功后，顶层 `MixedPlugin` 才进入 `Loaded` 状态。
+  - **运行时热加载（`loadPlugin`）**：要求 Electron 已就绪且所有外部子单元的加载器均已注册并支持子单元协议，随后按 `plugins` 数组声明顺序逐个加载。
+- **自动逆序回滚**：无论启动加载还是热加载，只要**任意一个子单元加载失败**，框架会立即按**完全相反的顺序**卸载并清理本轮已经加载成功的全部子单元，确保不会留下半加载状态。
+- **整体可卸载性（`isUnloadable`）**：当且仅当该混合插件当前激活的**所有子单元都支持卸载**时（即每一个 `native` 子单元都定义了 `unload()`，且外部子单元的加载器支持子单元卸载），整个混合插件才支持热卸载与热重载；否则在设置界面中会标记为「常驻，不支持热卸载」。
+- **热重载（`reloadPlugin`）**：先完整逆序卸载全部子单元，重新读取最新的 `clover.json` 并校验，再按序重新加载全部子单元；若旧实例或新实例包含带有 `preloadEntry` / `rendererEntry` 的 JS 子单元，完成后会自动刷新窗口。
+
+## 为自定义加载器适配子单元
+
+如果你编写了自定义插件加载器（例如 Python / Lua 脚本加载器），希望它也能作为 `type: "mixed"` 里的一个子单元被组合使用：
+
+- **C++ 加载器**：在继承 [`Plugin::PluginLoader`](/docs/core/api/plugin#自定义加载器) 时重写 `supportsSubPlugin()` 返回 `true`，并实现 `loadUnit(unit)`、`unloadUnit(unit)`（以及可选重写 `reloadUnit(unit)`，默认实现为先 `unloadUnit` 再 `loadUnit`）。
+- **JavaScript 加载器**：在调用 [`clovernt.registerLoader(config)`](/docs/core/js-api#maincloverapi主进程) 时，同时提供 `loadUnit(unit)` 与 `unloadUnit(unit)`（以及可选的 `reloadUnit(unit)`）函数（配置类型 `CloverPluginLoaderConfig` 与参数类型 `CloverPluginUnitDescriptor` 均由 C++ Alka 绑定直接生成）。

@@ -10,6 +10,7 @@ icon: Blocks
 #include <CloverNT/API/Plugin/PluginBase.hpp>
 #include <CloverNT/API/Plugin/RegisterHelper.hpp>
 #include <CloverNT/API/Plugin/PluginManager.hpp>
+#include <CloverNT/API/Plugin/MixedPlugin.hpp>
 ```
 
 ## PluginBase
@@ -146,6 +147,32 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
   }}
 />
 
+### MixedPlugin
+
+`type: "mixed"` 复合混合插件在框架侧对应的容器对象（定义在 `<CloverNT/API/Plugin/MixedPlugin.hpp>`）：
+
+<TypeTable
+  type={{
+    'MixedPlugin::directory()': {
+      type: 'std::filesystem::path const&',
+      description: '混合插件根目录路径',
+    },
+    'MixedPlugin::subPlugins()': {
+      type: 'std::span<PluginPtr const>',
+      description: '按加载顺序排列的全部激活子单元对象视图',
+    },
+    'MixedPlugin::nativeUnits()': {
+      type: 'std::vector<NativePluginPtr>',
+      description: '筛选出其中所有的 NativePlugin 子单元',
+    },
+    'MixedPlugin::jsUnits()': {
+      type: 'std::vector<JsPluginPtr>',
+      description: '筛选出其中所有的 JsPlugin 子单元',
+    },
+    MixedPluginPtr: { type: 'std::shared_ptr<MixedPlugin>' },
+  }}
+/>
+
 ## Manifest
 
 `clover.json` 解析之后的结构。
@@ -215,7 +242,7 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
     },
     'loadPlugin(name)': {
       type: 'static Expected<void>',
-      description: '运行时加载。支持 native、js 和有对应加载器的自定义类型。native 和 js 插件会重新读取 plugins/<name>/ 下最新的 clover.json，自定义类型用扫描时登记的清单。硬依赖必须已经加载',
+      description: '运行时加载。支持 native、js、mixed 和有对应加载器的自定义类型。内建类型会重新读取 plugins/<name>/ 下最新的 clover.json，自定义类型用扫描时登记的清单。硬依赖必须已经加载',
     },
     'unloadPlugin(name)': {
       type: 'static Expected<void>',
@@ -223,7 +250,7 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
     },
     'reloadPlugin(name)': {
       type: 'static Expected<void>',
-      description: '重载。支持 native、js 和有对应加载器的自定义类型。native 的规则见"插件生命周期"',
+      description: '重载。支持 native、js、mixed 和有对应加载器的自定义类型。规则见"插件生命周期"',
     },
     'unloadAllPlugins()': {
       type: 'static Expected<void>',
@@ -231,11 +258,11 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
     },
     'rescan()': {
       type: 'static Expected<std::size_t>',
-      description: '重新扫描插件目录，发现新增的插件目录。已知的忽略，新发现的自定义类型插件会交给对应加载器加载（JS 插件还在加载时，等它们加载完），返回值就是这类插件的数量。新发现的 native 和 js 插件只会被登记，不会被自动加载，要加载的话调用 loadPlugin',
+      description: '重新扫描插件目录，发现新增的插件目录。已知的忽略，新发现的自定义类型插件会交给对应加载器加载（JS 插件还在加载时，等它们加载完），返回值就是这类插件的数量。新发现的 native、js 和 mixed 插件只会被登记，不会被自动加载，要加载的话调用 loadPlugin',
     },
     'registerLoader(loader)': {
       type: 'static Expected<void>',
-      description: '注册自定义加载器。id 不能为空，不能是 clover 或 cloverjs，不能含冒号，不能和已有的重复',
+      description: '注册自定义加载器。id 不能为空，不能是内建保留名（raw、core、native、js、mixed、clover、cloverjs、clovermixed），不能含 : 或 #，也不能和已有的重复',
     },
     'unregisterLoader(id)': {
       type: 'static Expected<void>',
@@ -249,7 +276,7 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
 <TypeTable
   type={{
     name: { type: 'std::string', description: '带类别前缀的名字' },
-    type: { type: 'std::string', description: '类别：native 对应 clover，js 对应 cloverjs，其他类型按原样' },
+    type: { type: 'std::string', description: '类别：native 对应 clover，js 对应 cloverjs，mixed 对应 clovermixed，其他类型按原样' },
     version: { type: 'std::optional<Version>' },
     author: { type: 'std::string' },
     description: { type: 'std::string' },
@@ -280,8 +307,26 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
       type: 'virtual Expected<void>（纯虚）',
       description: '重载。CloverCore 不会替你拆成 unload 加 load',
     },
+    'PluginLoader::supportsSubPlugin()': {
+      type: 'virtual bool noexcept（默认返回 false）',
+      description: '声明该加载器是否支持作为 type: "mixed" 混合插件里的子单元运行',
+    },
+    'PluginLoader::loadUnit(unit)': {
+      type: 'virtual Expected<void>',
+      description: '加载混合插件中的一个子单元（PluginUnitDescriptor const&），默认返回 Unsupported',
+    },
+    'PluginLoader::unloadUnit(unit)': {
+      type: 'virtual Expected<void>',
+      description: '卸载混合插件中的一个子单元，默认返回 Unsupported',
+    },
+    'PluginLoader::reloadUnit(unit)': {
+      type: 'virtual Expected<void>',
+      description: '重载混合插件子单元，默认实现为依次调用 unloadUnit(unit) 与 loadUnit(unit)',
+    },
   }}
 />
+
+`PluginUnitDescriptor` 结构包含：`pluginName`（顶层插件名）、`unitId`（子单元 id）、`ownerKey`（`<pluginName>#<unitId>`）、`type`、`directory`、`entry`、`preloadEntry`、`rendererEntry`、`platform` 以及 `extraInfo`。
 
 ```cpp title="注册一个加载器"
 class MyLoader final : public Plugin::PluginLoader {

@@ -22,9 +22,17 @@ icon: Library
       type: '事件',
       description: 'EventTopic、EventBus、ScopedSubscription 与全部内建事件',
     },
+    'CloverNT::Bridge': {
+      type: '跨语言与跨进程数据桥',
+      description: '对象暴露、双模 RPC（含 CloverWire 二进制直通与 WorkerPool）、有界 MPSC Stream<T> 与命名共享内存',
+    },
     'CloverNT::Reflect': {
-      type: '跨语言反射与桥接',
-      description: '零宏聚合体反射、Class / Interface 绑定、Borrowed、Callable、Async<T> 与 BridgeValue',
+      type: '跨语言反射与零拷贝编组',
+      description: '零宏聚合体反射、Class / Interface 绑定、ByteBuffer / TypedBuffer、CloverWire 编解码、Borrowed、Callable 与 Async<T>',
+    },
+    'CloverNT::Shim': {
+      type: 'V8 / Node 符号兼容层',
+      description: '跨版本符号查找、等价别名、ABI 跳板生成（Thunk）与模块延迟重绑定',
     },
     'CloverNT::Memory': {
       type: '内存',
@@ -63,6 +71,7 @@ icon: Library
       <File name="Plugin.hpp" />
       <File name="NativePlugin.hpp" />
       <File name="JsPlugin.hpp" />
+      <File name="MixedPlugin.hpp" />
       <File name="PluginLoader.hpp" />
       <File name="Manifest.hpp" />
       <File name="Version.hpp" />
@@ -75,13 +84,22 @@ icon: Library
       <File name="Listener.hpp" />
       <File name="EventBus.hpp" />
     </Folder>
+    <Folder name="Bridge">
+      <File name="Bridge.hpp" />
+    </Folder>
     <Folder name="Reflect">
       <File name="Reflect.hpp" />
       <File name="TypeId.hpp" />
       <File name="Aggregate.hpp" />
       <File name="Class.hpp" />
+      <File name="Buffer.hpp" />
       <File name="BridgeValue.hpp" />
       <File name="Marshal.hpp" />
+      <File name="Wire.hpp" />
+    </Folder>
+    <Folder name="Shim">
+      <File name="Shim.hpp" />
+      <File name="Thunk.hpp" />
     </Folder>
     <Folder name="Memory">
       <File name="Memory.hpp" />
@@ -106,7 +124,9 @@ icon: Library
 <Cards>
   <Card title="Plugin" href="/docs/core/api/plugin" description="插件基类、注册宏、清单与管理器。" />
   <Card title="Events" href="/docs/core/api/events" description="统一事件契约、事件总线、RAII 订阅与内建事件。" />
-  <Card title="Reflect" href="/docs/core/api/reflect" description="零宏聚合体与类反射、借用引用、跨语言函数与异步协程。" />
+  <Card title="Bridge" href="/docs/core/api/bridge" description="跨语言服务暴露、双模 RPC、有界数据流与命名共享内存。" />
+  <Card title="Reflect" href="/docs/core/api/reflect" description="零宏聚合体与类反射、零拷贝缓冲区、CloverWire 二进制协议与异步协程。" />
+  <Card title="Shim" href="/docs/core/api/shim" description="V8 / Node.js 跨版本符号解析、等价别名与 ABI 适配跳板。" />
   <Card title="Memory" href="/docs/core/api/memory" description="模块、特征码、读写、补丁与 Hook。" />
   <Card title="Nt" href="/docs/core/api/nt" description="网络包结构与收发。" />
   <Card title="Utils" href="/docs/core/api/utils" description="平台信息与动态库。" />

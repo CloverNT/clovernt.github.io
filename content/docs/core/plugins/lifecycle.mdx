@@ -35,7 +35,7 @@ CloverCore 会遍历 `plugins/` 下的每个子目录，并读它们的 `clover.
 
 先把所有**非被动**的插件，连同它们的依赖，放进候选集合。然后反复移除直到集合稳定：
 
-- 平台不符的，移除
+- 平台不符的（包括 `mixed` 插件在过滤子单元 `platform` 后当前系统没有任何激活子单元的），移除
 - 硬依赖缺失或版本不满足的，移除
 - 与已选中的插件冲突的，移除声明了冲突的那一方
 
@@ -59,9 +59,10 @@ CloverCore 会遍历 `plugins/` 下的每个子目录，并读它们的 `clover.
 
 按排好的顺序处理。某个插件的硬依赖加载失败了，它自己也会失败，日志是 `a dependency failed to load`。
 
-- `native`：检查入口路径，加载动态库，查找 `clovernt_plugin_load` 并调用
+- `native`：检查入口路径，使用 `CloverNT::Shim` 绑定动态符号，加载动态库，查找 `clovernt_plugin_load` 并调用
 - `js`：加入 JS 插件的待加载队列，等 QQ 的主进程第一次加载 `electron` 模块之后依次加载
-- 其他类型：等所有 native 和 js 插件都处理完，再交给对应的加载器
+- `mixed`：按阶段依次处理激活子单元——先同步加载全部 `native` 子单元，再将 `js` 子单元排入 Electron 就绪队列，最后将自定义类型子单元交给对应加载器；任一子单元失败都会将本插件已加载的子单元按逆序完整回滚
+- 其他类型：等所有 native 和 js 阶段处理完，再交给对应的加载器
 
 </Step>
 <Step>
@@ -156,14 +157,14 @@ native 插件卸载的过程：
 
 ## 运行时加载与重载
 
-| | native | js | 其他类型 |
-| --- | --- | --- | --- |
-| 启动时加载 | 可以 | 可以 | 可以，由加载器处理 |
-| 运行时加载 | 可以 | 可以 | 由加载器处理 |
-| 运行时卸载 | 需要定义 `unload()` | 可以 | 由加载器处理 |
-| 运行时重载 | 需要定义 `unload()` | 可以 | 由加载器处理 |
+| | native | js | mixed | 其他类型 |
+| --- | --- | --- | --- | --- |
+| 启动时加载 | 可以 | 可以 | 可以（分阶段加载并支持回滚） | 可以，由加载器处理 |
+| 运行时加载 | 可以 | 可以 | 可以 | 由加载器处理 |
+| 运行时卸载 | 需要定义 `unload()` | 可以 | 所有激活子单元均可卸载时可以 | 由加载器处理 |
+| 运行时重载 | 需要定义 `unload()` | 可以 | 所有激活子单元均可卸载时可以 | 由加载器处理 |
 
-运行时加载 native 和 js 插件时，会重新读取 `plugins/<插件名>/` 下最新的 `clover.json`，并执行与启动阶段一致的完整校验：平台匹配（`does not support this platform`）、硬依赖已加载且版本满足约束（`is missing dependency` / `version mismatch`），以及与所有已加载插件的双向 `conflicts` 互斥检查（`conflicts with loaded plugin`）。
+运行时加载 `native`、`js` 和 `mixed` 插件时，会重新读取 `plugins/<插件名>/` 下最新的 `clover.json`，并执行与启动阶段一致的完整校验：平台匹配（`does not support this platform`）、硬依赖已加载且版本满足约束（`is missing dependency` / `version mismatch`），以及与所有已加载插件的双向 `conflicts` 互斥检查（`conflicts with loaded plugin`）。
 
 JS 插件的重载就是"卸载再加载"。如果它带有 `preloadEntry` 或 `rendererEntry`，完成后会重新加载所有窗口。
 
@@ -285,6 +286,7 @@ C++ 用 `PluginManager`，JavaScript 用 `clovernt` 上的同名方法：
 
 - native 插件是 `clover:名字`
 - js 插件是 `cloverjs:名字`
+- mixed 混合插件是 `clovermixed:名字`
 - 自定义类型是 `加载器 id:名字`。
 
 不带前缀时按名字查找。

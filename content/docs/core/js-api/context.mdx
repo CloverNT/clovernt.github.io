@@ -22,7 +22,7 @@ export default definePlugin({
 
 <TypeTable
   type={{
-    name: { type: 'string', description: '当前插件名，取自 clover.json' },
+    name: { type: 'string', description: '当前逻辑插件名，取自顶层 clover.json（mixed 插件下的 JS 子单元同样拿到顶层插件名，不含 #unitId 后缀）' },
     version: { type: 'string', description: 'CloverCore 的版本号' },
     loaderVersion: { type: 'string', description: 'CloverLoader 的版本号' },
     qqVersion: { type: 'string', description: '宿主 QQ 的版本号' },
@@ -50,6 +50,10 @@ export default definePlugin({
     events: {
       type: 'CloverEvents',
       description: '事件 API。通过它注册的监听器记在这个插件名下，卸载时自动移除',
+    },
+    bridge: {
+      type: 'Bridge',
+      description: '跨语言数据桥，见「Bridge 与 CloverWire」。通过它注册的暴露项、RPC 处理器、有界流与流订阅均记在当前插件（或 mixed 子单元）名下，卸载时自动清理',
     },
     packet: { type: 'PacketApi', description: '封包 API，和全局的是同一个' },
   }}
@@ -143,7 +147,7 @@ export default definePlugin({
 
 如果你的代码有异步的东西留下了，在卸载之后才执行到这些调用，它们会悄悄什么都不做，不会报错。
 
-`ctx.events`、`ctx.packet` 和 `ctx.logger` 不在此列，卸载之后照样能用。这时再用 `ctx.events` 注册的监听器，不会随这次卸载移除。
+卸载时，通过 `ctx.bridge` 登记的暴露值、RPC 处理器、数据流与订阅也会一并撤销。`ctx.events`、`ctx.bridge`、`ctx.packet` 和 `ctx.logger` 本身在卸载之后仍可调用，但卸载完成后再新注册的监听器或端点不会随本次卸载移除。
 
 ## 完整示例
 

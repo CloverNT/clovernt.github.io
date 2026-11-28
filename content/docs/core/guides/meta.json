@@ -1,5 +1,5 @@
 {
   "title": "进阶指南",
   "icon": "Compass",
-  "pages": ["events", "hooking", "memory", "packets", "logging"]
+  "pages": ["events", "bridge", "hooking", "memory", "packets", "logging"]
 }

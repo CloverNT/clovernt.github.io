@@ -1,0 +1,219 @@
+---
+title: Bridge 与 CloverWire
+description: 主进程与渲染进程跨语言 RPC、零解包二进制协议、有界数据流与 SharedArrayBuffer
+icon: Cable
+status: new
+---
+
+`@clovernt/sdk` 提供与 C++ [`CloverNT::Bridge`](/docs/core/api/bridge) 完全对称的跨语言、跨进程通信接口，以及跨语言二进制编解码器 **CloverWire**：
+
+- **主进程插件上下文（`ctx.bridge`）**：自动绑定当前插件（或 `mixed` 子单元）归属，注册的暴露项、RPC 处理器与流订阅在卸载时**自动清理**。
+- **主进程全局入口（`clovernt.bridge`）**：供顶层脚本或自定义加载器访问。
+- **渲染进程页面（`cloverntRenderer.bridge`）**：无需手写任何 `ipcMain.handle` 中转代码，直接从 QQ 页面调用开放了 `exposure: "renderer"` 的 C++ / 主进程 RPC 端点或订阅数据流。
+
+```ts title="引入"
+import {
+    cloverntRenderer,
+    definePlugin,
+    Wire,
+    encodeWire,
+    decodeWire,
+    encodeWireArgs,
+} from '@clovernt/sdk';
+import type {
+    Bridge,
+    BridgePeer,
+    BridgeExposeOptions,
+    BridgeHandleOptions,
+    BridgeStreamOptions,
+    BridgeSharedMemoryOptions,
+    CloverRendererPluginBridge,
+    InferWire,
+} from '@clovernt/sdk';
+```
+
+## 主进程 `Bridge`（`ctx.bridge`）
+
+同一混合插件内的 C++ 子单元与主进程 JS 子单元共享同一个私有命名空间，直接通过名称互调即可；访问其他插件公开（`"public"`）的能力时使用 `ctx.bridge.peer(pluginName)`。
+
+<TypeTable
+  type={{
+    'expose(name, value, options?)': {
+      type: 'void',
+      description: '在当前插件命名空间下暴露任意 JS 值、对象或函数。options: BridgeExposeOptions',
+    },
+    'unexpose(name)': {
+      type: 'boolean',
+      description: '移除已暴露的同名项',
+    },
+    'has(name) / get(name)': {
+      type: 'boolean / unknown',
+      description: '检查或读取当前插件命名空间下由 C++ 或 JS 暴露的值（C++ 反射类实例会返回活体 Proxy）',
+    },
+    'handle(name, callback, options?)': {
+      type: 'number',
+      description: '注册 RPC 处理器（支持普通函数与 async 函数），返回句柄 ID。若 options.wire 为 true，则 callback 直接接收与返回 Uint8Array 二进制帧',
+    },
+    'unhandle(idOrName)': {
+      type: 'boolean',
+      description: '按数字句柄 ID 或端点名称注销 RPC 处理器',
+    },
+    'call(name, ...args)': {
+      type: 'Promise<any>',
+      description: '异步调用当前插件命名空间下的 C++ 或 JS RPC 端点（支持后台 WorkerPool 端点与异步协程端点）',
+    },
+    'callSync(name, ...args)': {
+      type: 'unknown',
+      description: '同步调用端点；若目标返回了 Promise 则抛出错误',
+    },
+    'callWire(name, frame) / callWireSync(name, frame)': {
+      type: 'Promise<Uint8Array> / Uint8Array',
+      description: '以 CloverWire 二进制帧（ArrayBuffer | SharedArrayBuffer | ArrayBufferView）调用端点并返回响应帧 Uint8Array',
+    },
+    'createStream(name, options?)': {
+      type: 'void',
+      description: '创建有界 MPSC 数据流。options: BridgeStreamOptions',
+    },
+    'pushStream(name, item) / closeStream(name)': {
+      type: 'void / boolean',
+      description: '向同名流推入一条消息，或关闭该流',
+    },
+    'subscribe(name, onBatch) / unsubscribe(id)': {
+      type: 'number / boolean',
+      description: '订阅流批次回调 onBatch(batch: any[])，返回订阅 ID；通过 ctx.bridge 创建的订阅在卸载时自动取消',
+    },
+    'sharedMemory(name, byteLength?, options?)': {
+      type: 'SharedArrayBuffer',
+      description: '创建或打开与 C++ 共用物理内存的命名 SharedArrayBuffer（默认 byteLength = 0 表示打开已有块）',
+    },
+    'peer(pluginName)': {
+      type: 'BridgePeer | null',
+      description: '获取目标插件公开（visibility: "public"）命名空间的访问句柄 BridgePeer',
+    },
+  }}
+/>
+
+### 选项类型（由 Alka 反射自动生成）
+
+<TypeTable
+  type={{
+    BridgeExposeOptions: {
+      type: '{ visibility?: "private" | "public"; overwrite?: boolean }',
+      description: '默认 visibility 为 "private"，overwrite 为 true',
+    },
+    BridgeHandleOptions: {
+      type: '{ visibility?: "private" | "public"; exposure?: "main" | "renderer"; execution?: "inline" | "jsThread" | "workerPool"; overwrite?: boolean; wire?: boolean }',
+      description: '设为 exposure: "renderer" 后渲染进程可直接调用；wire: true 表示该 JS 处理器直接收发原始 Uint8Array 帧',
+    },
+    BridgeStreamOptions: {
+      type: '{ visibility?: "private" | "public"; exposure?: "main" | "renderer"; capacity?: number; maxBatchSize?: number; overflow?: "dropOldest" | "dropNewest" | "coalesceLatest" | "block"; overwrite?: boolean }',
+      description: '有界流容量、微批大小与背压溢出策略',
+    },
+    BridgeSharedMemoryOptions: {
+      type: '{ visibility?: "private" | "public"; create?: boolean }',
+      description: '共享内存可见性与是否允许新建',
+    },
+  }}
+/>
+
+## 渲染进程 `cloverntRenderer.bridge`
+
+在受信 QQ 页面（`rendererEntry`）中，通过 `cloverntRenderer.bridge.plugin(pluginName)` 获取指向目标插件的 `CloverRendererPluginBridge`，即可直接访问该插件标记了 `Exposure::Renderer`（或 JS `exposure: "renderer"`）的端点与数据流：
+
+<TypeTable
+  type={{
+    'call<R = unknown>(name, ...args)': {
+      type: 'Promise<R>',
+      description: '通过主进程多路复用网关异步调用目标插件的 RPC 端点',
+    },
+    'callWire(name, frame)': {
+      type: 'Promise<Uint8Array>',
+      description: '零解包二进制 RPC：主进程网关不解析载荷、不构造中间 JS 对象，直接把 Uint8Array 请求帧透传进 C++ 并原样带回响应帧',
+    },
+    'callTyped(name, argSchemas, returnSchema, ...args)': {
+      type: 'Promise<R>',
+      description: '结合 CloverWire Schema 自动编码参数帧、发起 callWire 并校验解码返回值，兼顾完整 TypeScript 类型推断与二进制零解包性能',
+    },
+    'subscribe<T = unknown>(name, onBatch)': {
+      type: 'Promise<() => void>',
+      description: '订阅目标插件开放给渲染进程的数据流，返回取消订阅函数。页面刷新或销毁（pagehide / beforeunload）时会自动回收底层订阅句柄，绝不泄漏',
+    },
+  }}
+/>
+
+## CloverWire 二进制编解码器
+
+`Wire` 提供与 C++ [`<CloverNT/API/Reflect/Wire.hpp>`](/docs/core/api/reflect#cloverwire-二进制零解包编解码wirehpp) **字节级完全一致**的紧凑二进制协议与 64 位 FNV-1a Schema 哈希校验。
+
+当 C++ 侧用聚合体 `struct` 注册了 `Bridge::handle` 时，无需编写任何额外胶水代码，前端只需用 `Wire.struct(...)` 声明同构字段顺序，即可直接发起 `callTyped` 零解包调用：
+
+```ts title="src/renderer.ts"
+import { cloverntRenderer, Wire, type InferWire } from '@clovernt/sdk';
+
+// 必须与 C++ 聚合体的字段顺序和类型一一对应（自动计算相同的 64 位 FNV-1a Schema Hash）
+const SearchQuerySchema = Wire.struct({
+    keyword: Wire.string,
+    limit: Wire.u32,
+    groupFilter: Wire.opt(Wire.string),
+});
+
+const SearchHitSchema = Wire.struct({
+    msgId: Wire.u64,
+    preview: Wire.string,
+});
+
+type SearchHit = InferWire<typeof SearchHitSchema>;
+
+const api = cloverntRenderer.bridge.plugin('ExampleMixed');
+
+// 渲染进程直接编码为二进制帧 -> 主进程 0 解包直传 C++ WorkerPool -> 二进制响应帧解码
+const hits: SearchHit[] = await api.callTyped(
+    'searchMessages',
+    [SearchQuerySchema],
+    Wire.vec(SearchHitSchema),
+    { keyword: 'CloverNT', limit: 20 },
+);
+```
+
+### Schema 构造器一览（`Wire.*`）
+
+| 构造器 | 对应 TS 类型（`InferWire`） | 对应 C++ 类型 |
+| --- | --- | --- |
+| `Wire.void` | `void` | `void` |
+| `Wire.bool` | `boolean` | `bool` |
+| `Wire.i8` / `u8` / `i16` / `u16` / `i32` / `u32` | `number` | `int8_t` ~ `uint32_t`（以及相同底层位宽的 `enum`） |
+| `Wire.i64` / `u64` | `bigint` | `int64_t` / `uint64_t` / `size_t` |
+| `Wire.f32` / `Wire.f64` | `number` | `float` / `double` |
+| `Wire.string` | `string` | `std::string` / `std::string_view` |
+| `Wire.bytes` | `Uint8Array` | `Reflect::ByteBuffer` / `ByteView` / `std::vector<uint8_t>` / `std::span<const uint8_t>` |
+| `Wire.i8Array` ~ `Wire.f64Array` / `i64Array` / `u64Array` | 对应 `TypedArray`（如 `Float32Array`、`BigUint64Array`） | `Reflect::TypedBuffer<T>` / `TypedView<T>` |
+| `Wire.opt(inner)` | `T \| undefined` | `std::optional<T>` |
+| `Wire.vec(inner)` | `T[]` | `std::vector<T>` |
+| `Wire.fixedArray(inner, N)` | `T[]` | `std::array<T, N>` |
+| `Wire.map(valueSchema)` | `Record<string, V>` | `std::map<std::string, V>` / `std::unordered_map<std::string, V>` |
+| `Wire.tuple(s0, s1, ...)` | `[T0, T1, ...]` | `std::tuple<T0, T1, ...>` / `std::pair<A, B>` |
+| `Wire.variant(s0, s1, ...)` | `{ index: number; value: ... }` | `std::variant<T0, T1, ...>` |
+| `Wire.struct({ field: schema, ... })` | `{ field: T; ... }`（`Wire.opt` 字段自动变为可选属性 `?`） | 任意零宏反射聚合体 `struct`（头部紧凑位图编码所有 `optional` 字段存在性） |
+
+### 编解码辅助函数与错误类型
+
+<TypeTable
+  type={{
+    'encodeWire(schema, value) / decodeWire(schema, frame)': {
+      type: 'Uint8Array / T',
+      description: '将单个值编码为带 12 字节帧头与 Schema Hash 的 CloverWire 帧，或校验哈希并解码（收到 C++ 错误帧时自动抛出 WireError）',
+    },
+    'encodeWireArgs(schemas, ...args) / decodeWireArgs(schemas, frame)': {
+      type: 'Uint8Array / A',
+      description: '按参数元组（TupleArgs 标志）编码或解码多参数 RPC 请求帧',
+    },
+    'encodeWireVoid() / encodeWireError(code, message, category?)': {
+      type: 'Uint8Array',
+      description: '构造空返回值响应帧或标准错误帧（供自定义 wire: true 处理器使用）',
+    },
+    WireError: {
+      type: 'class extends Error { readonly code: number; readonly category: number }',
+      description: 'Schema 不匹配、数据截断或远端 C++ 返回 Expected 错误时抛出的异常，错误码常量见 WireErrorCode',
+    },
+  }}
+/>

@@ -45,7 +45,7 @@ const { runtime } = cloverntRenderer;
     },
     'rescan()': {
       type: 'Promise<CloverRescanResult>',
-      description: '重新扫描插件目录。新发现的 Native 和 JS 插件只登记、不加载，要用 loadPlugin 启用；外部加载器负责的插件会排队加载，count 是排队的数量',
+      description: '重新扫描插件目录。新发现的 Native、JS 和 Mixed 插件只登记、不加载，要用 loadPlugin 启用；外部加载器负责的插件会排队加载，count 是排队的数量',
     },
     'openFolder(target)': {
       type: 'Promise<void>',
@@ -87,8 +87,8 @@ const { runtime } = cloverntRenderer;
   type={{
     id: { type: 'string', description: '插件操作用的限定名，形如 "类别:名称"，例如 "cloverjs:Greeting"' },
     name: { type: 'string', description: '插件名，也是插件目录的名字' },
-    type: { type: 'string', description: '扫描类别：clover（Native）、cloverjs（JavaScript），或注册它的外部加载器 id' },
-    kind: { type: '"native" | "js" | "external"', description: '由谁运行：CloverCore 的原生运行时、JS 运行时，或其他插件注册的外部加载器' },
+    type: { type: 'string', description: '扫描类别：clover（Native）、cloverjs（JavaScript）、clovermixed（Mixed 混合插件），或注册它的外部加载器 id' },
+    kind: { type: '"native" | "js" | "mixed" | "external"', description: '由谁运行：CloverCore 的原生运行时、JS 运行时、混合插件编排器，或其他插件注册的外部加载器' },
     version: { type: 'string | undefined', description: '清单里的版本' },
     author: { type: 'string | undefined', description: '清单里的作者' },
     description: { type: 'string | undefined', description: '清单里的描述' },
@@ -96,7 +96,7 @@ const { runtime } = cloverntRenderer;
     loaded: { type: 'boolean', description: '是否已加载' },
     unloadable: { type: 'boolean', description: '能否热卸载；为 false 的插件加载后常驻，不能停用或热重载' },
     logoDataUrl: { type: 'string | undefined', description: '清单 logo 字段指向的图片，已转成 data URL；没有或无效时为空' },
-    entries: { type: 'Array<"main" | "preload" | "renderer">', description: '清单里声明的入口：entry、preloadEntry、rendererEntry' },
+    entries: { type: 'Array<"native" | "main" | "preload" | "renderer">', description: '插件包含的入口类型；mixed 插件会按当前平台聚合 plugins 子单元中的全部入口' },
     dependencies: { type: 'Array<{ name; version?; optional }>', description: '依赖与可选依赖；version 是版本约束，"*" 时为空' },
   }}
 />

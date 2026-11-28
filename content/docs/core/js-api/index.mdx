@@ -19,7 +19,7 @@ import type { CloverContext, PluginDefinition } from '@clovernt/sdk';
 
 你应该用 git 依赖安装，装法详见开发页里的"类型声明"一节。
 
-除了类型，SDK 在运行时只导出这几个值：`clovernt`、`cloverntRenderer`、`definePlugin`、`EventPriority`，以及设置页用的 `registerSettingsPage`、`unregisterSettingsPage`、`openCloverSettings`（见[设置面板 UI](/docs/core/js-api/settings)）。其余都是类型，用 `import type` 引入。
+除了类型，SDK 在运行时导出的值包括：`clovernt`、`cloverntRenderer`、`definePlugin`、`EventPriority`、设置页辅助函数（`registerSettingsPage`、`unregisterSettingsPage`、`openCloverSettings`），以及 **CloverWire** 二进制协议工具（`Wire`、`encodeWire`、`decodeWire`、`encodeWireArgs`、`decodeWireArgs`、`encodeWireVoid`、`encodeWireError`、`fnv1a64`、`WireWriter`、`WireReader`、`WireError`、`WireErrorCode`、`WireFlags`）。其余均为类型声明，由 C++ 反射与 Alka 绑定自动生成，用 `import type` 引入。
 
 ## clovernt 全局与代理
 
@@ -45,7 +45,7 @@ SDK 导出了两个按需转发到 `globalThis.clovernt` 的 `Proxy`：
   type={{
     主进程: {
       type: 'MainCloverApi（即 clovernt）',
-      description: '完整的后端运行时能力：环境信息、events、packet、deasync、log 与插件生命周期管理',
+      description: '完整的后端运行时能力：环境信息、events、bridge、packet、deasync、log 与插件生命周期管理',
     },
     preload: {
       type: '基础 IPC 桥',
@@ -53,7 +53,7 @@ SDK 导出了两个按需转发到 `globalThis.clovernt` 的 `Proxy`：
     },
     '渲染进程（main world）': {
       type: 'RendererCloverApi（即 cloverntRenderer）',
-      description: '在 preload 的四个成员之上，再加 ui（设置面板）、runtime（运行信息与插件管理）和 fonts（字体）。只在 QQ 自己的页面里有',
+      description: '在 preload 的四个成员之上，再加 bridge（直通 C++ / 主进程 RPC 与数据流）、ui（设置面板）、runtime（运行信息与插件管理）和 fonts（字体）。只在 QQ 自己的页面里有',
     },
   }}
 />
@@ -82,18 +82,19 @@ QQ 自己的页面指来源是 `app://.` 的页面。
       description: '取一个带作用域的日志器，scope 就是日志标题，通常填插件名',
     },
     events: { type: 'CloverEvents', description: '事件 API，见「事件 API」一章' },
+    bridge: { type: 'Bridge', description: '跨语言数据桥（对象暴露、RPC、有界流、SharedArrayBuffer），见「Bridge 与 CloverWire」一章' },
     packet: { type: 'PacketApi', description: '网络包 API，见「网络包 API」一章' },
     deasync: {
       type: 'Deasync',
       description: '把异步结果同步拿到，见下',
     },
-    'loadPlugin(name)': { type: 'boolean', description: '运行时加载，支持 js、native 和有加载器的自定义类型。成功为 true' },
+    'loadPlugin(name)': { type: 'boolean', description: '运行时加载，支持 js、native、mixed 和有加载器的自定义类型。成功为 true' },
     'unloadPlugin(name)': { type: 'boolean', description: '卸载插件' },
-    'reloadPlugin(name)': { type: 'boolean', description: '重载，支持 js、native 和有加载器的自定义类型。native 插件要定义了 unload() 才能重载' },
-    'rescan()': { type: 'number', description: '重新扫描插件目录，返回新发现并排队加载的自定义类型插件数量，失败返回 0。新发现的 native 和 js 插件不会自动加载，要再调 loadPlugin' },
+    'reloadPlugin(name)': { type: 'boolean', description: '重载，支持 js、native、mixed 和有加载器的自定义类型。native 与 mixed 插件需满足可卸载条件才能重载' },
+    'rescan()': { type: 'number', description: '重新扫描插件目录，返回新发现并排队加载的自定义类型插件数量，失败返回 0。新发现的 native、js 和 mixed 插件不会自动加载，要再调 loadPlugin' },
     'registerLoader(config)': {
       type: 'boolean',
-      description: '注册自定义加载器，用来支持新的插件 type。config 是 { id, load(name), unload(name), reload(name) }，三个方法都返回 { ok, error? }',
+      description: '注册自定义加载器，用来支持新的插件 type。config 包含 { id, load(name), unload(name), reload(name) }，若同时提供可选的 loadUnit(unit) 与 unloadUnit(unit)（及 reloadUnit?(unit)）则可作为 mixed 插件的子单元加载器；方法均返回 { ok, error? }',
     },
     'unregisterLoader(id)': { type: 'boolean', description: '注销自定义加载器' },
   }}
@@ -156,6 +157,10 @@ QQ 自己的页面指来源是 `app://.` 的页面。
       type: 'CloverFontsApi',
       description: '仅页面可用。读取和修改 CloverNT 应用到 QQ 所有窗口的字体，见「字体」',
     },
+    bridge: {
+      type: 'CloverRendererBridgeApi',
+      description: '仅页面可用。通过 bridge.plugin(name) 直接调用开放给渲染进程的 C++ / 主进程 RPC（含零解包 CloverWire）或订阅实时数据流，见「Bridge 与 CloverWire」',
+    },
   }}
 />
 
@@ -208,9 +213,10 @@ CloverCore 怎么从模块的导出里认出这几种形状，可参见[开发 J
 | 分类 | 类型 |
 | --- | --- |
 | 插件入口与上下文 | `CloverContext`、`PluginDefinition`、`PluginHooks`、`PluginSetup` |
-| 插件列表与加载器 | `LoadedPlugin`、`DiscoveredPlugin`、`LoaderConfig`、`LifecycleResult` |
+| 插件列表与加载器 | `LoadedPlugin`、`DiscoveredPlugin`、`LoaderConfig`、`LifecycleResult`、`PluginUnitDescriptor`、`CloverPluginUnitDescriptor`、`CloverPluginLoader`、`CloverPluginLoaderConfig`、`CloverPluginLifecycleResult` |
 | 全局对象 | `CloverApi`、`MainCloverApi`、`RendererCloverApi`、`Deasync`、`CloverLogger` |
 | 事件 | `CloverEvents`、`CloverEventMap`、`CloverBuiltinEventMap`、`CloverBuiltinEventSpecs`、`CloverBuiltinEventName`、`EventControl`、`CancellableEventContext`、`ReadonlyEventContext`、`EventPriorityValue`、`EventArgsOf`、`MonitorEventArgsOf`、`EventContextFor`、`DllLoadInfo` |
+| Bridge 与 CloverWire | `Bridge`、`BridgePeer`、`BridgeExposeOptions`、`BridgeHandleOptions`、`BridgeStreamOptions`、`BridgeSharedMemoryOptions`、`CloverRendererBridgeApi`、`CloverRendererPluginBridge`、`WireSchema`、`InferWire`、`InferStruct`、`WireVariantValue` |
 | 网络包 | `PacketApi`、`Packet`、`O3Packet`、`Credential`、`Encryption` |
 | 设置页与界面 | `CloverUiApi`、`SettingsPageConfig`、`SettingsPagePlacement`、`SettingsPageRenderResult`、`SettingsPageCleanup`、`CloverPanelHandle`、`CloverMountOptions`、`CloverSettingsHost`、`CloverHostOptions` |
 | 运行信息与插件管理 | `CloverRuntimeApi`、`CloverRuntimeInfo`、`CloverPluginInfo`、`CloverPluginKind`、`CloverPluginEntryKind`、`CloverPluginDependency`、`CloverPluginActionResult`、`CloverRescanResult`、`CloverFolder` |
@@ -221,6 +227,7 @@ CloverCore 怎么从模块的导出里认出这几种形状，可参见[开发 J
 <Cards>
   <Card title="CloverContext" href="/docs/core/js-api/context" description="插件入口收到的上下文。" />
   <Card title="事件 API" href="/docs/core/js-api/events" description="监听与发布事件。" />
+  <Card title="Bridge 与 CloverWire" href="/docs/core/js-api/bridge" description="跨语言对象暴露、零解包二进制 RPC、有界数据流与共享内存。" />
   <Card title="网络包 API" href="/docs/core/js-api/packet" description="收发 SSO 网络包。" />
   <Card title="设置面板 UI" href="/docs/core/js-api/settings" description="在渲染进程向 CloverNT 设置面板注册自定义页面。" />
   <Card title="运行时与插件" href="/docs/core/js-api/runtime" description="在页面里读取运行信息、管理插件。" />

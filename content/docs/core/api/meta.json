@@ -1,5 +1,5 @@
 {
   "title": "C++ API 参考",
   "icon": "Library",
-  "pages": ["index", "plugin", "events", "reflect", "memory", "nt", "utils", "core"]
+  "pages": ["index", "plugin", "events", "bridge", "reflect", "shim", "memory", "nt", "utils", "core"]
 }

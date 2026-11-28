@@ -4,7 +4,7 @@ description: 面向 QQNT 的 Native / JavaScript 插件开发框架
 icon: Puzzle
 ---
 
-import { Blocks, Braces, Compass, Library, Palette, Rocket, Settings } from 'lucide-react';
+import { Blocks, Braces, Compass, Layers, Library, Palette, Rocket, Settings } from 'lucide-react';
 
 CloverCore 是一个面向QQNT的插件加载框架，他提供了高层的高级API，并支持你使用C++和JavaScript两种语言编写插件。
 
@@ -16,7 +16,7 @@ CloverCore 是一个面向QQNT的插件加载框架，他提供了高层的高�
 
 ### 完善的 C++ ↔ JavaScript 的互作体系
 
-结合声明式 C++ ↔ V8 绑定库 [Alka](https://github.com/SingerBallad/Alka) 与零宏编译期反射引擎 `CloverNT::Reflect`，聚合体、共享对象、跨语言函数与 `Promise` / 协程可以在单一事件总线上直接互通，并自动生成与 C++ 同步的 TypeScript 类型声明。
+结合声明式 C++ ↔ V8 绑定库 [Alka](https://github.com/SingerBallad/Alka)、零宏编译期反射引擎 `CloverNT::Reflect` 与跨进程数据桥 `CloverNT::Bridge`（含 **CloverWire** 二进制零解包协议、零拷贝缓冲区、有界流与 `SharedArrayBuffer`），C++、主进程与渲染进程可以无损高速互通，并由 C++ 反射元数据直接生成同步的 TypeScript 类型声明。
 
 ### 底层操作也要变得Modern！
 
@@ -47,6 +47,12 @@ CloverCore是一个类型为`raw`的插件，直接被CloverLoader加载，之�
     title="JavaScript 插件"
     href="/docs/core/plugins/javascript"
     description="跑在 Electron 里，可以分别在主进程、preload 和渲染进程中工作。"
+  />
+  <Card
+    icon={<Layers />}
+    title="Mixed 混合插件"
+    href="/docs/core/plugins/mixed"
+    description="在同一逻辑插件内组合 C++ 原生模块、JavaScript 界面与外部加载器子插件。"
   />
 </Cards>
 

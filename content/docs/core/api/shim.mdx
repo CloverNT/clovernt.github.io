@@ -1,0 +1,153 @@
+---
+title: Shim
+description: V8 / Node.js 跨版本符号兼容层与延迟绑定
+icon: ShieldCheck
+status: new
+---
+
+QQNT 不同版本内置的 V8 与 Node.js 可能发生轻微的符号名变动、内联展开或参数调整（例如新增或调整尾部默认参数、类成员限定符微调）。
+
+如果 Native 插件直接硬链接某个固定版本的 `QQNT.dll` 导出表，一旦 QQ 升级改变了符号修饰名，动态库在加载阶段就会直接报找不到导入符号而失败。
+
+`CloverNT::Shim` 提供了跨平台的 **V8 / Node.js 符号解析、等价别名映射与 ABI 适配跳板（Thunk）**，让插件在同一大版本 ABI 兼容的前提下平滑跨越小版本符号差异。
+
+```cpp title="引入"
+#include <CloverNT/API/Shim/Shim.hpp>
+#include <CloverNT/API/Shim/Thunk.hpp>
+```
+
+## 工作机制
+
+1. **构建期弱化 / 延迟绑定**：插件构建时调用 CMake 辅助函数 `clovernt_target_enable_shim(<target>)`（定义在 `cmake/Shim.cmake`）：
+   - **Windows**：为目标启用 `/DELAYLOAD:QQNT.dll` 与 `/DELAYLOAD:QQ.exe`。
+   - **Linux**：启用 `-z lazy` 并在构建后将 V8 / Node 动态未定义符号转为弱符号（`STB_WEAK`），避免 `dlopen` 时因单个未命中符号立即报错。
+2. **加载期自动重绑定**：CloverCore 在加载每个 Native 插件（或混合插件的 `native` 子单元）时，在调用 `load()` 之前会自动对该模块执行 `Shim::bindModule`：
+   - **Direct**：宿主导出表里直接存在同名符号，直接绑定。
+   - **Alias**：符号修饰名变化但二进制调用约定与签名等价，绑定到内建或插件注册的等价符号地址。
+   - **Adapter**：签名存在细微差异（如增减默认参数、返回值包装），通过生成的机器码 / 函数跳板（`Thunk`）转发。
+   - **Tripwire（绊线）**：若某个导入符号在当前宿主版本中彻底不存在且无适配规则，默认不会阻止插件加载（只要插件实际未调用到该路径即可正常工作）；一旦运行时真正调用到该未解析符号，绊线会记录详细诊断日志并抛出可被 `guardVeh` 捕获的异常，而不是跳向空指针崩溃。
+
+## CMake 接入
+
+在 Native 插件的 `CMakeLists.txt` 中引入 `cmake/Shim.cmake` 并对插件目标调用 `clovernt_target_enable_shim`：
+
+```cmake title="CMakeLists.txt"
+include("${clovercore_SOURCE_DIR}/cmake/Shim.cmake")
+clovernt_target_enable_shim(${PROJECT_NAME})
+```
+
+## 核心类型
+
+<TypeTable
+  type={{
+    ResolutionKind: {
+      type: 'enum class : std::uint8_t { Unresolved = 0, Direct, Alias, Adapter }',
+      description: '符号解析命中的方式：未解析、直接命中、等价别名命中、适配器跳板命中',
+    },
+    ResolutionResult: {
+      type: 'struct { void* address; ResolutionKind kind; std::string matchedSymbol; }',
+      description: 'lookup() 的返回结果，可显式转换为 bool（address != nullptr）',
+    },
+    UnresolvedEntry: {
+      type: 'struct { std::string importModule; std::string symbol; std::string demangled; std::vector<std::string> candidates; }',
+      description: '未解析导入项的诊断信息，包含导入模块、原始修饰名、反修饰签名及相近候选符号',
+    },
+    BindReport: {
+      type: 'struct { std::size_t directCount; std::size_t shimmedCount; std::vector<UnresolvedEntry> unresolved; }',
+      description: 'bindModule() 的统计报告；ok() 在 unresolved.empty() 时返回 true',
+    },
+    BindOptions: {
+      type: 'struct { std::string_view moduleLabel{}; bool installTripwire{true}; bool strict{false}; }',
+      description: '模块绑定选项：strict 为 true 时存在未解析符号会直接返回失败；installTripwire 控制是否为未解析项安装诊断绊线',
+    },
+    UnresolvedSymbolException: {
+      type: 'class final : public Exception',
+      description: '未解析符号被触发或检查失败时的异常，提供 moduleName()、symbol()、demangled()',
+    },
+    AdapterBuilder: {
+      type: 'void* (*)(void* targetAddress) noexcept',
+      description: '根据目标符号真实地址生成或返回适配函数入口的工厂函数指针',
+    },
+  }}
+/>
+
+## 符号查询与绑定函数
+
+<TypeTable
+  type={{
+    'lookup(symbol)': {
+      type: 'ResolutionResult',
+      description: '按修饰名或规范化签名查找符号，返回地址、命中类型与实际匹配到的宿主符号名',
+    },
+    'resolve(symbol) / resolve<FnPtr>(symbol)': {
+      type: 'void* / FnPtr',
+      description: '直接解析符号地址并可按需强转为函数指针类型，未命中返回 nullptr',
+    },
+    'registerAlias(equivalentSymbols)': {
+      type: 'void',
+      description: '注册一组调用约定与语义等价的符号名（支持 std::span<const std::string_view> 或 initializer_list），组内任一符号在宿主存在即可互相解析',
+    },
+    'registerAdapter(fromSymbol, toSymbol, builder)': {
+      type: 'void',
+      description: '注册从期望符号 fromSymbol 到宿主符号 toSymbol 的适配构造器',
+    },
+    'bindModule(module, options = {})': {
+      type: 'Expected<BindReport>',
+      description: '扫描指定模块句柄的延迟导入表 / GOT·PLT 并重绑定符号。Native 插件主模块由 CloverCore 自动调用；若插件自行加载了额外的附属动态库，可手动对其调用',
+    },
+    'demangle(symbol)': {
+      type: 'std::string',
+      description: '反修饰 MSVC 或 Itanium C++ 修饰符号名，用于日志与诊断',
+    },
+    'canonicalize(symbolOrSignature)': {
+      type: 'std::string',
+      description: '将符号或反修饰签名规范化（剥离 __Cr 等 ABI 命名空间与平台调用约定差异），用于跨平台匹配',
+    },
+    'verifyIsolateAbi(isolate)': {
+      type: 'Expected<void>',
+      description: '校验当前 v8::Isolate 关键内部偏移是否与编译期头文件预期一致',
+    },
+    'initialize() / refreshExports()': {
+      type: 'void',
+      description: '初始化符号索引，或在宿主新加载了动态库后刷新已导出符号表',
+    },
+  }}
+/>
+
+## Thunk 适配辅助（`Thunk.hpp`）
+
+编写自定义 `registerAdapter` 规则时，`<CloverNT/API/Shim/Thunk.hpp>` 提供了零手写汇编的编译期跳板生成器（位于 `CloverNT::Shim::Thunk` 命名空间），支持普通函数指针与成员函数指针（在 Windows x64 MSVC ABI 与 Linux Itanium ABI 下自动处理隐式 `this` 与结构体返回值隐藏指针）：
+
+<TypeTable
+  type={{
+    'allocateSlot(targetAddress)': {
+      type: 'std::int32_t',
+      description: '在静态跳板槽位表中登记目标函数地址并返回槽位索引（容量满返回 -1）',
+    },
+    'slotTarget(slot)': {
+      type: 'void*',
+      description: '读取指定槽位保存的目标地址',
+    },
+    'makeBuilder<FromSig, ToSig, BridgeFn, MaxSlots = 8>()': {
+      type: 'consteval AdapterBuilder',
+      description: '编译期生成从签名 FromSig 转发到 ToSig 的 AdapterBuilder，直接传给 Shim::registerAdapter 的第三个参数',
+    },
+  }}
+/>
+
+```cpp title="注册带默认参数补全的跨版本适配规则"
+#include <CloverNT/API/Shim/Shim.hpp>
+#include <CloverNT/API/Shim/Thunk.hpp>
+
+using OldFn = int (*)(void* self, int flag);
+using NewFn = int (*)(void* self, int flag, bool extraOption);
+
+constexpr auto kBridge = [](OldFn, NewFn target, void* self, int flag) noexcept -> int {
+    return target(self, flag, /*extraOption=*/false);
+};
+
+CloverNT::Shim::registerAdapter(
+    "?Foo@Bar@@QEAAHH@Z",
+    "?Foo@Bar@@QEAAHH_N@Z",
+    CloverNT::Shim::Thunk::makeBuilder<OldFn, NewFn, kBridge>());
+```

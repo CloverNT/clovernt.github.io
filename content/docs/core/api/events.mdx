@@ -55,7 +55,7 @@ using ChatFilterTopic = CloverNT::Event::EventTopic<"MyPlugin:chat-filter",
     'EventPriority::Low': { type: '1' },
     'EventPriority::Lowest': { type: '0' },
     'EventPriority::Monitor': {
-      type: '5',
+      type: '-128',
       description: '最后执行；即使事件已被取消仍会调用。编译期与运行期均强制只读，不可修改载荷或取消事件',
     },
     'DeliveryMode::Sync': {

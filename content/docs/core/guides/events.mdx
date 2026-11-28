@@ -22,7 +22,7 @@ CloverCore 的事件系统采用**统一架构**，C++ 与 JavaScript 共享同�
     },
     '<插件名>:*': {
       type: '插件自有命名空间',
-      description: '例如插件 MyPlugin 可以发布 MyPlugin:ready、MyPlugin:rpc。尝试往其他插件的命名空间（如 OtherPlugin:foo）发布事件会返回 PermissionDenied',
+      description: '例如插件 MyPlugin（含 mixed 混合插件下的全部子单元）都可以发布 MyPlugin:ready、MyPlugin:rpc，且监听器收到的 sourcePlugin 统一为顶层插件名 MyPlugin。尝试往其他插件的命名空间（如 OtherPlugin:foo）发布事件会返回 PermissionDenied',
     },
     '裸事件名（无冒号）': {
       type: '自动补全当前插件前缀',

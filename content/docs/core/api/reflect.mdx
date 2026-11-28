@@ -5,12 +5,12 @@ icon: Sparkles
 status: new
 ---
 
-`CloverNT::Reflect` 是 CloverCore 的**跨语言反射与对象桥接引擎**，位于 `CloverNT/API/Reflect/` 下的六个头文件。
+`CloverNT::Reflect` 是 CloverCore 的**跨语言反射、零拷贝缓冲与二进制编组引擎**，位于 `CloverNT/API/Reflect/` 下的八个头文件。
 
-它为统一事件总线（`CloverNT::Event`）以及 C++ ↔ JavaScript 双向调用提供编译期结构提取、运行时类型安全校验、生命周期自动撤销与协程异步互操作。
+它为统一事件总线（`CloverNT::Event`）、跨进程数据桥（`CloverNT::Bridge`）以及 C++ ↔ JavaScript 双向调用提供编译期结构提取、零拷贝二进制视图、**CloverWire** 紧凑二进制协议、生命周期自动撤销与协程异步互操作。
 
 ```cpp title="引入"
-#include <CloverNT/API/Reflect/Reflect.hpp> // 聚合入口（包含 TypeId、Aggregate、Class、BridgeValue、Marshal）
+#include <CloverNT/API/Reflect/Reflect.hpp> // 聚合入口（包含 TypeId、Aggregate、Class、Buffer、BridgeValue、Marshal、Wire）
 ```
 
 ## 内建类型映射
@@ -25,6 +25,8 @@ status: new
 | `enum` / `enum class` | `number` | 按底层整数值传递 |
 | `std::string`、`std::string_view` | `string` | UTF-8 字符串（`string_view` 仅用于向桥输出） |
 | `std::vector<uint8_t>`、`std::array<uint8_t, N>`、`std::span<const uint8_t>` | `Uint8Array` | 原生二进制缓冲区互转；定长 `std::array` 会额外校验字节长度 |
+| `Reflect::ByteBuffer`、`Reflect::ByteView` | `Uint8Array` | **零拷贝**后备存储共享（支持独占 `ArrayBuffer`、`SharedArrayBuffer` 与热卸载自动剥离的外部内存） |
+| `Reflect::TypedBuffer<T>`、`Reflect::TypedView<T>` | 对应 `TypedArray`（如 `Float32Array`、`BigUint64Array`） | **零拷贝**标量数组共享，自动校验自然字节对齐（不对齐时返回 `AlignmentViolation`） |
 | `std::optional<T>` | `T \| undefined` | JS 的 `null` 与 `undefined` 均映射为 `std::nullopt`；函数末尾的 `std::optional` 参数允许省略 |
 | `std::variant<Ts...>` | 联合类型 `T1 \| T2 \| ...` | 按候选顺序尝试精确解包，全部不匹配时返回 `TypeMismatch` |
 | `std::tuple<Ts...>`、`std::pair<A, B>`、`std::array<T, N>` | 定长数组 `[...]` | 严格校验元素个数与各位置类型 |
@@ -280,6 +282,87 @@ Reflect::Async<std::string> fetchGreeting(Reflect::Callable<Reflect::Async<std::
   }}
 />
 
+## 零拷贝与热卸载安全缓冲区（`Buffer.hpp`）
+
+需要传递大块二进制负载、图像像素或音频采样时，`std::vector<T>` 仍会产生一次内存拷贝。`Buffer.hpp` 提供了直接共享 V8 `BackingStore` 的零拷贝容器与借用视图：
+
+```cpp
+// 1. 直接分配 V8 BackingStore 后备缓冲区，传给 JS Uint8Array 时零内存拷贝
+auto buf = Reflect::ByteBuffer::allocate(64 * 1024);
+std::memcpy(buf.writableData(), rawPacket, packetLen);
+
+// 2. 分配类型化数组（在 JS 侧直接表现为 Float32Array）
+auto floats = Reflect::TypedBuffer<float>::allocate(1024);
+floats.writableSpan()->front() = 1.0f;
+
+// 3. 零拷贝包装插件自有内存：插件热卸载瞬间自动 Detach 关联的 JS ArrayBuffer，杜绝 UAF
+auto ext = Reflect::ByteBuffer::wrapExternal(myHeapPtr, byteSize, [](void* p, std::size_t) {
+    myCustomFree(p);
+});
+```
+
+<TypeTable
+  type={{
+    'ByteBuffer::allocate(byteLength)': {
+      type: 'ByteBuffer',
+      description: '分配独占后备存储（V8 运行时已就绪时直接分配 v8::ArrayBuffer::NewBackingStore，否则透明回退到对齐堆块）',
+    },
+    'ByteBuffer::allocateShared(byteLength)': {
+      type: 'ByteBuffer',
+      description: '分配共享后备存储（对应 JS SharedArrayBuffer，isShared() 为 true）',
+    },
+    'ByteBuffer::copyOf(span)': {
+      type: 'ByteBuffer',
+      description: '按给定字节跨度拷贝构造一块新的 ByteBuffer',
+    },
+    'ByteBuffer::wrapExternal(data, byteLength, deleter = {}, readOnly = false)': {
+      type: 'ByteBuffer',
+      description: '零拷贝包装外部内存并绑定当前归属插件。插件卸载撤销时，自动将已派发的 JS ArrayBuffer 剥离置空（Detach）并执行 deleter',
+    },
+    'ByteBuffer::slice(offset, length) / asReadOnly()': {
+      type: 'ByteBuffer',
+      description: '在同一控制块上零拷贝切片或生成只读视图',
+    },
+    'TypedBuffer<T>': {
+      type: '模板类（支持 int8~uint64、float、double）',
+      description: '在 ByteBuffer 之上提供类型化 span() / writableSpan()，跨语言自动映射为对应的 Int32Array、Float32Array、BigInt64Array 等',
+    },
+    'ByteView / TypedView<T>': {
+      type: '只读零拷贝借用视图',
+      description: '作为事件或 RPC 回调参数时直接借用入参缓冲区而不获取长期所有权；调用 span() 返回 Expected<std::span<const T>>，同步调用结束后租约自动失效（BorrowExpired）',
+    },
+  }}
+/>
+
+## CloverWire 二进制零解包编解码（`Wire.hpp`）
+
+`Wire.hpp` 实现了供跨进程高性能 RPC（如渲染进程 `callWire` / `callTyped` 直通 C++）使用的紧凑二进制协议 **CloverWire**：
+
+- **12 字节定长帧头**：魔数 `'C' 'W'`（`0x43 0x57`）+ 协议版本 `1` + 帧标志（`None` / `ErrorFrame` / `TupleArgs`）+ **64 位 FNV-1a 编译期 Schema 哈希**。
+- **聚合体自动支持**：任意满足 `ReflectedAggregate` 且字段可编码的 `struct` 自动获得紧凑位图（Bitmask）`std::optional` 编码，数值数组与定长数组直接走整块 `std::memcpy`。
+- **前后端哈希强校验**：C++ `wireSchemaHashOf<T>()` 与 TypeScript `Wire.struct(...)` 生成完全一致的签名哈希，结构体字段增删或顺序变更会立即返回 `SchemaMismatch`。
+
+<TypeTable
+  type={{
+    'encodeWire(value) / decodeWire<T>(frame)': {
+      type: 'Expected<ByteBuffer> / Expected<T>',
+      description: '将任意支持类型编码为完整 CloverWire 帧，或校验帧头 Schema 哈希并解码还原（遇到错误帧时自动还原为 Expected 错误）',
+    },
+    'encodeWireArgs(args...) / decodeWireArgs<Tuple>(frame)': {
+      type: 'Expected<ByteBuffer> / Expected<Tuple>',
+      description: '编码或解码多参数 RPC 调用帧（带 TupleArgs 标志）',
+    },
+    'encodeWireVoid() / encodeWireError(error)': {
+      type: 'ByteBuffer',
+      description: '生成 void 空响应帧或携带错误码、分类与消息的标准错误帧',
+    },
+    'wireSchemaHashOf<T>()': {
+      type: 'consteval std::uint64_t',
+      description: '编译期计算类型 T 的规范化 CloverWire 签名 64 位 FNV-1a 哈希',
+    },
+  }}
+/>
+
 ## 归属上下文与底层编组
 
 <TypeTable
@@ -324,5 +407,15 @@ Reflect::Async<std::string> fetchGreeting(Reflect::Callable<Reflect::Async<std::
     'PermissionDenied (1012)': { type: 'BridgeErrorCode', description: '违反事件命名空间权限（如外部插件尝试 emit clovernt:* 或其他插件前缀的主题）' },
     'MemberNotFound (1013)': { type: 'BridgeErrorCode', description: '访问的属性或方法在目标反射类/JS 对象上不存在，或没有匹配的重载' },
     'ExecutionFailed (1014)': { type: 'BridgeErrorCode', description: '目标回调执行过程中抛出异常或底层状态为空' },
+    'AlignmentViolation (1015)': { type: 'BridgeErrorCode', description: '构造 TypedBuffer<T> / TypedView<T> 时字节偏移或长度未按元素大小自然对齐' },
+    'BufferDetached (1016)': { type: 'BridgeErrorCode', description: '底层缓冲区已被剥离（Detach）或随所属插件卸载而撤销' },
+    'WireCorrupted (1017)': { type: 'BridgeErrorCode', description: 'CloverWire 二进制帧魔数不符、长度截断、含多余尾字节或超出容器安全上限' },
+    'SchemaMismatch (1018)': { type: 'BridgeErrorCode', description: 'CloverWire 帧头中的 64 位 Schema 哈希与目标类型不匹配' },
+    'StreamClosed (1019)': { type: 'BridgeErrorCode', description: '目标有界数据流已关闭或不存在' },
+    'StreamFull (1020)': { type: 'BridgeErrorCode', description: '有界流已满且策略拒绝写入（如 DropNewest，或在 V8 主线程触发了禁止阻塞的 Block 策略）' },
+    'EndpointNotFound (1021)': { type: 'BridgeErrorCode', description: '请求的 Bridge 暴露项、RPC 端点、数据流或共享内存不存在' },
+    'EndpointAlreadyExists (1022)': { type: 'BridgeErrorCode', description: 'overwrite = false 时同名 Bridge 端点或暴露项已存在' },
+    'InvalidArgument (1023)': { type: 'BridgeErrorCode', description: '调用参数不合法（如空名称、非法容量等）' },
+    'PluginUnloading (1024)': { type: 'BridgeErrorCode', description: '目标插件或子单元正在卸载排空，已拒绝新进入的跨语言调用' },
   }}
 />

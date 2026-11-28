@@ -46,6 +46,11 @@ icon: Blocks
       description:
         "由 CloverCore 的 JS 运行时在 Electron 里执行。entry、preloadEntry、rendererEntry 至少声明一个",
     },
+    mixed: {
+      type: "复合混合插件（plugins 子单元数组）",
+      description:
+        "将多个 native、js 或自定义加载器子单元封装为单一逻辑插件统一管理，共享事件命名空间并按子单元自动隔离回收资源",
+    },
     raw: {
       type: "共享库（由 CloverLoader 加载）",
       description:
@@ -128,29 +133,22 @@ CloverCore 自己就是一个 `raw` 插件。CloverCore 扫描插件目录时会
 
 ## 该选哪种
 
-| | native | js |
-| --- | --- | --- |
-| 语言 | C++23+ | JavaScript / TypeScript |
-| Hook 原生函数 | 可以 | 不可以 |
-| 读写内存、扫特征码 | 可以 | 不可以 |
-| 监听内建事件 | 可以，在事件线程同步拦截、取消、修改 | 可以；载荷与 C++ 同构（`Uint8Array`），主线程同步派发时也能取消、修改 |
-| 改界面、拦截 Electron 请求 | 不方便 | 可以，这是它的主场 |
-| 在 CloverNT 设置里加设置页 | 不可以 | 可以，在 `rendererEntry` 里[注册](/docs/core/js-api/settings) |
-| 运行时加载 | 可以 | 可以 |
-| 运行时卸载 | 定义了 `unload()` 才可以 | 可以 |
-| 运行时重载 | 定义了 `unload()` 才可以 | 可以 |
-| QQ 更新后的适配成本 | 一般较高 | 一般极少 |
+| | native | js | mixed |
+| --- | --- | --- | --- |
+| 语言 | C++23+ | JavaScript / TypeScript | C++ + JS（及可选外部加载器）组合 |
+| Hook 原生函数 | 可以 | 不可以 | 可以（由 `native` 子单元负责） |
+| 读写内存、扫特征码 | 可以 | 不可以 | 可以（由 `native` 子单元负责） |
+| 监听内建事件 | 可以，在事件线程同步拦截、取消、修改 | 可以；载荷与 C++ 同构（`Uint8Array`），主线程同步派发时也能取消、修改 | 可以，同一插件下各子单元共享 `<插件名>:*` 命名空间 |
+| 改界面、拦截 Electron 请求 | 不方便 | 可以，这是它的主场 | 可以（由 `js` 子单元负责） |
+| 在 CloverNT 设置里加设置页 | 不可以 | 可以，在 `rendererEntry` 里[注册](/docs/core/js-api/settings) | 可以（由 `js` 子单元注册） |
+| 运行时加载 | 可以 | 可以 | 可以 |
+| 运行时卸载 | 定义了 `unload()` 才可以 | 可以 | 所有激活子单元都支持卸载时可以 |
+| 运行时重载 | 定义了 `unload()` 才可以 | 可以 | 所有激活子单元都支持卸载时可以 |
+| QQ 更新后的适配成本 | 一般较高 | 一般极少 | 按各子单元职责隔离 |
 
-通常来说。只要碰原生函数或者内存，就该用 `native`。
-
-如果只是改界面、加功能、拦网络请求，做点美化，那用 `js`，开发和调试都快得多。
-
-两种可以搭配：native 插件做底层，js 插件做上层，中间通过[事件系统](/docs/core/guides/events)通信。
-
-<Callout type="info">
-  我们正在计划设计一种混合式插件，其中可以包含子插件，并将它们作为一个整体管理。
-  这种类型的好处是既需要底层功能，又要有 UI 提供的插件无需声明为两个插件。
-</Callout>
+- 只要碰原生函数或内存、且不需要界面，直接用 `native`。
+- 只改界面、加功能、拦网络请求或做美化，用 `js`，开发和调试都快得多。
+- 既需要 C++ 底层能力（Hook / 内存 / 高性能逻辑），又需要 Electron 主进程或设置界面，直接使用 [`mixed` 混合插件](/docs/core/plugins/mixed)，无需拆成两个插件分别分发和管理。
 
 ## 插件之间的关系
 
@@ -164,5 +162,6 @@ CloverCore 自己就是一个 `raw` 插件。CloverCore 扫描插件目录时会
   <Card title="clover.json 清单" href="/docs/core/plugins/manifest" />
   <Card title="开发 Native 插件" href="/docs/core/plugins/native" />
   <Card title="开发 JavaScript 插件" href="/docs/core/plugins/javascript" />
+  <Card title="开发混合插件" href="/docs/core/plugins/mixed" />
   <Card title="插件生命周期" href="/docs/core/plugins/lifecycle" />
 </Cards>

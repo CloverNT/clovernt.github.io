@@ -1,0 +1,280 @@
+---
+title: Bridge
+description: 跨语言服务暴露、强类型与 CloverWire 二进制 RPC、有界 MPSC 数据流与命名共享内存
+icon: Cable
+status: new
+---
+
+`CloverNT::Bridge` 是面向混合插件（`type="mixed"`）与跨插件协作的**高性能跨语言 / 跨进程数据传输层**，定义在 `<CloverNT/API/Bridge/Bridge.hpp>`。
+
+如果说 `CloverNT::Event` 负责一对多广播与拦截钩子，那么 `CloverNT::Bridge` 则专职解决**确定性的点对点通信与大吞吐数据传输**：
+
+- **对象与服务暴露（Registry）**：把 C++ 值或 `std::shared_ptr<T>` 活体对象挂载到插件命名空间，供主进程 JS 或其他插件按需读取。
+- **双模 RPC（Structured + CloverWire）**：同一个 `Bridge::handle` 端点同时支持反射结构化调用与 **CloverWire 二进制零解包调用**，并可配置直通渲染进程（`Exposure::Renderer`）与后台工作线程池调度（`ExecutionPolicy::WorkerPool`）。
+- **有界 MPSC 数据流（`Stream<T>`）**：多生产者写入、自适应微批合并（Micro-batching）与 4 种背压溢出策略（含状态覆盖合并 `CoalesceLatest`），可直接推送至主进程或渲染进程订阅者。
+- **零延迟共享内存（SharedMemory）**：底层直接分配 V8 `SharedArrayBuffer` 后备页，C++ 与 JS 可通过 `std::atomic_ref` / `Atomics` 实现零序列化内存共享。
+
+```cpp title="引入"
+#include <CloverNT/API/Bridge/Bridge.hpp>
+```
+
+## 命名空间可见性与选项枚举
+
+每个插件拥有独立的 Bridge 命名空间。对于 `type="mixed"` 混合插件，`Mix#core`（C++）、`Mix#ui`（主进程 JS）以及同属 `Mix` 的渲染进程前端**天然共享同一个私有命名空间**，同时在卸载单个子单元时仍按 `<插件名>#<单元id>` 精确回收各自注册的端点、流与订阅。
+
+<TypeTable
+  type={{
+    'Visibility::Private': {
+      type: '默认可见性',
+      description: '仅同一逻辑插件内部可见（包括同一 mixed 插件下的全部 C++ / 主进程 JS 子单元，以及配置了 Exposure::Renderer 时的渲染进程前端）。外部插件通过 peer() 无法读取或调用',
+    },
+    'Visibility::Public': {
+      type: '跨插件公开',
+      description: '除插件自身外，允许其他插件通过 Bridge::peer("<目标插件名>") 访问',
+    },
+    'Exposure::MainOnly': {
+      type: '默认暴露范围',
+      description: '仅允许 C++ 与 Electron 主进程 JS 访问，渲染进程无法通过 IPC 网关调用或订阅',
+    },
+    'Exposure::Renderer': {
+      type: '开放给渲染进程',
+      description: '允许受信 QQ 页面（app://.）中的渲染进程通过 cloverntRenderer.bridge.plugin("<插件名>") 直接发起 RPC 调用或订阅数据流（主进程网关自动完成多路复用与二进制零解包透传）',
+    },
+    'ExecutionPolicy::Inline': {
+      type: '默认执行策略',
+      description: '在调用方线程直接同步执行 C++ 处理器（C++ 处理器须自行保证并发安全；而 JS 注册的处理器始终自动切回 V8 主线程执行）',
+    },
+    'ExecutionPolicy::JsThread': {
+      type: '固定在 V8 主线程执行',
+      description: '将调用派发到 Node / V8 Isolate 主线程执行，适合需要直接访问 V8 / 主进程状态的端点',
+    },
+    'ExecutionPolicy::WorkerPool': {
+      type: '后台工作线程池执行',
+      description: '通过 callAsync / 渲染进程网关 / JS 异步调用时，自动将重负载计算、文件 I/O 或扫描任务卸载到 BridgeRuntime 后台线程池，绝不阻塞 UI 与 V8 事件循环',
+    },
+    'OverflowPolicy': {
+      type: 'DropOldest | DropNewest | CoalesceLatest | Block',
+      description: '有界流满载时的背压策略：淘汰最旧项（默认）、丢弃最新项、仅保留最新一项（适合高频状态/遥测快照）、或阻塞生产者等待消费（在 V8 线程上调用 push 时为防死锁会自动返回 StreamFull）',
+    },
+  }}
+/>
+
+### 选项结构体与 `ScopedHandle`
+
+<TypeTable
+  type={{
+    ExposeOptions: {
+      type: '{ visibility = Private, overwrite = true }',
+      description: 'Bridge::expose 的配置项；overwrite 为 false 且同名键已存在时返回 EndpointAlreadyExists',
+    },
+    HandleOptions: {
+      type: '{ visibility = Private, exposure = MainOnly, execution = Inline, overwrite = true }',
+      description: 'Bridge::handle 的配置项',
+    },
+    StreamOptions: {
+      type: '{ visibility = Private, exposure = MainOnly, capacity = 1024, maxBatchSize = 64, overflow = DropOldest, overwrite = true }',
+      description: 'Bridge::createStream 的配置项；maxBatchSize 控制单次批量回调最多合并多少条消息',
+    },
+    SharedMemoryOptions: {
+      type: '{ visibility = Private, create = true }',
+      description: 'Bridge::openSharedMemory 的配置项；只打开已有共享内存而不新建时设 create = false',
+    },
+    ScopedHandle: {
+      type: 'move-only RAII 句柄',
+      description: '由 Bridge::handle 与 Bridge::subscribe 返回。析构或调用 reset() 时自动注销 RPC 端点或取消流订阅；调用 release() 可放弃自动注销并取出底层 BridgeHandleId',
+    },
+  }}
+/>
+
+## 1. 服务与共享对象注册表
+
+通过 `expose` 可以把配置结构、只读快照或特化了 `Reflect::Class<T>` 的 `std::shared_ptr<T>` 暴露给同插件的主进程 JS 子单元或其他插件：
+
+```cpp
+// C++ 子单元暴露共享服务实例（私有，仅同一混合插件内的 JS 子单元可见）
+auto service = std::make_shared<AudioAnalyzerService>();
+auto ok = Bridge::Bridge::expose("analyzer", service);
+
+// 暴露跨插件公开常量
+(void) Bridge::Bridge::expose("apiVersion", 2, Bridge::ExposeOptions{
+    .visibility = Bridge::Visibility::Public,
+});
+```
+
+<TypeTable
+  type={{
+    'Bridge::expose(name, value, options = {})': {
+      type: 'Expected<void>',
+      description: '在当前插件命名空间下暴露任意可桥接值或 shared_ptr<ReflectedClass>',
+    },
+    'Bridge::unexpose(name)': {
+      type: 'bool noexcept',
+      description: '移除当前插件下已暴露的同名项',
+    },
+    'Bridge::has(name)': {
+      type: 'bool noexcept',
+      description: '检查当前插件命名空间下是否存在指定键',
+    },
+    'Bridge::get<T>(name)': {
+      type: 'Expected<T>',
+      description: '读取当前插件命名空间下的项并按 T 转换返回',
+    },
+  }}
+/>
+
+## 2. 强类型与二进制双模 RPC
+
+使用 `Bridge::handle` 注册任意单态 C++ 函数或 lambda（返回值支持 `T`、`Expected<T>` 或协程/异步 `Reflect::Async<T>`）：
+
+- 当调用方使用 `Bridge::call` / `callAsync` / JS `bridge.call` 时，按 `CloverNT::Reflect` 结构化编组（C++ 同进程类型匹配时走零拷贝快路径）。
+- 当参数与返回值均满足 `Reflect::WireEncodable` / `WireDecodable` 时，编译器会**自动为该端点生成 CloverWire 二进制入口**——渲染进程通过 `callWire` / `callTyped` 发起请求时，主进程网关直接透传 `Uint8Array` 原始帧，**主进程 V8 零对象分配、零序列化解包**，直达 C++ 端解码执行！
+
+```cpp
+struct SearchQuery {
+    std::string                keyword;
+    std::uint32_t              limit{50};
+    std::optional<std::string> groupFilter;
+};
+
+struct SearchHit {
+    std::uint64_t msgId{};
+    std::string   preview;
+};
+
+// 注册在后台 WorkerPool 执行、且允许渲染进程直接调用的高性能 RPC
+auto handle = Bridge::Bridge::handle(
+    "searchMessages",
+    [](const SearchQuery& q) -> Expected<std::vector<SearchHit>> {
+        // 在后台工作线程运行，不阻塞 QQ 主线程或 V8
+        return runHeavyIndexSearch(q);
+    },
+    Bridge::HandleOptions{
+        .visibility = Bridge::Visibility::Private,
+        .exposure   = Bridge::Exposure::Renderer,
+        .execution  = Bridge::ExecutionPolicy::WorkerPool,
+    });
+```
+
+<TypeTable
+  type={{
+    'Bridge::handle(name, fn, options = {})': {
+      type: 'Expected<ScopedHandle>',
+      description: '注册 RPC 端点。fn 参数支持值、const T&、Borrowed<T>、ByteView、TypedView<U> 及尾随 std::optional 默认参数；返回值支持 void、T、Expected<T>、Async<T>',
+    },
+    'Bridge::unhandle(id) / Bridge::unhandle(name)': {
+      type: 'bool noexcept',
+      description: '按句柄 ID 或端点名手动注销 RPC 处理器',
+    },
+    'Bridge::call<R = void>(name, args...)': {
+      type: 'Expected<R>',
+      description: '同步调用当前插件命名空间下的 RPC 端点（自动建立 BorrowScopeGuard 支持零拷贝视图传参）',
+    },
+    'Bridge::callAsync<R = void>(name, args...)': {
+      type: 'Reflect::Async<R>',
+      description: '异步调用当前插件命名空间下的 RPC 端点，可 co_await、.then() 或在非 V8 线程 .get()',
+    },
+    'Bridge::callWire(name, requestFrame) / callWireAsync(name, requestFrame)': {
+      type: 'Expected<Reflect::ByteBuffer> / Reflect::Async<Reflect::ByteBuffer>',
+      description: '直接传入 CloverWire 请求帧（std::span<const uint8_t>），返回编码后的响应帧或错误帧',
+    },
+  }}
+/>
+
+## 3. 有界 MPSC 数据流（`Stream<T>`）
+
+对于高频日志、网络包摘要、音频频谱或实时进度推送，逐条触发事件或 IPC 会带来大量调度开销。`Bridge::Stream<T>` 提供线程安全的多生产者有界队列，并在消费端按 `maxBatchSize` 自动聚合成批回调：
+
+```cpp
+// 1. 创建向渲染进程开放、仅保留最新状态快照的有界流
+auto streamRes = Bridge::Bridge::createStream< TelemetryFrame >(
+    "telemetry",
+    Bridge::StreamOptions{
+        .exposure     = Bridge::Exposure::Renderer,
+        .capacity     = 16,
+        .maxBatchSize = 8,
+        .overflow     = Bridge::OverflowPolicy::CoalesceLatest,
+    });
+Bridge::Stream<TelemetryFrame> stream = std::move(*streamRes);
+
+// 2. 任意后台线程随时高频推送
+(void) stream.push(TelemetryFrame{.cpuLoad = 0.42f, .fps = 120});
+
+// 3. C++ 侧也可以直接按批次（std::span<const T>）或单元素（const T&）订阅
+auto sub = Bridge::Bridge::subscribe<TelemetryFrame>(
+    "telemetry",
+    [](std::span<const TelemetryFrame> batch) {
+        const auto& latest = batch.back();
+        // 处理合并后的最新批次
+    });
+```
+
+<TypeTable
+  type={{
+    'Bridge::createStream<T>(name, options = {})': {
+      type: 'Expected<Stream<T>>',
+      description: '创建有界 MPSC 数据流并返回类型化写入句柄',
+    },
+    'Bridge::openStream<T>(name)': {
+      type: 'Expected<Stream<T>>',
+      description: '打开当前插件下已存在的同名数据流以进行多生产者写入',
+    },
+    'Stream<T>::push(item)': {
+      type: 'Expected<void>',
+      description: '线程安全地推入一条数据。C++ 订阅者类型一致时直接共享底层常量对象指针，仅在存在 JS/渲染进程订阅者时才按需惰性编组一次',
+    },
+    'Stream<T>::close() / isClosed() / pending() / droppedCount()': {
+      type: '状态与生命周期控制',
+      description: '关闭流、查询是否已关闭、当前排队条数与累计因背压淘汰的条数',
+    },
+    'Bridge::subscribe<T>(name, callback)': {
+      type: 'Expected<ScopedHandle>',
+      description: '订阅流数据；callback 签名可为 void(std::span<const T>)（推荐，一次接收整批）或 void(const T&)',
+    },
+    'Bridge::unsubscribe(id)': {
+      type: 'bool noexcept',
+      description: '按句柄 ID 取消流订阅',
+    },
+  }}
+/>
+
+## 4. 命名共享内存（`SharedArrayBuffer`）
+
+当需要零拷贝共享高频计数器、环形缓冲区或位图帧时，`openSharedMemory` 会创建一块与 V8 `SharedArrayBuffer` 共用物理内存的 `Reflect::ByteBuffer`：
+
+```cpp
+// C++ 创建 4 KB 共享内存并原子写入状态字
+auto shm = Bridge::Bridge::openSharedMemory("metrics-shm", 4096);
+if (shm) {
+    auto* words = reinterpret_cast<std::uint32_t*>(shm->writableData());
+    std::atomic_ref<std::uint32_t>{words[0]}.store(1u, std::memory_order_release);
+}
+```
+
+主进程 JS 调用 `ctx.bridge.sharedMemory("metrics-shm")` 即可拿到指向**同一块物理地址**的 `SharedArrayBuffer`，配合 `Int32Array` / `Atomics.load` 直接无锁读取。
+
+<TypeTable
+  type={{
+    'Bridge::openSharedMemory(name, byteLength, options = {})': {
+      type: 'Expected<Reflect::ByteBuffer>',
+      description: '创建或打开命名共享内存（isShared() == true）。已存在时若 byteLength 为 0 或与原大小一致则直接复用同一块后备存储',
+    },
+    'Bridge::closeSharedMemory(name)': {
+      type: 'bool noexcept',
+      description: '从命名表中移除该共享内存项',
+    },
+  }}
+/>
+
+## 5. 跨插件访问（`Bridge::peer`）
+
+访问**其他插件**显式标记为 `Visibility::Public` 的对象、RPC、数据流或共享内存时，使用 `Bridge::peer(targetPlugin)` 获取 `PeerScope`：
+
+```cpp
+auto peer = Bridge::Bridge::peer("OtherPlugin");
+if (peer.has("apiVersion")) {
+    auto ver = peer.get<int>("apiVersion");
+}
+auto pong = peer.call<std::string>("publicPing", std::string{"hello"});
+```
+
+`PeerScope` 提供与 `Bridge` 对称的 `has`、`get<T>`、`call<R>`、`callAsync<R>`、`callWire`、`callWireAsync`、`openStream<T>`、`subscribe<T>` 与 `openSharedMemory` 方法；若目标项为 `Visibility::Private`，调用会返回 `PermissionDenied`。

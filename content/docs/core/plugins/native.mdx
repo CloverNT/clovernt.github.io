@@ -247,9 +247,13 @@ set(LIBCXX_GITHUB_REPO "CloverNT/libcxx-build")
 set(LIBCXX_ABI_NAMESPACE "__Cr")
 include("${clovercore_SOURCE_DIR}/cmake/Libc++.cmake")
 target_use_libcxx(my-plugin)
+
+# 如果插件直接调用了 QQNT 导出的 Node.js / V8 C++ 符号，建议开启 Shim 延迟绑定：
+include("${clovercore_SOURCE_DIR}/cmake/Shim.cmake")
+clovernt_target_enable_shim(my-plugin)
 ```
 
-这个模块和 CloverCore 共用同一个用户级缓存（Windows 上是 `%LOCALAPPDATA%\libcxx-build`），所以不会再下载一遍。
+这个模块和 CloverCore 共用同一个用户级缓存（Windows 上是 `%LOCALAPPDATA%\libcxx-build`），所以不会再下载一遍。若开启了 `clovernt_target_enable_shim`，CloverCore 会在加载插件时自动通过 [`CloverNT::Shim`](/docs/core/api/shim) 解析并适配不同 QQ 版本间的 V8 / Node 符号差异。
 
 为什么必须这样、缓存位置怎么改等问题请参见[工具链要求](/docs/core/getting-started/toolchain)。
 
