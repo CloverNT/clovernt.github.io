@@ -80,15 +80,35 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
     },
     'directory()': {
       type: 'std::filesystem::path const&',
-      description: '插件自己所在的目录',
+      description: '插件自己所在的目录（plugins/<name>）',
     },
     'dataDir()': {
       type: 'std::filesystem::path',
-      description: 'directory() / "data"。目录不会自动创建',
+      description: '统一数据目录 Host::pluginDataDirectory(name())，即 <data_dir>/<name>',
     },
     'configDir()': {
       type: 'std::filesystem::path',
-      description: 'directory() / "config"。目录不会自动创建',
+      description: '统一配置目录 Host::pluginConfigDirectory(name())，即 <config_dir>/<name>',
+    },
+    'env()': {
+      type: 'Host::EnvironmentInfo',
+      description: '当前宿主运行环境信息（mode 为 "desktop" 或 "headless"，hasUI 表示是否存在图形渲染层，以及版本与目录路径）',
+    },
+    'storage()': {
+      type: 'Storage::PluginStorage&',
+      description: '绑定到本插件名下的键值持久化存储（JSON 文件位于 <data_dir>/<name>/storage.json）',
+    },
+    'config<T>(defaults = {})': {
+      type: 'Storage::PluginConfig<T>',
+      description: '反射配置包装器（配置文件位于 <config_dir>/<name>/config.json，自动补齐默认值）',
+    },
+    'nt()': {
+      type: 'Nt::NtClient&',
+      description: 'QQNT 业务客户端（消息、群组、好友、富媒体、票据等），桌面与无头模式通用',
+    },
+    'events() / bridge()': {
+      type: 'ScopedEventsFacade / ScopedBridgeFacade',
+      description: '自动绑定当前插件（或混合插件子单元）归属键的事件总线与 Bridge，即使在后台线程或回调中调用也会正确记在当前插件名下',
     },
     'self()': {
       type: 'NativePlugin&',

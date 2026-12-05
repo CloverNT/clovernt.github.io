@@ -1,0 +1,145 @@
+---
+title: NtClient 业务客户端
+description: 桌面与无头通用的高层 QQNT 消息、群管、好友、富媒体与票据服务
+icon: MessageSquare
+status: new
+---
+
+`CloverNT::Nt::NtClient` 提供了一套覆盖消息收发、富媒体上传下载、群组管理、好友关系、用户资料、票据（Cookie / Skey / Pskey / ClientKey）与 OIDB 请求的**高层强类型业务 API**，在**桌面模式（Desktop）**与**无头模式（Headless）**下具有完全一致的调用体验。
+
+```cpp title="引入"
+#include <CloverNT/API/Nt/Services.hpp>
+#include <CloverNT/API/Nt/MessageBuilder.hpp>
+#include <CloverNT/API/Events/BuiltInEvents.hpp>
+```
+
+在继承自 `Plugin::PluginBase` 的插件类中，直接调用 `nt()` 即可取得全局 `Nt::NtClient&`（在独立函数中可用 `CloverNT::Nt::client()`）。
+
+## 快速上手：收发与引用回复消息
+
+```cpp title="监听群消息并图文回复"
+#include <CloverNT/API/CloverNT.hpp>
+
+using namespace CloverNT;
+
+class EchoBot : public Plugin::PluginBase {
+public:
+    bool load() {
+        auto sub = events().listen<Event::Events::GroupMessage>(
+            [this](const Event::MessageEvent& ev) {
+                if (ev.rawText == "/ping") {
+                    auto msg = Nt::MessageBuilder{}
+                        .at(ev.senderUin)
+                        .text(" pong! 当前模式: " + env().mode);
+                    (void) ev.reply(msg);
+                }
+            });
+        return sub.has_value();
+    }
+};
+
+CloverNT_REGISTER_PLUGIN(EchoBot)
+```
+
+## 消息段与 `MessageBuilder`
+
+`<CloverNT/API/Nt/Segments.hpp>` 与 `<CloverNT/API/Nt/MessageBuilder.hpp>` 提供链式消息组装器，任何接受 `SendableMessage` 的接口都可以直接传入纯文本 `std::string`、单个消息段或 `MessageBuilder`：
+
+<TypeTable
+  type={{
+    'text(str)': { type: 'MessageBuilder&', description: '纯文本消息段' },
+    'at(uin, name = {}) / atUid(uid, name = {}) / atAll()': {
+      type: 'MessageBuilder&',
+      description: '@指定成员（按 UIN 或 UID）或 @全体成员',
+    },
+    'reply(messageId) / replyMsgId(msgId, msgSeq = 0)': {
+      type: 'MessageBuilder&',
+      description: '引用回复指定消息',
+    },
+    'face(id, isLarge = false) / marketFace(emojiId, packageId, key, summary = {})': {
+      type: 'MessageBuilder&',
+      description: '小黄脸表情（含超级表情）与商城表情',
+    },
+    'image(file, summary = {}, subType = 0)': {
+      type: 'MessageBuilder&',
+      description: '图片消息段（支持本地路径、file://、http(s):// 或 base64://）',
+    },
+    'record(file, magic = false) / video(file, thumb = {}) / file(file, name = {})': {
+      type: 'MessageBuilder&',
+      description: '语音、短视频与文件消息段',
+    },
+    'json(data) / xml(data, serviceId = 60) / markdown(content)': {
+      type: 'MessageBuilder&',
+      description: '卡片 JSON、XML 与 Markdown 消息段',
+    },
+    'dice(value = 0) / rps(value = 0) / poke(type, id, strength) / location(...) / music(...)': {
+      type: 'MessageBuilder&',
+      description: '骰子、猜拳、戳一戳、位置分享与音乐卡片消息段',
+    },
+  }}
+/>
+
+## `NtClient` 领域服务一览
+
+`NtClient` 按职责划分为 22 个子服务访问器，所有网络与内核调用均返回 [`Async::Future<T>`](/docs/core/api/host-storage#异步原语cloverntasync)：
+
+<TypeTable
+  type={{
+    'auth()': {
+      type: 'const AuthService&',
+      description: '当前账号信息（getSelfInfo）、在线状态（isOnline / getLoginState）、二维码拉取与轮询、快速登录 / 密码登录、设备锁验证码提交及网页凭据查询',
+    },
+    'ticket()': {
+      type: 'const TicketService&',
+      description: '强制刷新 ClientKey、批量获取指定域名的 Pskey / Pt4Token / Skey / Cookies / CSRF Token 及第三方互联签名',
+    },
+    'msg()': {
+      type: 'const MsgService&',
+      description: '私聊 / 群聊 / 临时会话消息发送、撤回、删除、历史记录拉取、合并转发构造与解析、贴表情回应、已读标记、戳一戳、输入状态、语音转文字与链接预览',
+    },
+    'richMedia()': {
+      type: 'const RichMediaService&',
+      description: '消息图片/语音/视频下载、群文件与私聊文件上传下载、视频播放地址获取与 OCR 图片文字识别',
+    },
+    'group()': {
+      type: 'const GroupService&',
+      description: '群列表与群资料、群成员列表与详情、群名片/头衔/管理员设置、单人及全员禁言、踢人、退群/解散、群公告发布管理、精华消息与加群请求审批',
+    },
+    'friends()': {
+      type: 'const FriendService&',
+      description: '好友列表与分组管理、备注修改、删除好友、资料点赞与好友申请审批',
+    },
+    'file()': {
+      type: 'const FileService&',
+      description: '群文件目录树浏览、文件夹新建/重命名/删除、群文件移动/删除与群文件容量查询',
+    },
+    'user() / profile()': {
+      type: 'const UserService&',
+      description: '按 UIN / UID 查询详细用户资料、批量获取昵称与 UID/UIN 互转、修改自身个人资料',
+    },
+    'onlineStatus()': {
+      type: 'const OnlineStatusService&',
+      description: '查询与设置在线状态、自定义状态及电量显示',
+    },
+    'recent() / avatar() / emoji() / search()': {
+      type: '会话与辅助服务',
+      description: '最近联系人置顶管理、头像 URL 与高清头像上传、收藏表情列表管理、本地/全网用户与群搜索',
+    },
+    'collection() / album() / fileAssistant() / flashTransfer()': {
+      type: '扩展业务服务',
+      description: 'QQ 收藏、群相册、文件传输助手与闪传文件集读写',
+    },
+    'setting() / storage() / robot() / guild()': {
+      type: '设置与频道/机器人服务',
+      description: '自动登录与联合配置读取、聊天缓存扫描清理、官方机器人列表与频道基础查询',
+    },
+    'system()': {
+      type: 'const SystemService&',
+      description: '版本与运行状态快照、设备信息、语音/图片发送能力检测、服务端时间戳、文件 MD5/SHA1 计算，以及底层通用 callOidb(cmd, serviceType, body) 与 sendMsfRequest(command, body)',
+    },
+    'invokeKernel(serviceName, methodName, argsJson)': {
+      type: 'Async::Future<std::string>',
+      description: '通用逃生舱口：按服务名与方法名动态反射调用 wrapper.node 内核会话方法（JSON 参数与返回值）',
+    },
+  }}
+/>

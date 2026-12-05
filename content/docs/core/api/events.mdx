@@ -5,7 +5,7 @@ icon: Radio
 status: new
 ---
 
-这页覆盖 `CloverNT/API/Events/` 下的六个头文件，命名空间是 `CloverNT::Event`。
+本页覆盖 `CloverNT/API/Events/` 下的七个头文件，命名空间是 `CloverNT::Event`。
 
 对于概念、跨语言派发与用法示例等，请参阅[事件系统](/docs/core/guides/events)。
 
@@ -231,11 +231,35 @@ using ChatFilterTopic = CloverNT::Event::EventTopic<"MyPlugin:chat-filter",
     },
     'Events::Credential': {
       type: 'EventTopic<"clovernt:credential", Nt::Credential, false, false, true>',
-      description: '捕获或更新登录凭据时触发（只读、不可取消；需解锁 Credential 族）',
+      description: '捕获或更新登录凭据时触发（只读、不可取消；桌面模式下需解锁 Credential 族）',
+    },
+    'Events::Ready': {
+      type: 'EventTopic<"clovernt:ready", ReadyEvent, false, false, true>',
+      description: 'QQNT 账号完成登录且会话服务就绪时触发（含 uin、uid、nickname、runtimeMode、qqVersion）',
+    },
+    'Events::LoginQrCode / LoginQrCodeScanned / LoginVerifyRequired / LoginConnected / LoginDisconnected / LoginFailed / KickedOffline': {
+      type: '登录与连接生命周期事件（NtEvents.hpp）',
+      description: '覆盖二维码获取（含 pngBase64 / qrcodeUrl / pngPath）、扫码确认、设备锁短信验证、MSF 连接状态变化、登录失败及被踢下线通知',
+    },
+    'Events::Message / PrivateMessage / GroupMessage / TempMessage / MessageSent / MessageRecalled': {
+      type: '消息收发与撤回事件（NtEvents.hpp）',
+      description: 'Message 聚合全部接收消息，PrivateMessage / GroupMessage / TempMessage 按会话类型分流；载荷 MessageEvent 自带 reply()、recall()、react() 快捷方法',
+    },
+    'Events::Group*（15 个群通知事件）': {
+      type: '群变更与互动事件（NtEvents.hpp）',
+      description: '包含 GroupMemberIncrease / Decrease、GroupAdminChange、GroupMute / WholeMute、GroupNameChange、GroupCardChange、GroupTitleChange、GroupEssenceChange、GroupReaction、GroupPoke、GroupFileUpload、GroupLuckyKing、GroupHonorChange、GroupDisband',
+    },
+    'Events::Friend* / ProfileLike / ContactPinChange': {
+      type: '好友与资料通知事件（NtEvents.hpp）',
+      description: '包含 FriendAdd、FriendDelete、FriendPoke、FriendFileUpload、FriendTyping、ProfileLike、ContactPinChange',
+    },
+    'Events::FriendRequest / GroupRequest': {
+      type: '加好友与加群审批事件（NtEvents.hpp）',
+      description: '载荷 FriendRequestEvent 与 GroupRequestEvent 自带 approve() / reject() 快捷方法直接处理申请',
     },
     'Events::All': {
-      type: 'std::tuple<DllLoad, PacketSend, PacketRecv, O3Send, O3Recv, Credential>',
-      description: '全部内建事件主题的编译期元组，供 Alka 类型生成器自动导出 TypeScript 声明',
+      type: 'std::tuple<...>',
+      description: '全部 44 个内建事件主题的编译期元组，供 Alka 类型生成器自动导出 TypeScript 声明',
     },
   }}
 />

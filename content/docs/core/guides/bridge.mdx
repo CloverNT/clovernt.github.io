@@ -1,6 +1,6 @@
 ---
 title: 跨语言与跨进程通信
-description: 混合插件 C++、主进程 JS 与渲染进程前端的高性能数据传输选型与实战
+description: 混合插件 C++、主进程 JS 与渲染进程前端的高性能数据传输选型
 icon: Waypoints
 status: new
 ---
@@ -9,7 +9,7 @@ status: new
 
 CloverCore 在统一的生命周期管理下提供了 **5 种互补的数据传输机制**，无需引入第三方序列化库或手写繁琐的 Electron IPC 转发。
 
-## 传输机制选型速查
+## 传输机制
 
 | 场景特征 | 推荐机制 | 典型开销与优势 |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ CloverCore 在统一的生命周期管理下提供了 **5 种互补的数据传�
 | 持续高频推送（实时日志、进度、遥测状态、波形） | `Bridge::createStream<T>` | 有界 MPSC 队列 + 自动微批合并 + `CoalesceLatest` 状态防积压 |
 | 纳秒级超高频轮询（实时帧计数、共享环形队列） | `Bridge::openSharedMemory` | 共享 `SharedArrayBuffer` 物理页，C++ `std::atomic_ref` 与 JS `Atomics` 无锁同步 |
 
-## 架构亮点：渲染进程 ↔ C++ 零解包直通
+## 渲染进程与 C++ 零解包直通
 
 在传统 Electron 架构中，渲染进程调用原生 C++ 模块往往要经历：
 `Renderer 结构化克隆 → Main JS 反序列化出 V8 对象 → Native Addon 遍历 V8 属性转 C++ 结构体`（返回时再原路折返一次），主进程事件循环极易成为瓶颈。
@@ -34,15 +34,15 @@ CloverCore 在统一的生命周期管理下提供了 **5 种互补的数据传�
 
 整个过程中**主进程 JS 零业务对象分配、零阻塞**，同时在帧头自动校验 64 位编译期 Schema 哈希，一旦前后端结构体字段定义不一致会立即精确报错 `SchemaMismatch`。
 
-## 实战：全链路混合插件示例
+## 示例
 
-下面展示一个包含 **C++ 后台工作线程 RPC + 实时遥测流 + 共享内存计数器** 与 **渲染进程 UI** 直接通信的完整模式（甚至可以省略主进程 `main.cjs` 中转代码）：
+下面展示一个包含 **C++ 后台工作线程 RPC + 实时遥测流 + 共享内存计数器** 与 **渲染进程 UI** 直接通信的完整模式：
 
 <Tabs items={['C++ 原生子单元（core）', '渲染进程 UI 子单元（ui）']}>
   <Tab value="C++ 原生子单元（core）">
 
 ```cpp title="src/CoreUnit.cpp"
-#include <CloverNT/API/Bridge/Bridge.hpp>
+#include <CloverNT/API/Bridge.hpp>
 #include <CloverNT/API/Plugin/PluginBase.hpp>
 #include <CloverNT/API/Plugin/RegisterHelper.hpp>
 #include <atomic>
@@ -52,7 +52,7 @@ using namespace CloverNT;
 // 零宏聚合体：自动支持结构化反射与 CloverWire 二进制协议
 struct AnalyzeRequest {
     std::string                source;
-    Reflect::TypedView<float>  samples; // 零拷贝只读 Float32Array 视图
+    Reflect::TypedView<float>  samples; // 只读 Float32Array 视图
     std::optional<double>      threshold;
 };
 
@@ -75,7 +75,7 @@ public:
         if (!shm) return false;
         mShm = std::move(*shm);
 
-        // 2. 创建向渲染进程开放的有界流：满载时自动合并为最新快照，绝不撑爆前端渲染帧
+        // 2. 创建向渲染进程开放的有界流：满载时自动合并为最新快照
         auto stream = Bridge::Bridge::createStream<LiveTick>("ticks", Bridge::StreamOptions{
             .exposure     = Bridge::Exposure::Renderer,
             .capacity     = 32,
@@ -202,6 +202,6 @@ registerSettingsPage({
 
 `CloverNT::Bridge` 与 `CloverNT::Reflect` 在底层内置了三重防护：
 
-1. **在途调用排空栅栏（`PluginActivity`）**：每个子单元拥有独立的原子在途计数器。触发卸载时，先原子关闭新请求入口（新请求立即返回 `PluginUnloading` / `ObjectRevoked`），并等待 `WorkerPool` 中正在执行该子单元代码的全部任务退出后，才调用 `unload()` 并释放 DLL。
-2. **外部缓冲区自动剥离（`ByteBuffer::wrapExternal`）**：若 C++ 用 `wrapExternal` 将插件自有内存零拷贝暴露给 JS `ArrayBuffer`，在该插件卸载瞬间，所有尚未销毁的 JS `ArrayBuffer` 会自动触发 V8 `Detach()` 置零并调用自定义释放器，JS 后续访问只会安全抛错而绝不会踩到已卸载的 DLL 地址空间。
-3. **同步借用租约（`BorrowLease`）**：RPC 或事件回调参数中的 `Borrowed<T>`、`ByteView` 与 `TypedView<T>` 绑定当次调用栈的 `BorrowScopeGuard`。一旦同步调用返回，租约立即失效，防止回调把裸视图偷偷缓存到异步闭包中引发越界读取。
+1. **在途调用排空栅栏**：每个子单元拥有独立的原子在途计数器。触发卸载时，先原子关闭新请求入口（新请求立即返回 `PluginUnloading` / `ObjectRevoked`），并等待 `WorkerPool` 中正在执行该子单元代码的全部任务退出后，才调用 `unload()` 并释放 DLL。
+2. **外部缓冲区自动剥离**：若 C++ 用 `wrapExternal` 将插件自有内存零拷贝暴露给 JS `ArrayBuffer`，在该插件卸载瞬间，所有尚未销毁的 JS `ArrayBuffer` 会自动触发 V8 `Detach()` 置零并调用自定义释放器，JS 后续访问只会安全抛错而绝不会碰到已卸载的 DLL 地址空间。
+3. **同步借用租约**：RPC 或事件回调参数中的 `Borrowed<T>`、`ByteView` 与 `TypedView<T>` 绑定当次调用栈的 `BorrowScopeGuard`。一旦同步调用返回，租约立即失效，防止回调把裸视图偷偷缓存到异步闭包中引发越界读取。

@@ -109,7 +109,7 @@ void probe() {
   </Tab>
   <Tab value="Linux">
 
-链接的是 `libCloverLoader.so`，它是自动生成的链接桩，只包含 22 个公开的 `Clover*` 函数符号，不含实现（内部的特权控制符号不会进入链接桩）。
+链接的是 `libCloverLoader.so`，它是自动生成的链接桩，只包含公开头文件（`Kernel.h`、`Nt.h`、`Host.h`）导出的 `Clover*` 函数符号。
 
 `CloverNT_KERNEL_CALL` 和 `CloverNT_KERNEL_API` 都为空，符号在加载时从已注入的 CloverLoader 运行时解析。只有构建运行时本身时，`CloverNT_KERNEL_API` 才展开成 `__attribute__((visibility("default")))`。
 

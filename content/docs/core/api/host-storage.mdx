@@ -1,0 +1,147 @@
+---
+title: Host、Storage 与 Async
+description: 宿主运行环境探测、强类型插件配置、键值持久化存储与异步 Future
+icon: HardDrive
+status: new
+---
+
+本页覆盖桌面模式与无头模式统一提供的运行环境查询（`CloverNT::Host`）、插件配置与持久化存储（`CloverNT::Storage`）以及异步结果原语（`CloverNT::Async`）。
+
+```cpp title="引入"
+#include <CloverNT/API/HostEnv.hpp>
+#include <CloverNT/API/Storage/PluginConfig.hpp>
+#include <CloverNT/API/Storage/PluginStorage.hpp>
+#include <CloverNT/API/Future.hpp>
+```
+
+## 宿主环境（`CloverNT::Host`）
+
+插件可以通过 `Host::isHeadless()` / `Host::hasUI()` 在运行期自动适配桌面有头与纯后端无头环境，而无需硬编码编译期宏：
+
+<TypeTable
+  type={{
+    RuntimeMode: {
+      type: 'enum class : std::uint8_t { Desktop = 0, Headless = 1 }',
+      description: '当前宿主运行模式枚举',
+    },
+    EnvironmentInfo: {
+      type: 'struct',
+      description: '完整环境快照：mode ("desktop" | "headless")、hasUI、platform ("windows" | "linux")、arch ("x64" | "arm64")、qqVersion、buildId、appId、qua、coreDir、pluginsDir、configDir、dataDir、logsDir、appDir、nodeVersion、uvVersion',
+    },
+    'runtimeMode() / runtimeModeName()': {
+      type: 'RuntimeMode / std::string_view',
+      description: '返回运行模式枚举或字符串（"desktop" / "headless"）',
+    },
+    'isHeadless() / hasUI()': {
+      type: 'bool noexcept',
+      description: '是否为无头模式 / 当前宿主是否拥有 Electron 图形界面与渲染进程',
+    },
+    'capabilities() / eventLogEnabled()': {
+      type: 'std::uint32_t / bool noexcept',
+      description: '返回底层 CloverHostCapability 位掩码 / config.toml 中 runtime.event_log 开关',
+    },
+    'configDirectory() / dataDirectory() / logsDirectory() / pluginsDirectory()': {
+      type: 'std::filesystem::path',
+      description: '返回工作区统一配置、持久化数据、日志与插件根目录路径',
+    },
+    'pluginConfigDirectory(pluginName) / pluginDataDirectory(pluginName)': {
+      type: 'std::filesystem::path',
+      description: '返回指定插件专属的配置子目录（<config_dir>/<pluginName>）与数据子目录（<data_dir>/<pluginName>）',
+    },
+    'environment()': {
+      type: 'EnvironmentInfo',
+      description: '采集并返回完整的宿主运行环境快照（PluginBase::env() 即对此函数的封装）',
+    },
+  }}
+/>
+
+## 强类型插件配置（`Storage::PluginConfig<T>`）
+
+基于 `CloverNT::Reflect` 聚合体反射，`PluginConfig<T>` 将 C++ 结构体自动映射到 `<config_dir>/<pluginName>/config.json`，首次构造时自动创建目录并写入缺失字段的默认值：
+
+```cpp title="强类型配置示例"
+struct BotOptions {
+    std::int64_t adminUin{10001};
+    std::string  commandPrefix{"/"};
+    bool         autoApproveFriend{false};
+};
+
+class MyBot : public CloverNT::Plugin::PluginBase {
+public:
+    bool load() {
+        auto cfg = config<BotOptions>();
+        logger().info("Admin={}, prefix={}", cfg->adminUin, cfg->commandPrefix);
+
+        // 原地修改并保存
+        (void) cfg.update([](BotOptions& next) {
+            next.autoApproveFriend = true;
+        });
+        return true;
+    }
+};
+```
+
+<TypeTable
+  type={{
+    'PluginConfig<T>(pluginName, defaults = {})': {
+      type: 'explicit constructor',
+      description: '绑定指定插件名与默认配置结构体，自动补齐磁盘 JSON 缺失项并完成初次加载',
+    },
+    'get() / operator*() / operator->()': {
+      type: 'const T& / const T*',
+      description: '直接访问当前内存中的配置值',
+    },
+    'reload()': {
+      type: 'Expected<void>',
+      description: '从磁盘重新加载并合并默认值',
+    },
+    'save(nextValue)': {
+      type: 'Expected<void>',
+      description: '将新结构体序列化写回磁盘并更新当前缓存值',
+    },
+    'update(mutatorFn)': {
+      type: 'Expected<void>',
+      description: '拷贝当前值交给 mutatorFn(T&) 修改，随后自动调用 save() 持久化',
+    },
+    'filePath()': {
+      type: 'std::filesystem::path',
+      description: '底层 JSON 配置文件路径',
+    },
+  }}
+/>
+
+## 键值持久化存储（`Storage::PluginStorage`）
+
+适合保存插件运行期状态或缓存数据（底层存储于 `<data_dir>/<pluginName>/storage.json`），所有支持 `Reflect` 编组的类型均可直接读写：
+
+<TypeTable
+  type={{
+    'PluginStorage::forPlugin(pluginName)': {
+      type: 'static std::shared_ptr<PluginStorage>',
+      description: '获取指定插件共享的存储实例（PluginBase::storage() 直接返回当前插件的引用）',
+    },
+    'has(key) / keys()': {
+      type: 'bool / std::vector<std::string>',
+      description: '判断键是否存在 / 列出全部键名',
+    },
+    'get<T>(key) / getOr<T>(key, fallback)': {
+      type: 'std::optional<T> / T',
+      description: '按反射类型读取键值；不存在或类型不匹配时返回 nullopt 或 fallback',
+    },
+    'set<T>(key, value)': {
+      type: 'Expected<void>',
+      description: '写入键值并持久化',
+    },
+    'remove(key) / clear() / reload() / flush()': {
+      type: '管理操作',
+      description: '删除单键、清空全部键值、从磁盘重载或强制刷盘',
+    },
+  }}
+/>
+
+## 异步原语（`CloverNT::Async`）
+
+`Future.hpp` 提供与跨语言反射层无缝互通的 `Future<T>`（即 [`Reflect::Async<T>`](/docs/core/api/reflect#异步与协程asynct) 的别名）与 `Promise<T>`，`NtClient` 的全部异步业务接口均返回 `Async::Future<T>`：
+
+- 支持 C++20 `co_await` 协程挂起、`.then(...)` 回调链式编排，或在非 V8 工作线程上等待结果。
+- `Async::Promise<T>` 提供 `future()`、`resolve(...)`、`reject(Error)` 与 `settle(Expected<T>)`，方便将回调式异步任务桥接为 `Future<T>`。

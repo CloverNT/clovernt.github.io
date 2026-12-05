@@ -114,7 +114,7 @@ CloverCore 的清单为编译期生成的:
 }
 ```
 
-每个子单元支持 `id`（可选，省略时按数组下标自动生成 `"unit0"`、`"unit1"`……，同一插件内不得重复）、`type`（必填，支持 `"native"`、`"js"` 或外部加载器 id，禁止嵌套 `"mixed"`）、`entry`、`preloadEntry`、`rendererEntry`、`platform` 与 `extraInfo`。完整开发说明见[开发混合插件](/docs/core/plugins/mixed)。
+每个子单元支持 `id`（可选，省略时按数组下标自动生成 `"unit0"`、`"unit1"`……，同一插件内不得重复）、`type`（必填，支持 `"native"`、`"js"` 或外部加载器 id，禁止嵌套 `"mixed"`）、`entry`、`preloadEntry`、`rendererEntry`、`platform`、`environments` 与 `extraInfo`。在无头模式（Headless）下，仅声明了 `preloadEntry` / `rendererEntry` 而未声明 `entry` 的纯前端 JS 子单元（或顶层 JS 插件）会被自动跳过，不影响其余后端单元加载。完整开发说明见[开发混合插件](/docs/core/plugins/mixed)。
 
 ## 可选字段
 
@@ -132,7 +132,11 @@ CloverCore 的清单为编译期生成的:
     },
     platform: {
       type: '"windows" | "linux" | "any"',
-      description: '用来限定平台。省略、空字符串或 "any" 表示不限。',
+      description: '用来限定操作系统平台。省略、空字符串或 "any" 表示不限。',
+    },
+    environments: {
+      type: 'string | string[]',
+      description: '限定宿主运行模式，取值可为 "desktop"、"headless"、"any" 或 "*"（支持单个字符串或字符串数组，混合插件子单元同样支持）。省略或空数组表示通用。',
     },
     passive: {
       type: 'boolean',

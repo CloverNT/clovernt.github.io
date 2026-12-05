@@ -4,7 +4,7 @@ description: 监听、修改与收发网络包
 icon: Send
 ---
 
-网络包是 CloverCore 最底层的能力，直接接触 QQ 和服务器之间的通信。
+网络包是 CloverCore 最底层的协议能力，直接接触 QQ 和服务器之间的通信。如果你只需要收发消息、查询群与好友资料等常规业务操作，优先使用高层 [`Nt::NtClient`](/docs/core/api/nt-client)（JS 侧 [`ctx.nt`](/docs/core/js-api/nt-client)），无需手动编解码 Protobuf，也不受 Packet / Credential 安全锁限制。
 
 
 <Callout type="error">
@@ -35,6 +35,11 @@ icon: Send
 - C++ 可以调用 `Nt::packetLocked()`、`Nt::credentialLocked()`（见 [Nt API 参考](/docs/core/api/nt)）
 - JavaScript 可以调用 `ctx.packet.packetLocked()`、`ctx.packet.credentialLocked()`
 - Raw 插件可以用 [`Nt.h` 里的 `CloverGetLocked()`](/docs/loader/reference/nt#默认上锁与安全状态)
+
+<Callout type="info" title="桌面模式与无头模式的差异">
+  上述默认上锁与弹窗确认机制针对**桌面模式（Desktop）**。  
+  在**无头模式（Headless）**下，由于宿主本身就是独立部署的无 UI 后端进程，不会使用 `CloverLoader.dat`，`Packet`、`Credential` 与 `PatchGuard` 族开箱即为解锁状态（`CloverGetLocked() == 0`）。
+</Callout>
 
 <Callout type="info">
   调试协议插件时，可以在 `CloverLoader` 同目录的 `config.toml` 中设置 `[runtime] packet_log = true`，让底层运行时在日志里记下每条 SSO 收发包的序号、命令名、账号和包体长度。

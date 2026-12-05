@@ -4,15 +4,15 @@ description: 面向 QQNT 的 Native / JavaScript 插件开发框架
 icon: Puzzle
 ---
 
-import { Blocks, Braces, Compass, Layers, Library, Palette, Rocket, Settings } from 'lucide-react';
+import { Blocks, Braces, Compass, Layers, Library, Palette, Rocket, Server, Settings } from 'lucide-react';
 
-CloverCore 是一个面向QQNT的插件加载框架，他提供了高层的高级API，并支持你使用C++和JavaScript两种语言编写插件。
+CloverCore 是一个面向 QQNT 的插件加载与开发框架，同时支持**桌面有头（Desktop）**与**纯后端无头（Headless）**两种运行模式，让你用 C++、JavaScript 或两者混合编写插件。
 
 ## 有什么优点
 
-### 随心所欲的调用Node.js / V8 API
+### 桌面与无头双模统一、自由调用 Node.js / V8 API
 
-借助[libcxx-build](https://github.com/CloverNT/libcxx-build)的 libc++ 预构建和 [qqnt-sdk](https://github.com/CloverNT/qqnt-sdk) 的 node / v8 头文件，你可以自由的通过头文件调用这些API，并且自动处理链接，无需担心ABI兼容性问题。
+借助 [libcxx-build](https://github.com/CloverNT/libcxx-build) 的 `libc++`（`__Cr`）预构建、桌面端 [qqnt-sdk](https://github.com/CloverNT/qqnt-sdk) 与无头端 [libnode](https://github.com/CloverNT/libnode) 头文件，C++ 插件既可以直接访问 Node.js / V8 API，又可以共享完整的 `CloverNT::Nt` 高层业务服务（消息、群管、好友、富媒体、票据等）、强类型事件总线与插件配置存储，无需担心跨模块 STL ABI 冲突。
 
 ### 完善的 C++ ↔ JavaScript 的互作体系
 
@@ -61,10 +61,11 @@ CloverCore是一个类型为`raw`的插件，直接被CloverLoader加载，之�
 如果你准备好开始使用CloverCore（无论你是用户或开发者），请参阅下面的文档：
 
 <Cards>
-  <Card icon={<Rocket />} title="安装与部署" href="/docs/core/getting-started/installation" description="所有用户都需要了解的内容"/>
-  <Card icon={<Settings />} title="CloverNT 设置界面" href="/docs/core/getting-started/settings-ui" description="在 QQ 设置里管理插件、调整字体、开启开发者选项"/>
+  <Card icon={<Rocket />} title="桌面模式安装与部署" href="/docs/core/getting-started/installation" description="在桌面 QQ 客户端中部署 CloverLoader 与 CloverCore"/>
+  <Card icon={<Server />} title="无头模式安装与部署" href="/docs/core/getting-started/headless" description="无需图形界面或安装 QQ，提取后端并以纯服务模式运行"/>
+  <Card icon={<Settings />} title="CloverNT 设置界面" href="/docs/core/getting-started/settings-ui" description="在桌面 QQ 设置里管理插件、调整字体、开启开发者选项"/>
   <Card icon={<Compass />} title="进阶指南" href="/docs/core/guides/events" description="深入了解 CloverCore 的高级用法"/>
-  <Card icon={<Library />} title="C++ API 参考" href="/docs/core/api" description="C++ 插件开发应参阅的API参考文档"/>
+  <Card icon={<Library />} title="C++ API 参考" href="/docs/core/api" description="C++ 插件开发应参阅的 API 参考文档"/>
   <Card icon={<Library />} title="JavaScript SDK" href="/docs/core/js-api" description="开始使用 JavaScript SDK 开发插件"/>
   <Card icon={<Palette />} title="主题与界面接管" href="/docs/core/js-api/theming" description="给 CloverNT 的页面换皮，或用自己的界面接管设置入口"/>
 </Cards>

@@ -5,11 +5,12 @@ icon: BookOpen
 full: true
 ---
 
-import { Cpu, Puzzle } from 'lucide-react';
+import { Cpu, Puzzle, Server } from 'lucide-react';
 
-CloverNT 是一个面向 QQNT 的插件开发平台。
+CloverNT 是一个面向 QQNT 的现代插件开发平台，支持 **Desktop（桌面有头模式）** 与 **Headless（纯后端无头模式）** 双形态运行：
 
-QQNT 是腾讯 QQ 的跨端架构，桌面端的前端是 Electron。CloverNT 利用这一点，把自己的组件加载进 QQ 进程，让你可以用 C++ 或者 JavaScript 写插件，去改界面、挂钩函数、监听事件。
+- **桌面模式（Desktop）**：注入官方桌面 QQ（Electron）进程，既可以修改前端界面、挂载设置面板，也可以在底层挂钩函数、收发协议包。
+- **无头模式（Headless）**：无需安装桌面 QQ 或图形界面，由内嵌 `libnode` 与虚拟隔离环境（`VirtualEnv`）直接承载官方 `wrapper.node`，适合服务器、容器与自动化部署。
 
 ## 从哪里开始
 
@@ -18,37 +19,44 @@ QQNT 是腾讯 QQ 的跨端架构，桌面端的前端是 Electron。CloverNT �
     icon={<Puzzle />}
     title="CloverCore"
     href="/docs/core"
-    description="Native / JavaScript 双端插件开发框架。要写插件，从这里开始。"
+    description="Native / JavaScript / Mixed 插件开发框架。安装部署与开发插件从这里开始。"
+  />
+  <Card
+    icon={<Server />}
+    title="无头模式部署"
+    href="/docs/core/getting-started/headless"
+    description="使用 CloverTools 准备 QQNT 后端，在服务器或本地以纯后端无头模式运行。"
   />
   <Card
     icon={<Cpu />}
     title="CloverLoader SDK"
     href="/docs/loader"
-    description="底层加载器对外暴露的 C 接口。需要直接对接运行时时看这里。"
+    description="底层加载器与宿主运行时对外暴露的 C / C++ 接口参考。"
   />
 </Cards>
 
 ## 平台由什么组成
 
-整条链路上有两个角色：
+简单来说只有两个大组件：
 
-- **CloverLoader** 启动 QQ，把运行时注入进去，并对外提供一组 C 接口。它不公开发布，文档里只覆盖它公开的 SDK 部分。
-- **CloverCore** 是开源的插件框架，由 CloverLoader 加载，再由它去加载 `plugins/` 下的插件。
+- **CloverLoader** 提供桌面注入启动器与无头宿主（含后端提取工具 `CloverTools`），负责拉起运行时并对外暴露稳定的 C 接口（`Kernel.h`、`Nt.h`、`Host.h`）。它不公开源码，文档覆盖其安装配置方式与公开 SDK。
+- **CloverCore** 是开源的插件框架，由 CloverLoader 作为 `raw` 插件加载，再统一编排 `plugins/` 下的 `native`、`js`、`mixed` 插件，并提供高层 `CloverNT::Nt` 业务客户端、跨语言 `Bridge` 与持久化存储。
 
 ```text
-CloverLoader  ──启动 QQ、注入运行时──▶  CloverLoader.dll / libCloverLoader.so
-                                                      │ 加载
-                                                      ▼
-                                                 CloverCore
-                                                      │ 加载
-                                                      ▼
-                                             你的 native / js 插件
+Desktop 模式 : CloverLoader ──拉起 QQ 并注入──▶ CloverLoader.dll / .so
+Headless 模式: CloverLoader ──libnode + VirtualEnv──▶ wrapper.node + CloverLoader.dll / .so
+                                                            │ 加载
+                                                            ▼
+                                                       CloverCore
+                                                            │ 加载
+                                                            ▼
+                                              你的 native / js / mixed 插件
 ```
 
 大多数人只需要关心 CloverCore。CloverLoader 的 SDK 是给要绕开 CloverCore、直接对接运行时的人准备的。
 
 ## 交流
 
-官方 QQ 群：`1097520805`。除此之外没有其他官方群，请认准这个号码，避免误入仿冒群。
+官方 QQ 群：`1097520805`。除此之外没有其他官方群。
 
 代码和问题反馈在 [GitHub 组织](https://github.com/CloverNT)。

@@ -152,7 +152,7 @@ C++ 与 JS 监听器的混合排队规则见[事件系统](/docs/core/guides/eve
 
 ### `clovernt:credential`
 
-捕获或刷新登录凭据时触发（只读、不可取消，仅在 Credential 族解锁时触发），载荷类型为 `Credential`：
+捕获或刷新登录凭据时触发（只读、不可取消；桌面模式下仅在 Credential 族解锁时触发，无头模式默认触发），载荷类型为 `Credential`：
 
 <TypeTable
   type={{
@@ -161,6 +161,39 @@ C++ 与 JS 监听器的混合排队规则见[事件系统](/docs/core/guides/eve
     a2: { type: 'Uint8Array', description: '长期凭据字节' },
     d2: { type: 'Uint8Array', description: '会话凭据字节' },
     d2Key: { type: 'Uint8Array', description: '16 字节会话密钥' },
+  }}
+/>
+
+### 消息、群组、好友与登录内建事件
+
+桌面模式与无头模式下均内建完整的 QQNT 业务事件（无需解锁底层 `Packet` 族即可订阅）：
+
+<TypeTable
+  type={{
+    'clovernt:ready': {
+      type: 'ReadyEvent',
+      description: '账号完成登录且 NT 会话服务就绪时触发；也可直接用 ctx.onReady(fn)',
+    },
+    'clovernt:login-qrcode / scanned / verify-required / connected / disconnected / failed / kicked-offline': {
+      type: '登录与连接状态事件',
+      description: '二维码下发与扫码确认、设备锁验证提示、连接建立/断开、登录失败以及被踢下线通知',
+    },
+    'clovernt:message / private-message / group-message / temp-message / message-sent / message-recalled': {
+      type: 'MessageEvent / MessageRecalledEvent',
+      description: '收到聊天消息（message 为全量汇总，private/group/temp 按会话）、自身消息发出与撤回通知。MessageEvent 包含解析好的 segments 消息段数组、rawText、sender* 及 quote 引用信息',
+    },
+    'clovernt:group-*': {
+      type: '群变更与互动事件',
+      description: 'group-member-increase / decrease、group-admin-change、group-mute / whole-mute、group-name-change、group-card-change、group-title-change、group-essence-change、group-reaction、group-poke、group-file-upload、group-lucky-king、group-honor-change、group-disband',
+    },
+    'clovernt:friend-* / profile-like / contact-pin-change': {
+      type: '好友与系统通知事件',
+      description: 'friend-add、friend-delete、friend-poke、friend-file-upload、friend-typing、profile-like、contact-pin-change',
+    },
+    'clovernt:friend-request / group-request': {
+      type: 'FriendRequestEvent / GroupRequestEvent',
+      description: '收到加好友请求或加群/邀请进群请求时触发（含 flag、comment 等，可配合 ctx.nt.friends / ctx.nt.group 处理）',
+    },
   }}
 />
 

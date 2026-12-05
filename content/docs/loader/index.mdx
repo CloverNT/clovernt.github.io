@@ -8,7 +8,7 @@ icon: Cpu
 
 CloverLoader 是整个 CloverNT 的底座。
 
-它负责启动 QQ、把运行时注入进去，然后对外暴露一组 C 接口，让上层代码能挂钩函数、读写模块、收发网络包。
+它负责启动桌面 QQ 或拉起无头 `libnode` 宿主，加载底层运行时，然后对外暴露一组稳定的 C 接口，让上层代码能挂钩函数、查询宿主环境、收发网络包。
 
 你多半用不上这套 SDK。写插件应该用 [CloverCore 的 C++ API](/docs/core/api) 它更现代，更安全。
 
@@ -22,18 +22,20 @@ CloverLoader 是整个 CloverNT 的底座。
 
 | 能力 | 接口 |
 | --- | --- |
-| Inline Hook 与导入表 Hook | `CloverHookInline`、`CloverHookImport`、`CloverHookRemove` |
+| Inline Hook 与导入表 Hook | `CloverHookInline`、`CloverHookImport`、`CloverHookRemove`、`CloverResolveHookTarget` |
 | 模块查询 | `CloverModuleBase`、`CloverModuleSize` |
 | 日志与控制台 | `CloverLogWrite`、`CloverConsoleEmit` |
 | 模块加载通知 | `CloverDllLoadSubscribe`、`CloverDllLoadUnsubscribe` |
 | 事件总线 | `CloverEventSubscribe`、`CloverEventUnsubscribe`、`CloverEventEmit` |
 | 运行时元信息 | `CloverPluginsDirectory`、`CloverQQVersion`、`CloverSelfVersion` |
-| 网络包与安全状态 | `CloverPacketReady`、`CloverPacketSend`、`CloverPacketCall`、`CloverPacketReceiveByCommand`、`CloverPacketReceiveBySequence`、`CloverPacketCredential`、`CloverGetLocked`（默认上锁，见 [Nt.h](/docs/loader/reference/nt#默认上锁与安全状态)） |
+| 网络包与安全状态 | `CloverPacketReady`、`CloverPacketSend`、`CloverPacketCall`、`CloverPacketReceiveByCommand`、`CloverPacketReceiveBySequence`、`CloverPacketCredential`、`CloverGetLocked`（桌面模式默认上锁，无头模式不锁定，见 [Nt.h](/docs/loader/reference/nt#默认上锁与安全状态)） |
+| 宿主模式与无头环境 | `CloverHostGetMode`、`CloverHostGetCapabilities`、`CloverHostGet*` 目录/元数据查询、`wrapper.node` 枚举与无头宿主入口（见 [Host.h](/docs/loader/reference/host)） |
 
 <Cards>
-  <Card title="Kernel.h" href="/docs/loader/reference/kernel-c" description="全部函数、类型与枚举的逐项说明。" />
-  <Card title="Kernel.hpp" href="/docs/loader/reference/kernel-cpp" description="RAII 句柄与模板化 Hook" />
+  <Card title="Kernel.h" href="/docs/loader/reference/kernel-c" description="Hook、模块、日志、事件总线等核心 C 函数与类型。" />
+  <Card title="Kernel.hpp" href="/docs/loader/reference/kernel-cpp" description="RAII 句柄与模板化 Hook 封装。" />
   <Card title="Nt.h" href="/docs/loader/reference/nt" description="SSO 网络包的收发、凭据读取与锁定状态查询。" />
+  <Card title="Host.h" href="/docs/loader/reference/host" description="桌面 / 无头运行模式探测、统一目录查询与 wrapper.node 宿主接口。" />
 </Cards>
 
 ## 支持的平台
@@ -49,6 +51,7 @@ CloverLoader 是整个 CloverNT 的底座。
     <File name="Kernel.h" />
     <File name="Kernel.hpp" />
     <File name="Nt.h" />
+    <File name="Host.h" />
   </Folder>
   <Folder name="lib">
     <Folder name="windows-x64">

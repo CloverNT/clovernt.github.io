@@ -19,7 +19,7 @@ import type { CloverContext, PluginDefinition } from '@clovernt/sdk';
 
 你应该用 git 依赖安装，装法详见开发页里的"类型声明"一节。
 
-除了类型，SDK 在运行时导出的值包括：`clovernt`、`cloverntRenderer`、`definePlugin`、`EventPriority`、设置页辅助函数（`registerSettingsPage`、`unregisterSettingsPage`、`openCloverSettings`），以及 **CloverWire** 二进制协议工具（`Wire`、`encodeWire`、`decodeWire`、`encodeWireArgs`、`decodeWireArgs`、`encodeWireVoid`、`encodeWireError`、`fnv1a64`、`WireWriter`、`WireReader`、`WireError`、`WireErrorCode`、`WireFlags`）。其余均为类型声明，由 C++ 反射与 Alka 绑定自动生成，用 `import type` 引入。
+除了类型，SDK 在运行时导出的值包括：`clovernt`、`cloverntRenderer`、`definePlugin`、`EventPriority`、高层业务客户端与消息构建器（`nt`、`seg`、`MessageBuilder`、`msg`、`Peers`、`ChatType`）、设置页辅助函数（`registerSettingsPage`、`unregisterSettingsPage`、`openCloverSettings`），以及 **CloverWire** 二进制协议工具（`Wire`、`encodeWire`、`decodeWire`、`encodeWireArgs`、`decodeWireArgs`、`encodeWireVoid`、`encodeWireError`、`fnv1a64`、`WireWriter`、`WireReader`、`WireError`、`WireErrorCode`、`WireFlags`）。其余均为类型声明，由 C++ 反射与 Alka 绑定自动生成，用 `import type` 引入。
 
 ## clovernt 全局与代理
 
@@ -43,9 +43,9 @@ SDK 导出了两个按需转发到 `globalThis.clovernt` 的 `Proxy`：
 
 <TypeTable
   type={{
-    主进程: {
+    '主进程 / 无头宿主': {
       type: 'MainCloverApi（即 clovernt）',
-      description: '完整的后端运行时能力：环境信息、events、bridge、packet、deasync、log 与插件生命周期管理',
+      description: '完整的后端运行时能力：env 环境信息、nt 业务客户端、storage / config 持久化存储、events、bridge、packet、deasync、log 与插件生命周期管理（桌面与无头模式通用）',
     },
     preload: {
       type: '基础 IPC 桥',
@@ -73,6 +73,7 @@ QQ 自己的页面指来源是 `app://.` 的页面。
     qqVersion: { type: 'string', description: '宿主 QQ 的版本号' },
     coreDir: { type: 'string', description: 'CloverCore 所在目录的绝对路径' },
     pluginsDir: { type: 'string', description: '插件根目录（plugins/）的绝对路径' },
+    env: { type: 'HostEnvironment', description: '宿主环境信息（mode 为 "desktop" 或 "headless"，hasUI 表示是否存在渲染界面，以及版本与目录路径）' },
     plugins: {
       type: 'LoadedPlugin[]',
       description: '已加载 JS 插件列表（PluginListing[] 别名），不含 native 和其他类型的插件，启动时排队等待加载的 JS 插件也会列出。每项有 name，以及 main、preload、renderer 三个入口的绝对路径（未声明则为 undefined）。每次访问都是最新的',
@@ -81,7 +82,16 @@ QQ 自己的页面指来源是 `app://.` 的页面。
       type: 'CloverLogger',
       description: '取一个带作用域的日志器，scope 就是日志标题，通常填插件名',
     },
+    'storage(pluginName?)': {
+      type: 'PluginStorage',
+      description: '获取指定插件（省略时为默认全局槽）的持久化键值存储',
+    },
+    'config(pluginName?, defaults?)': {
+      type: 'TypedPluginConfig<T>',
+      description: '获取插件 JSON 配置对象，参见「业务客户端与存储」',
+    },
     events: { type: 'CloverEvents', description: '事件 API，见「事件 API」一章' },
+    nt: { type: 'NtClientApi', description: '高层 QQNT 业务客户端（消息、群组、好友、富媒体、票据等），见「业务客户端与存储」' },
     bridge: { type: 'Bridge', description: '跨语言数据桥（对象暴露、RPC、有界流、SharedArrayBuffer），见「Bridge 与 CloverWire」一章' },
     packet: { type: 'PacketApi', description: '网络包 API，见「网络包 API」一章' },
     deasync: {
@@ -226,7 +236,8 @@ CloverCore 怎么从模块的导出里认出这几种形状，可参见[开发 J
 
 <Cards>
   <Card title="CloverContext" href="/docs/core/js-api/context" description="插件入口收到的上下文。" />
-  <Card title="事件 API" href="/docs/core/js-api/events" description="监听与发布事件。" />
+  <Card title="事件 API" href="/docs/core/js-api/events" description="监听与发布事件（含消息、群管、好友内建事件）。" />
+  <Card title="业务客户端与存储" href="/docs/core/js-api/nt-client" description="高层 NtClient、消息构建器 seg / MessageBuilder 与插件配置存储。" />
   <Card title="Bridge 与 CloverWire" href="/docs/core/js-api/bridge" description="跨语言对象暴露、零解包二进制 RPC、有界数据流与共享内存。" />
   <Card title="网络包 API" href="/docs/core/js-api/packet" description="收发 SSO 网络包。" />
   <Card title="设置面板 UI" href="/docs/core/js-api/settings" description="在渲染进程向 CloverNT 设置面板注册自定义页面。" />

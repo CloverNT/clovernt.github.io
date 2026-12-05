@@ -36,9 +36,14 @@ icon: Blocks
     'logger()': { type: 'Logger&', description: 'protected。标题是插件名，同名 Logger 会全局共享' },
     'name() / type()': { type: 'std::string_view', description: 'protected。取自 clover.json' },
     'manifest()': { type: 'Manifest const&', description: 'protected' },
-    'directory()': { type: 'std::filesystem::path const&', description: 'protected。插件自己所在的目录' },
-    'dataDir()': { type: 'std::filesystem::path', description: 'protected。directory() / "data"，注意目录不会自动创建' },
-    'configDir()': { type: 'std::filesystem::path', description: 'protected。directory() / "config"，注意目录不会自动创建' },
+    'directory()': { type: 'std::filesystem::path const&', description: 'protected。插件自己所在的目录（plugins/<name>）' },
+    'dataDir()': { type: 'std::filesystem::path', description: 'protected。Host::pluginDataDirectory(name())，对应 <data_dir>/<name>' },
+    'configDir()': { type: 'std::filesystem::path', description: 'protected。Host::pluginConfigDirectory(name())，对应 <config_dir>/<name>' },
+    'env()': { type: 'Host::EnvironmentInfo', description: 'protected。当前宿主运行模式（desktop / headless）、hasUI 与目录版本快照' },
+    'storage()': { type: 'Storage::PluginStorage&', description: 'protected。本插件专属键值持久化存储' },
+    'config<T>(defaults = {})': { type: 'Storage::PluginConfig<T>', description: 'protected。本插件专属强类型 JSON 配置包装器' },
+    'nt()': { type: 'Nt::NtClient&', description: 'protected。返回全局 Nt::client() 业务客户端引用' },
+    'events() / bridge()': { type: 'ScopedEventsFacade / ScopedBridgeFacade', description: 'protected。自动绑定当前插件（或混合插件子单元）归属键的事件总线与 Bridge 访问器' },
   }}
 />
 
@@ -120,6 +125,14 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
     'NativePlugin::nativeHandle()': {
       type: 'void*',
       description: '动态库的系统句柄。Windows 上对应的是加载用的副本，不是 entryPath()',
+    },
+    'NativePlugin::ownerKey()': {
+      type: 'std::string',
+      description: '资源归属键（普通插件为 name()，混合插件子单元为 "<插件名>#<单元id>"）',
+    },
+    'NativePlugin::logger() / env() / storage() / config<T>() / nt() / events() / bridge()': {
+      type: '便捷访问器',
+      description: '与 PluginBase 同名方法语义一致，供不继承 PluginBase、直接接收 NativePlugin& 的插件使用',
     },
     'NativePlugin::Callback': {
       type: 'bool (*)(NativePlugin&)',

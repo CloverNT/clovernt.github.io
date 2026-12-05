@@ -73,6 +73,12 @@ icon: Binary
       parameters: [{ name: 'hook', description: '待卸载的句柄' }],
       returns: '成功为非 0',
     },
+    CloverResolveHookTarget: {
+      type: 'CloverAddress CloverResolveHookTarget(CloverAddress trampolineAddress)',
+      description: '若给定地址落在某个由 CloverHookInline 分配的跳板（trampoline）内存区间内，反查并返回原被挂钩函数的入口地址；用于栈回溯或模块归属反查',
+      parameters: [{ name: 'trampolineAddress', description: '待查询的指令地址' }],
+      returns: '命中跳板时返回原目标函数地址，否则返回 0',
+    },
   }}
 />
 
@@ -234,12 +240,12 @@ detour 的签名写错不会有任何编译期提示，运行起来就是栈被�
   type={{
     CloverPluginsDirectory: {
       type: 'const char* CloverPluginsDirectory()',
-      description: '插件目录路径（优先取非空环境变量 CLOVERNT_PLUGINS_DIR，否则为 CloverLoader 运行时所在目录下的 plugins）。返回的字符串由运行时持有，不要释放',
+      description: '插件目录路径（优先取无头命令行 --plugins-dir 或非空环境变量 CLOVERNT_PLUGINS_DIR，否则为 CloverLoader 运行时所在目录下的 plugins）。返回的字符串由运行时持有，不要释放',
       returns: '以 NUL 结尾的路径',
     },
     CloverQQVersion: {
       type: 'const char* CloverQQVersion()',
-      description: '从宿主程序目录向上查找 resources/app/package.json 读取到的 QQ 版本号，形如 9.9.32-50969；未找到时为空字符串',
+      description: '读取当前 QQNT 版本号，形如 9.9.32-50969（桌面模式从宿主 resources/app/package.json 解析，无头模式从 backend/manifest.json 解析）；未找到时为空字符串',
       returns: '以 NUL 结尾的版本串',
     },
     CloverSelfVersion: {

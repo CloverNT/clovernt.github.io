@@ -1,5 +1,5 @@
 {
   "title": "入门",
   "icon": "Rocket",
-  "pages": ["installation", "settings-ui", "quick-start", "toolchain"]
+  "pages": ["installation", "headless", "settings-ui", "quick-start", "toolchain"]
 }

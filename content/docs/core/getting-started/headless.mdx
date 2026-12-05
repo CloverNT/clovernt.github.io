@@ -1,0 +1,372 @@
+---
+title: 无头模式安装与部署
+description: 无需图形桌面环境或安装 QQ，使用 CloverTools 提取后端并以无头模式运行 CloverNT
+icon: Server
+status: new
+---
+
+**无头模式（Headless Mode）**允许你在不安装桌面 QQ、没有图形界面（X11 / Wayland / Windows 桌面会话）的环境中直接运行 QQNT 内核与 CloverNT 插件生态，适合 服务器、容器环境、后台服务与机器人框架部署。
+
+如果你希望在正常使用的桌面 QQ 客户端中加载 UI 美化与功能插件，请改看[桌面模式安装与部署](/docs/core/getting-started/installation)。
+
+## 与桌面模式有什么不同
+
+| 维度 | 桌面模式（Desktop） | 无头模式（Headless） |
+| --- | --- | --- |
+| 宿主进程 | 注入系统已安装的官方桌面 QQ | 由 `CloverLoader` 内嵌 `libnode`（`libc++ __Cr`）直接承载提取出的 `wrapper.node` |
+| 图形界面与渲染层 | 完整 Electron 窗口，支持 `preloadEntry` / `rendererEntry` 与设置面板 | 无任何窗口依赖，仅运行 `native` 插件与 JS 主进程入口 |
+| 环境隔离 | 直接使用宿主机真实系统环境 | 内建虚拟化隔离（独立硬件指纹、虚拟注册表）|
+| 敏感接口锁 | 默认锁定 `Packet` 与 `Credential` 接口，需用户在图形确认框中解锁 | **不创建 `CloverLoader.dat`，也不锁定敏感接口**（`CloverGetLocked()` 恒为 `0`，开箱即用协议与凭据能力） |
+
+## 前置准备
+
+### 1. 准备无头版 CloverLoader
+
+无头版发行包命名为 `CloverLoader-Headless-<os>-<arch>-<ver>.7z`（支持 `windows-x64`、`windows-arm64`、`linux-x64`、`linux-arm64`）。解压到一个独立的工作目录后，包含以下文件：
+
+- **Windows**：`CloverLoader.exe`、`CloverLoader.dll`、`CloverTools.exe`、`libnode.dll`、`config.toml`
+- **Linux**：`CloverLoader`、`libCloverLoader.so`、`CloverTools`、`libnode.so.147`（随构建版本匹配）、`config.toml`
+
+<Callout type="warn">
+  桌面版 `CloverLoader-Desktop-*` 与无头版 `CloverLoader-Headless-*` 的二进制**不能混用**。  
+  无头版额外自带了后端提取工具 `CloverTools` 与定制 `libc++ (__Cr)` ABI 的 `libnode` 动态库。
+</Callout>
+
+### 2. 获取无头版 CloverCore
+
+前往 [CloverCore Releases](https://github.com/CloverNT/CloverCore/releases) 或 [GitHub Actions](https://github.com/CloverNT/CloverCore/actions) 下载带 **`Headless`** 标识的产物：
+
+- 产物名称：`CloverCore-Headless-<Platform>-<Arch>`（例如 `CloverCore-Headless-windows-x64` 或 `CloverCore-Headless-linux-x64`）
+
+<Callout type="error">
+  **请务必下载 `CloverCore-Headless-*`，不要下载桌面版的 `CloverCore-<Platform>-<Arch>`！**
+
+  桌面版链接的是 Electron / `QQNT.dll` 符号并带有前端 `framework/` 目录；无头版链接的是 `libnode`，解压后 `CloverCore/` 目录内只有 `clover.json` 与 `CloverCore.dll`（Linux 下为 `CloverCore.so`），混放会导致加载时符号找不到。
+</Callout>
+
+### 3. 准备官方 QQNT 安装包
+
+下载与你当前操作系统和 CPU 架构一致的官方桌面版 QQNT 安装包（无需在系统里执行安装）：
+
+- **Windows**：官方 `.exe` 安装包（如 `QQ_9.9.x_x64_01.exe` / ARM64 安装包），也可以直接指向本机已安装的 QQNT 目录。
+- **Linux**：官方 `.deb` 安装包（如 `linuxqq_3.2.x_amd64.deb` / `arm64.deb`）或已安装的 `/opt/QQ` 目录。
+
+<Callout type="info" title="Linux 系统库依赖">
+  无头模式**不需要启动任何 X11 / Wayland 显示服务**，但官方 Linux 版 `wrapper.node` 及其伴生库在编译期动态链接了若干基础系统库。  
+  若在精简版 Ubuntu / Debian Server 或 Docker 容器中部署，请确保已安装基础运行库：
+
+  ```bash
+  sudo apt-get update && sudo apt-get install -y \
+    ca-certificates libx11-6 libx11-xcb1 libxext6 libxcb1 \
+    libuuid1 libgssapi-krb5-2 libgcrypt20 libgnutls30t64
+  ```
+  （较旧的 Debian / Ubuntu 发行版中最后一项包名为 `libgnutls30`。）
+</Callout>
+
+## 部署步骤
+
+<Steps>
+<Step>
+
+### 用 CloverTools 提取 QQNT 后端
+
+在无头版 `CloverLoader` 所在目录下运行 `CloverTools`，从官方安装包中提取 `wrapper.node`、依赖的动态库、和一些运行时信息到 `./backend` 目录，并顺带执行一次自检查（`-v`）：
+
+<Tabs items={['Windows', 'Linux']}>
+  <Tab value="Windows">
+
+```powershell
+# 从官方安装包提取到当前目录的 backend/ 下，并验证 wrapper.node 可正常加载与挂钩
+.\CloverTools.exe -i C:\Downloads\QQ_9.9.x_x64_01.exe -o . -v
+
+# 若后续升级 QQNT 版本需要覆盖已有 backend/，加上 -f (--force)
+.\CloverTools.exe -i C:\Downloads\QQ_new_x64.exe -o . -f -v
+```
+
+  </Tab>
+  <Tab value="Linux">
+
+```bash
+# 先用 dpkg-deb 解出官方 .deb 包内容（无需 root 安装），再交由 CloverTools 提取与校验
+dpkg-deb -x ~/Downloads/linuxqq_3.2.x_amd64.deb /tmp/qq-unpack
+./CloverTools -i /tmp/qq-unpack/opt/QQ -o . -v
+rm -rf /tmp/qq-unpack
+
+# 如果机器上本来就装了 /opt/QQ，也可以直接指定：
+./CloverTools -i /opt/QQ -o . -v
+```
+
+  </Tab>
+</Tabs>
+
+看到末尾输出 `[INF] [Tools] Verification succeeded.` 即表示提取、特征码匹配与环境自检全部通过。
+
+`CloverTools` 支持的全部命令行选项：
+
+<TypeTable
+  type={{
+    '-i, --installer <path>': {
+      type: 'string（必填）',
+      description: '官方 QQ 安装包或已解包/已安装的 QQ 目录路径（如 /opt/QQ）',
+    },
+    '-o, --output <dir>': {
+      type: 'string（必填）',
+      description: '工作区根目录（会自动写入 <dir>/backend，并初始化 config/、plugins/、data/、logs/ 子目录）或直接指定 backend 目录路径',
+    },
+    '-f, --force': {
+      type: 'flag',
+      description: '允许覆盖目标目录中已存在的 wrapper.node 与伴生文件（升级后端版本时使用）',
+    },
+    '-v, --verify-load': {
+      type: 'flag',
+      description: '提取完成后立即在隔离环境中试加载 wrapper.node 并校验全部底层特征码钩子',
+    },
+    '-l, --log-level <level>': {
+      type: 'string',
+      default: '"info"',
+      description: '日志详细程度：debug | info | warn | error',
+    },
+  }}
+/>
+
+</Step>
+<Step>
+
+### 放入 CloverCore 与插件
+
+将下载好的无头版 `CloverCore` 文件夹以及你需要的业务插件放入 `plugins/` 目录。完整的工作区结构如下：
+
+<Files>
+  <Folder name="clover-headless" defaultOpen>
+    <Folder name="backend" defaultOpen>
+      <File name="manifest.json" />
+      <File name="wrapper.node" />
+      <File name="QQNT.dll（仅 Windows 自动合成桩）" />
+      <Folder name="win64 或 sharp-lib / 依赖库" />
+    </Folder>
+    <Folder name="config" />
+    <Folder name="data" />
+    <Folder name="logs" />
+    <Folder name="plugins" defaultOpen>
+      <Folder name="CloverCore" defaultOpen>
+        <File name="clover.json" />
+        <File name="CloverCore.dll（Linux 下为 CloverCore.so）" />
+      </Folder>
+      <Folder name="MyBotPlugin">
+        <File name="clover.json" />
+        <File name="main.cjs" />
+      </Folder>
+    </Folder>
+    <File name="CloverLoader.exe（Linux 下为 CloverLoader）" />
+    <File name="CloverLoader.dll（Linux 下为 libCloverLoader.so）" />
+    <File name="CloverTools.exe（Linux 下为 CloverTools）" />
+    <File name="libnode.dll（Linux 下为 libnode.so.*）" />
+    <File name="config.toml" />
+  </Folder>
+</Files>
+
+<Callout type="info">
+  `backend/manifest.json` 由 `CloverTools` 自动生成，记录了对应版本官方文件的真实大小、SHA-256 、`AppID`、`QUA`、内建脚本列表及一些关键运行时信息。
+  请保持 `backend/` 完整，不要手动删改 `manifest.json`，尤其是和 "Amgom" 相关的内容。
+</Callout>
+
+</Step>
+<Step>
+
+### 配置 `config.toml` 与虚拟环境
+
+编辑根目录下的 `config.toml`，按需配置目录路径、自动登录策略与虚拟设备主机名/用户名：
+
+```toml title="config.toml"
+[loader]
+# 日志级别：debug | info | warning | error | fatal
+log_level = "info"
+
+# 统一配置、持久化数据与日志根目录（支持相对工作区路径）
+config_dir = "config"
+data_dir = "data"
+logs_dir = "logs"
+
+# 后端 wrapper.node 路径；留空默认自动读取 ./backend/wrapper.node
+# wrapper = "backend/wrapper.node"
+
+[runtime]
+# 打印底层 SSO 网络包收发调试日志
+packet_log = false
+# 在控制台打印收到的消息、通知与请求摘要日志
+event_log = true
+
+[account]
+# 目标登录 QQ 号；留空则首次启动直接拉取终端登录二维码
+uin = ""
+# 可选密码：支持明文或 "md5:<32位十六进制>"；通常推荐首次扫码后依靠 quick_login 免密重登
+password = ""
+# 优先尝试本地已保存凭据快速登录
+quick_login = true
+# 启动后自动执行登录流程
+auto_login = true
+# 快速登录或密码登录失败时自动回退到终端二维码登录
+qrcode_fallback = true
+# 账号被踢下线时是否自动退出进程（配合 systemd / Docker 重启策略使用）
+exit_on_kicked = false
+# 启动就绪后延迟多少秒发起自动登录
+login_delay = 3
+
+[environment]
+# 启用无头虚拟环境隔离（Windows 虚拟注册表/硬件指纹/WMI/文件系统重定向，Linux 环境隔离）
+enabled = true
+# 自定义虚拟设备主机名与系统用户名（非空时优先级高于 data/env/device.json 中的同名字段）
+host_name = ""
+user_name = ""
+# 使用绑定在 device.json 内的便携式密钥接管 Windows DPAPI 加解密，方便跨机器迁移 data/ 目录
+portable_dpapi = true
+# 隐藏云服务器 / 虚拟机 / 容器特征（CPUID hypervisor 位、虚拟网卡 OUI、驱动痕迹等）
+hide_hypervisor = true
+```
+
+#### 关于 `data/env/device.json` 设备指纹
+
+首次启动无头实例时，`VirtualEnv` 会在 `data/env/device.json` 自动生成一套 PC 硬件（主板、CPU、内存、NVMe 磁盘序列号、GPU、声卡、显示器、非虚拟化网卡 MAC 与便携式 DPAPI 主密钥）并持久化保存。
+
+- **后续启动复用**：只要 `data/env/device.json` 存在，每次启动都会原样读取而不会重新随机或改写文件，确保账号设备指纹稳定。
+- **覆盖优先级**：你可以直接手动编辑 `data/env/device.json` 中的任意字段（支持 `//` 注释）；而如果在 `config.toml` 的 `[environment]` 下填写了非空的 `host_name` 或 `user_name`，它们会在运行期覆盖 `device.json` 里的 `identity.host_name` 与 `identity.user_name`（不会破坏磁盘上的 `device.json` 原文件）。
+- **可迁移**：得益于 `portable_dpapi = true`，将整个工作区（含 `data/` 与 `config/`）迁移到另一台同架构机器后，登录态凭据仍然可以直接解密复用。
+
+</Step>
+<Step>
+
+### 启动与登录
+
+直接运行 `CloverLoader` 即可启动无头宿主：
+
+```bash
+# 直接按 config.toml 启动（首次无登录态时会在终端直接渲染二维码，并保存二维码图片路径到日志）
+./CloverLoader
+
+# 也可以通过命令行参数覆盖配置项，例如指定账号、数据目录与日志级别
+./CloverLoader -u 10001 -d ./data-bot1 -c ./config-bot1 -l info
+```
+
+首次启动未登录账号时，终端会直接打印字符二维码，同时保存二维码图片至 `data/nt/qrcode.png`（完整输出镜像写入 `logs/latest.log`）。用手机 QQ 扫码确认后即完成上线。
+
+此后凭据保存在 `data/` 下，下次启动会通过 `quick_login` 自动免扫码重连。
+
+无头版 `CloverLoader` 支持的完整命令行参数如下（命令行参数优先级高于 `config.toml`）：
+
+<TypeTable
+  type={{
+    '-h, --help': {
+      type: 'flag',
+      description: '显示命令行帮助信息并退出',
+    },
+    '-w, --wrapper <path>': {
+      type: 'string',
+      description: '指定 wrapper.node 路径（默认自动探测 ./backend/wrapper.node）',
+    },
+    '-c, --config-dir <dir>': {
+      type: 'string',
+      description: '覆盖统一配置目录（默认读取 config.toml 的 loader.config_dir，即 ./config）',
+    },
+    '-d, --data-dir <dir>': {
+      type: 'string',
+      description: '覆盖持久化数据目录（默认 ./data）。多账号多开时可指向各自独立的数据目录',
+    },
+    '-p, --plugins-dir <dir>': {
+      type: 'string',
+      description: '覆盖插件目录（高于环境变量 CLOVERNT_PLUGINS_DIR，默认 ./plugins）',
+    },
+    '-e, --entry <path>': {
+      type: 'string',
+      description: '可选自定义 JS 引导脚本路径（留空使用 CloverCore 原生无头引导流程）',
+    },
+    '-u, --uin <uin>': {
+      type: 'string',
+      description: '覆盖本次启动的目标登录 QQ 号',
+    },
+    '--password <pwd>': {
+      type: 'string',
+      description: '覆盖登录密码（支持明文或 md5:<hex>）',
+    },
+    '--login-delay <sec>': {
+      type: 'uint32',
+      description: '覆盖启动就绪到发起自动登录之间的等待秒数',
+    },
+    '--no-qrcode': {
+      type: 'flag',
+      description: '禁止在未登录或自动登录失败时自动拉取二维码',
+    },
+    '--exit-on-waiting': {
+      type: 'flag',
+      description: '初始化至等待登录态后立即以退出码 0 结束（常用于部署编排自检）',
+    },
+    '--node-arg <FLAG>': {
+      type: 'string（可重复）',
+      description: '向内嵌 Node.js / V8 传递额外启动标志（如 --max-old-space-size=512）',
+    },
+    '--env <KEY=VALUE>': {
+      type: 'string（可重复）',
+      description: '在启动前注入额外的进程环境变量',
+    },
+    '--log-file <path>': {
+      type: 'string',
+      description: '额外指定日志输出文件路径（默认自动镜像终端输出至 <logs_dir>/latest.log）',
+    },
+    '-l, --log-level <level>': {
+      type: 'string',
+      description: '覆盖日志级别：debug | info | warn | error | fatal',
+    },
+    '-- <args...>': {
+      type: '位置参数',
+      description: '双横线后的参数原样透传给自定义入口脚本',
+    },
+  }}
+/>
+
+</Step>
+</Steps>
+
+## 常见问题
+
+<Accordions>
+  <Accordion title="启动时报 failed to load raw plugin: .../CloverCore.dll (.so)">
+
+  最常见的两个原因：
+  1. **下错了桌面版 CloverCore**：请确认下载的是 `CloverCore-Headless-<Platform>-<Arch>`，而不是桌面版 `CloverCore-<Platform>-<Arch>`。
+  2. **平台或架构不匹配**：例如在 ARM64 机器上放入了 `x64` 构建产物，或缺失了同目录的 `libnode.dll` / `libnode.so.*`。
+
+  </Accordion>
+  <Accordion title="如何升级无头后端的 QQNT 版本？">
+
+  下载新版官方 QQNT 安装包后，对现有工作区执行：
+
+  ```bash
+  CloverTools -i <新版安装包或解包目录> -o . -f -v
+  ```
+
+  加上 `-f`（`--force`）会原地更新 `backend/` 下的 `wrapper.node`、伴生库与 `manifest.json`，**不会删除或重置** `data/`（登录态与 `device.json`）、`config/` 和 `plugins/`。
+  
+  看到 `Verification succeeded.` 后再重启 `CloverLoader` 即可。
+
+  </Accordion>
+  <Accordion title="桌面插件直接放进无头模式能跑吗？">
+
+  - 纯后端逻辑的 `native`、`js`（声明了 `entry`）和 `mixed` 插件可以直接在无头模式下运行。
+  - 无头模式下没有 Electron 渲染进程（`Host::hasUI() == false`），清单中的 `preloadEntry` 与 `rendererEntry` 会被安全跳过；只声明了 `preloadEntry` / `rendererEntry` 而没有 `entry` 的纯前端美化插件不会执行任何代码。
+  - 如果插件同时兼容桌面与无头模式，可以在 C++ 中通过 `CloverNT::Host::isHeadless()`（或 `PluginBase::env().hasUI`）、在 JS 中通过 `ctx.env.mode === 'headless'`（或 `ctx.env.hasUI`）分支处理。
+
+  </Accordion>
+  <Accordion title="Linux 服务器上没有图形库（如 libgtk / libX11）会影响运行吗？">
+
+  `CloverLoader` 与 `libnode` 本身不依赖图形桌面会话，但官方 Linux 版 `wrapper.node` 动态链接了少量系统基础共享库（如 `libglib2.0-0`、`libnss3`、`libdbus-1-3` 等，无需启动 X11/Wayland 服务）。
+  
+  如果 `CloverTools -v` 提示缺少某个 `.so`，使用系统包管理器安装对应的运行时库即可（也可运行 `ldd backend/wrapper.node` 查看缺失项）。
+
+  </Accordion>
+</Accordions>
+
+## 下一步
+
+<Cards>
+  <Card title="快速开始" href="/docs/core/getting-started/quick-start" description="编写你的第一个 Native 或 JavaScript 插件。" />
+  <Card title="NtClient 业务客户端" href="/docs/core/api/nt-client" description="在无头或桌面插件中直接调用消息、群管、好友与富媒体 API。" />
+</Cards>

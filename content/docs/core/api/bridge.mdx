@@ -5,7 +5,7 @@ icon: Cable
 status: new
 ---
 
-`CloverNT::Bridge` 是面向混合插件（`type="mixed"`）与跨插件协作的**高性能跨语言 / 跨进程数据传输层**，定义在 `<CloverNT/API/Bridge/Bridge.hpp>`。
+`CloverNT::Bridge` 是面向混合插件（`type="mixed"`）与跨插件协作的**高性能跨语言 / 跨进程数据传输层**，定义在 `<CloverNT/API/Bridge.hpp>`。
 
 如果说 `CloverNT::Event` 负责一对多广播与拦截钩子，那么 `CloverNT::Bridge` 则专职解决**确定性的点对点通信与大吞吐数据传输**：
 
@@ -15,7 +15,7 @@ status: new
 - **零延迟共享内存（SharedMemory）**：底层直接分配 V8 `SharedArrayBuffer` 后备页，C++ 与 JS 可通过 `std::atomic_ref` / `Atomics` 实现零序列化内存共享。
 
 ```cpp title="引入"
-#include <CloverNT/API/Bridge/Bridge.hpp>
+#include <CloverNT/API/Bridge.hpp>
 ```
 
 ## 命名空间可见性与选项枚举

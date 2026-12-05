@@ -8,7 +8,7 @@ icon: Rocket
 
 ## 准备
 
-- [装好 CloverCore](/docs/core/getting-started/installation)
+- [装好桌面版 CloverCore](/docs/core/getting-started/installation)，或完成[无头模式安装与部署](/docs/core/getting-started/headless)
 - Clang 22+（Windows 上使用 clang-cl）
 - CMake 4.0+
 - Ninja，或者其他 CMake 支持的构建系统
@@ -157,10 +157,10 @@ CloverNT_REGISTER_PLUGIN(MyNativePlugin)
 ### 编译
 
 ```bash
-# Windows
+# Windows（桌面模式默认 desktop；面向无头编译时添加 -D CLOVER_RUNTIME_MODE=headless）
 cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang-cl -D CMAKE_CXX_COMPILER=clang-cl
 
-# Linux
+# Linux（桌面模式默认 desktop；面向无头编译时添加 -D CLOVER_RUNTIME_MODE=headless）
 cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang-22 -D CMAKE_CXX_COMPILER=clang++-22
 
 cmake --build build

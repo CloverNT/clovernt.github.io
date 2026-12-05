@@ -1,5 +1,5 @@
 {
   "title": "JavaScript SDK",
   "icon": "Braces",
-  "pages": ["index", "context", "events", "bridge", "packet", "settings", "runtime", "fonts", "theming"]
+  "pages": ["index", "context", "events", "nt-client", "bridge", "packet", "settings", "runtime", "fonts", "theming"]
 }

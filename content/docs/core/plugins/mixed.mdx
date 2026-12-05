@@ -1,6 +1,6 @@
 ---
 title: 开发混合插件
-description: 在单一逻辑插件中组合 Native、JavaScript 与自定义加载器子单元
+description: 在单一逻辑插件中组合 Native、JavaScript 与其他插件
 icon: Layers
 status: new
 ---
@@ -95,7 +95,7 @@ status: new
     },
     platform: {
       type: '"windows" | "linux" | "any"',
-      description: '子单元级平台过滤。不匹配当前系统的子单元在解析阶段自动忽略，借此可在同一份清单里并列声明 Windows（.dll）和 Linux（.so）原生单元',
+      description: '子单元级平台过滤。不匹配当前系统的子单元在解析阶段自动忽略，借此可在同一份清单里并列声明 Windows（.dll）和 Linux（.so）原生单元。在无头模式（Headless）下，js 子单元仅执行主进程 entry，preloadEntry 与 rendererEntry 会自动跳过',
     },
     extraInfo: {
       type: 'Record<string, string>',
@@ -108,12 +108,12 @@ status: new
   如果某个非被动混合插件在经过 `platform` 过滤后，当前系统上没有任何匹配的子单元，启动时它会被按平台不兼容跳过。
 </Callout>
 
-## 双层身份：共享命名空间，隔离资源回收
+## 共享命名空间与隔离资源回收
 
 混合插件最核心的设计是**对外统一逻辑身份、对内按子单元隔离资源**：
 
 1. **共享目录与日志名**：
-   - Native 子单元中 `directory()`、`dataDir()`、`configDir()` 与 `name()` 均指向顶层混合插件目录与名称（如 `"ExampleMixed"`），`logger()` 默认使用顶层插件名作为标题。
+   - Native 子单元中 `directory()`、`dataDir()`（`<root>/data/<插件名>`）、`configDir()`（`<root>/config/<插件名>`）与 `name()` 均指向顶层混合插件（如 `"ExampleMixed"`），`logger()` 默认使用顶层插件名作为标题。
    - JS 子单元收到的 `ctx.name` 与 `ctx.logger` 同样是顶层逻辑插件名 `"ExampleMixed"`，同一混合插件内多个 JS 子单元也可以各自拥有独立的 `entry`、`preloadEntry` 与 `rendererEntry`。
 2. **共享事件与 `Bridge` 私有命名空间**：
    - 同属 `ExampleMixed` 的 `core`（C++）、`ui`（主进程 JS）以及渲染进程前端共享 `<插件名>:*` 事件命名空间与 [`CloverNT::Bridge`](/docs/core/guides/bridge) 的 `Visibility::Private` 命名空间。
@@ -123,7 +123,7 @@ status: new
    - 在框架内部，每个子单元注册的 Hook、内存补丁、事件监听器、`Bridge` 端点/流/共享内存、跨语言 `CloverReflect` 对象以及 JS `ctx` 副作用都记录在 `<插件名>#<单元id>` 名下。
    - 当某个子单元在加载中途失败需要回滚，或整个混合插件按逆序卸载时，每个子单元的资源都能精确独立回收，互不干扰。
 
-## C++ 与 JS 子单元协同示例
+## 示例
 
 借助 [`CloverNT::Bridge`](/docs/core/guides/bridge)，C++ 子单元注册的 RPC 与数据流既能被主进程 JS 子单元直接调用，也可以设置 `Exposure::Renderer` 让渲染进程设置页**零手写 IPC 转发**直连 C++（甚至支持 CloverWire 二进制零解包直通）：
 
@@ -131,7 +131,7 @@ status: new
   <Tab value="C++ 子单元（core）">
 
 ```cpp title="src/Plugin.cpp"
-#include <CloverNT/API/Bridge/Bridge.hpp>
+#include <CloverNT/API/Bridge.hpp>
 #include <CloverNT/API/Plugin/PluginBase.hpp>
 #include <CloverNT/API/Plugin/RegisterHelper.hpp>
 

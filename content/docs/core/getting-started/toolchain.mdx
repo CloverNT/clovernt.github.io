@@ -47,11 +47,11 @@ CloverNT 的公开接口里到处是 `std::` 的类型：`Expected<T>` 是 `std:
   - 运气不好是链接通过，运行时在某次跨 ABI 传递 `std::string` 或 `std::vector` 时崩溃。
 </Callout>
 
-如果你细心观察过 `QQNT.dll` 的导出表，你会发现它引用的标准库符号格式为 `std::__Cr::`。
+如果你细心观察过 `QQNT.dll`（桌面端）以及定制版 `libnode`（无头端）的导出表，你会发现它们引用的标准库符号格式均为 `std::__Cr::`。
 
-这是 libcxx 的 "ABI Namespace", 详情请参阅[这里](https://releases.llvm.org/19.1.0/projects/libcxx/docs/BuildingLibcxx.html#cmdoption-arg-LIBCXX_ABI_NAMESPACE-STRING)。
+这是 libc++ 的 "ABI Namespace"，详情请参阅[这里](https://releases.llvm.org/19.1.0/projects/libcxx/docs/BuildingLibcxx.html#cmdoption-arg-LIBCXX_ABI_NAMESPACE-STRING)。
 
-我们肯定没法改掉 QQNT.dll 的标准库，所以我们只能全部切换到 libcxx ，并用相同的 ABI Namespace 重新构建了一个自定义版本。
+全项目（`CloverLoader`、`CloverCore`、`libnode` 与 Native 插件）统一使用 `libc++` 并固定相同的 `__Cr` ABI 命名空间，从而在桌面模式和无头模式下都能跨模块直接传递标准库对象。
 
 插件侧只要在 CMake 里这样引入就行，模板的 `CMakeLists.txt` 已经包含了：
 
@@ -68,29 +68,38 @@ target_use_libcxx(my-plugin)
 
 <PlatformMatrix caption="四个平台都在 CI 中构建。" />
 
-写平台相关的代码时，用这两个宏：
+写平台与运行模式相关的代码时，可使用以下编译期宏：
 
 | 宏 | 含义 |
 | --- | --- |
-| `CloverNT_SYSTEM_WINDOWS` / `CloverNT_SYSTEM_LINUX` | 目标系统 |
+| `CloverNT_SYSTEM_WINDOWS` / `CloverNT_SYSTEM_LINUX` | 目标操作系统 |
+| `CloverNT_ARCH_X64` / `CloverNT_ARCH_ARM64` | 目标处理器架构 |
+| `CloverNT_HEADLESS_MODE` | 仅在 `-D CLOVER_RUNTIME_MODE=headless` 构建下定义 |
+
+对于大多数业务插件，更推荐在运行期通过 [`CloverNT::Host::isHeadless()`](/docs/core/api/host-storage) 或 `Host::hasUI()` 判断宿主模式，这样同一份插件代码无需针对无头专用宏分叉逻辑。
 
 对于 Windows，Windows SDK 依然是必选项，故开发前要打开 Visual Studio Installer 先把 C/C++ 桌面开发套件装好。
 
 ## 依赖
 
-依赖是在 CMake 配置阶段使用 FetchContent 拉取的，这里有一些值得注意：
+依赖是在 CMake 配置阶段按运行模式（`CLOVER_RUNTIME_MODE=desktop` 或 `headless`）自动拉取的：
 
 <TypeTable
   type={{
     'libcxx-build': {
       type: 'CloverNT/libcxx-build',
-      description: '自定义 ABI 命名空间的 libc++ 预构建',
+      description: '自定义 ABI 命名空间（__Cr）的 libc++ 预构建，全平台全模式共用',
       typeDescriptionLink: 'https://github.com/CloverNT/libcxx-build',
     },
     'qqnt-sdk': {
       type: 'CloverNT/qqnt-sdk',
-      description: 'QQNT 的 node / v8 头文件。CloverCore 使用 QQNT 9.9.32-50969 的版本',
+      description: '桌面模式（CLOVER_RUNTIME_MODE=desktop）使用的 QQNT node / v8 头文件与导入库（基于 9.9.32-50969）',
       typeDescriptionLink: 'https://github.com/CloverNT/qqnt-sdk',
+    },
+    libnode: {
+      type: 'CloverNT/libnode',
+      description: '无头模式（CLOVER_RUNTIME_MODE=headless）使用的 libc++ (__Cr) 版 Node.js 共享库与头文件（v26.14.0）',
+      typeDescriptionLink: 'https://github.com/CloverNT/libnode',
     },
     Mortis: {
       type: 'SingerBallad/Mortis',
@@ -105,14 +114,14 @@ target_use_libcxx(my-plugin)
   }}
 />
 
-libc++ 和 QQNT SDK 不走 FetchContent：它们是按平台和架构下载的预构建包，缓存在用户目录里，同一台机器上所有项目、所有构建目录共用一份。
+libc++、QQNT SDK 与 libnode 不走普通源码 FetchContent：它们是按平台和架构下载的预构建包，缓存在用户目录里，同一台机器上所有项目、所有构建目录共用一份。
 
-| | libc++ | QQNT SDK |
-| --- | --- | --- |
-| Windows 默认缓存 | `%LOCALAPPDATA%\libcxx-build` | `%LOCALAPPDATA%\qqnt-sdk` |
-| Linux 默认缓存 | `$XDG_CACHE_HOME/libcxx-build` 或 `~/.cache/libcxx-build` | `$XDG_CACHE_HOME/qqnt-sdk` 或 `~/.cache/qqnt-sdk` |
-| 换个位置 | 环境变量 `LIBCXX_CACHE_DIR` | 环境变量或 CMake 变量 `QQNT_SDK_CACHE_DIR` |
-| 强制重新解析版本 | `-D LIBCXX_UPDATE=ON` | `-D QQNT_SDK_UPDATE=ON` |
+| | libc++ | QQNT SDK（桌面） | libnode（无头） |
+| --- | --- | --- | --- |
+| Windows 默认缓存 | `%LOCALAPPDATA%\libcxx-build` | `%LOCALAPPDATA%\qqnt-sdk` | `%LOCALAPPDATA%\libnode` |
+| Linux 默认缓存 | `$XDG_CACHE_HOME/libcxx-build` 或 `~/.cache/libcxx-build` | `$XDG_CACHE_HOME/qqnt-sdk` 或 `~/.cache/qqnt-sdk` | `$XDG_CACHE_HOME/libnode` 或 `~/.cache/libnode` |
+| 换个位置 | 环境变量 `LIBCXX_CACHE_DIR` | 环境变量或 CMake 变量 `QQNT_SDK_CACHE_DIR` | 环境变量或 CMake 变量 `LIBNODE_CACHE_DIR` |
+| 强制重新解析版本 | `-D LIBCXX_UPDATE=ON` | `-D QQNT_SDK_UPDATE=ON` | `-D LIBNODE_VERSION=<tag>` |
 
 libc++ 把上次解析到的 Release tag 记在缓存目录里，命中缓存时连 GitHub API 都不会查。
 
@@ -126,6 +135,7 @@ QQNT SDK 在同一个构建目录里会沿用上次解析的结果（日志里�
   <Tab value="Windows (clang-cl)">
 
 ```bash
+# 默认构建桌面模式（CLOVER_RUNTIME_MODE=desktop）；构建无头模式可加 -D CLOVER_RUNTIME_MODE=headless
 cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang-cl -D CMAKE_CXX_COMPILER=clang-cl
 cmake --build build
 ```
@@ -134,6 +144,7 @@ cmake --build build
   <Tab value="Linux (clang)">
 
 ```bash
+# 默认构建桌面模式（CLOVER_RUNTIME_MODE=desktop）；构建无头模式可加 -D CLOVER_RUNTIME_MODE=headless
 cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang-22 -D CMAKE_CXX_COMPILER=clang++-22
 cmake --build build
 ```

@@ -4,9 +4,14 @@ description: 运行在 QQNT 前端层的插件
 icon: Braces
 ---
 
-JavaScript 插件跑在 QQ 的 Electron 里，适合改些界面、加点 UI 等需求。
+JavaScript 插件既可以跑在桌面 QQ 的 Electron 里（修改界面、挂载设置页），也可以在**无头模式（Headless）**的 `libnode` 宿主中直接运行主进程逻辑，借助 `ctx.nt` 与 `ctx.events` 编写机器人或自动化服务。
 
-它没有 Hook 和内存操作等低级 API，如果有这些需求则请用 [Native 插件](/docs/core/plugins/native)。
+<Callout type="info">
+  在无头模式下（`ctx.env.mode === 'headless'`，`ctx.env.hasUI === false`），仅主进程入口 `entry` 会被执行。  
+  `preloadEntry` 与 `rendererEntry` 会被自动跳过，`ctx.electron` 亦不存在真实窗口。
+</Callout>
+
+它没有 Hook 和内存操作等低级 API，如果有这些需求则请用 [Native 插件](/docs/core/plugins/native) 或 [Mixed 混合插件](/docs/core/plugins/mixed)。
 
 写 JS 插件不需要编译器，改完文件就能热重载，开发起来比 C++ 快得多。
 

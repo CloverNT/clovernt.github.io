@@ -1,0 +1,133 @@
+---
+title: 业务客户端与存储
+description: 使用 ctx.nt 收发消息、操作群与好友，以及读写插件配置与持久化存储
+icon: MessageSquare
+status: new
+---
+
+`@clovernt/sdk` 将 C++ 层的 [`NtClient`](/docs/core/api/nt-client)、[`PluginConfig` 与 `PluginStorage`](/docs/core/api/host-storage) 暴露给主进程与无头宿主中的 JavaScript 插件，桌面模式与无头模式下的接口签名完全一致。
+
+```ts title="引入"
+import { ChatType, definePlugin, MessageBuilder, msg, nt, Peers, seg } from '@clovernt/sdk';
+```
+
+## 示例
+
+```ts title="src/main.ts"
+import { definePlugin, seg } from '@clovernt/sdk';
+
+interface EchoConfig {
+    prefix: string;
+    enabled: boolean;
+}
+
+export default definePlugin({
+    onLoad(ctx) {
+        const cfg = ctx.config<EchoConfig>({ prefix: '/', enabled: true });
+
+        ctx.onReady((info) => {
+            ctx.logger.info(`Logged in as ${info?.nickname} (${info?.uin}) [${ctx.env.mode}]`);
+        });
+
+        ctx.events.on('clovernt:group-message', async (ev) => {
+            if (!cfg.get('enabled')) return;
+            const prefix = cfg.get('prefix');
+            if (ev.rawText === `${prefix}ping`) {
+                const count = (ctx.storage.get('pingCount') as number | undefined ?? 0) + 1;
+                ctx.storage.set('pingCount', count);
+
+                await ctx.nt.msg.sendGroupMessage(BigInt(ev.groupId), [
+                    seg.reply(ev.messageId),
+                    seg.at(ev.senderUin),
+                    seg.text(` pong! (#${count})`),
+                ]);
+            }
+        });
+    },
+});
+```
+
+## 消息段辅助（`seg` / `MessageBuilder` / `Peers`）
+
+SDK 提供声明式的 `seg.*` 工厂函数与链式 `MessageBuilder`（快捷函数 `msg()`），所有接收消息内容的接口均支持传入纯字符串、单个 `MessageSegment`、`MessageSegment[]` 或 `MessageBuilder`：
+
+<TypeTable
+  type={{
+    'seg.text(text)': { type: 'MessageSegment', description: '纯文本消息段' },
+    'seg.at(uin, name?, uid?) / seg.atAll()': { type: 'MessageSegment', description: '@指定成员或 @全体成员' },
+    'seg.reply(messageIdOrMsgId, msgSeq?)': { type: 'MessageSegment', description: '引用回复指定消息' },
+    'seg.face(id, { name?, isLarge? }) / seg.marketFace(...)': { type: 'MessageSegment', description: '系统表情与商城表情' },
+    'seg.image(file, { summary?, subType? })': { type: 'MessageSegment', description: '图片（本地路径、file://、http(s):// 或 base64://）' },
+    'seg.record(file, duration?) / seg.video(file, { thumb? }) / seg.file(file, name?)': {
+      type: 'MessageSegment',
+      description: '语音、视频与文件消息段',
+    },
+    'seg.json(data) / seg.xml(data, serviceId?) / seg.markdown(content)': {
+      type: 'MessageSegment',
+      description: 'JSON 卡片、XML 与 Markdown 消息段',
+    },
+    'msg() / new MessageBuilder()': {
+      type: 'MessageBuilder',
+      description: '链式构造器（如 msg().at(uin).text("hi")），可直接传给消息发送辅助函数或调用 .build() 取得数组',
+    },
+    'Peers.private(peerUid) / Peers.group(groupId) / Peers.temp(peerUid, guildId?)': {
+      type: 'Peer',
+      description: '快速构造私聊（ChatType.Private = 1）、群聊（ChatType.Group = 2）与临时会话（ChatType.Temp = 100）会话标识',
+    },
+  }}
+/>
+
+## `ctx.nt`（或顶层导出 `nt`）子服务
+
+所有异步方法均返回原生 `Promise`：
+
+| 属性 | 类型 | 核心能力 |
+| --- | --- | --- |
+| `nt.auth` | `NtAuthApi` | 当前账号资料、登录状态、二维码拉取、快速/密码登录、登出与基础网页凭据 |
+| `nt.ticket` | `NtTicketApi` | 刷新 `ClientKey`，按域名获取 `Pskey`、`Pt4Token`、`Cookies`、`CsrfToken (bkn)` |
+| `nt.msg` | `NtMsgApi` | 私聊/群聊/临时消息发送、撤回、历史记录查询、合并转发构造与读取、贴表情回应、戳一戳、已读标记 |
+| `nt.richMedia` | `NtRichMediaApi` | 消息媒体资源下载、群/私聊文件上传下载、视频播放地址查询、图片 OCR |
+| `nt.group` | `NtGroupApi` | 群列表与详情、群成员查询、名片/头衔/管理员设置、禁言、踢人、群公告、精华消息与入群审批 |
+| `nt.friends` | `NtFriendApi` | 好友与分组列表、备注修改、删好友、资料点赞与好友申请审批 |
+| `nt.file` | `NtFileApi` | 群文件目录浏览、文件夹管理、文件移动删除与群空间容量查询 |
+| `nt.user` | `NtUserApi` | 按 UIN/UID 查询用户详细资料、UID/UIN 批量互转、修改个人资料 |
+| `nt.onlineStatus` / `recent` / `avatar` / `emoji` / `search` | 辅助服务 | 在线状态设置、最近会话、头像获取与上传、收藏表情、用户与群搜索 |
+| `nt.collection` / `album` / `fileAssistant` / `flashTransfer` / `setting` / `storage` / `robot` / `guild` | 扩展服务 | 收藏、群相册、文件助手、闪传、客户端设置、缓存清理、机器人与频道查询 |
+| `nt.system` | `NtSystemApi` | 版本/状态/设备信息、文件哈希计算，以及通用 `callOidb` 与 `sendMsfRequest` |
+
+## 插件配置与持久化存储
+
+### `ctx.config<T>(defaults?)`
+
+将配置保存在 `<config_dir>/<插件名>/config.json` 中，传入 `defaults` 时会自动为磁盘上尚不存在的键写入默认值：
+
+<TypeTable
+  type={{
+    'all()': { type: 'T', description: '返回合并默认值后的完整配置对象副本' },
+    'get(key, fallback?)': { type: 'T[K]', description: '读取单个配置字段' },
+    'set(key, value)': { type: 'void', description: '更新单个配置字段并立即写盘' },
+    'patch(partial)': { type: 'void', description: '合并部分配置字段并写盘' },
+    'reload() / save() / filePath()': { type: '管理方法', description: '从磁盘重新加载 / 强制刷盘 / 获取配置文件绝对路径' },
+  }}
+/>
+
+### `ctx.storage`
+
+将插件状态键值保存在 `<data_dir>/<插件名>/storage.json` 中：
+
+<TypeTable
+  type={{
+    'has(key) / keys()': { type: 'boolean / string[]', description: '判断键是否存在 / 获取全部键名' },
+    'get(key)': { type: 'unknown', description: '读取键对应的结构化值（不存在返回 undefined）' },
+    'set(key, value)': { type: 'void', description: '写入任意可序列化值并持久化' },
+    'remove(key) / clear() / reload() / flush()': { type: '管理方法', description: '删除单键、清空全部项、重载或刷盘' },
+  }}
+/>
+
+## 桌面与无头环境判断（`ctx.env`）
+
+`ctx.env`（类型 `HostEnvironment`）提供当前宿主的完整运行模式快照：
+
+- `ctx.env.mode`：`"desktop"` 或 `"headless"`
+- `ctx.env.hasUI`：桌面模式下为 `true`，无头模式下为 `false`
+- 目录与版本：`platform`、`arch`、`qqVersion`、`buildId`、`appId`、`qua`、`coreDir`、`pluginsDir`、`configDir`、`dataDir`、`logsDir`、`appDir`、`nodeVersion`、`uvVersion`

@@ -5,7 +5,11 @@ icon: Send
 ---
 
 <Callout type="error">
-  **使用这些 API 之前，确保知道你在做什么，以及面临着什么风险。**
+  **使用这些 API 之前，确保知道你在做什么，以及将会面临着什么风险。**
+</Callout>
+
+<Callout type="info">
+  本页记录底层的原始 SSO / O3 网络包接口（`Packet.hpp`）。如果你要收发聊天消息、操作群与好友、上传下载富媒体或获取网页票据，请优先使用高层的 **[`NtClient` 业务客户端](/docs/core/api/nt-client)**（无需手动拼解 protobuf，且在桌面模式无需解锁底层敏感接口即可调用常规内核服务）。
 </Callout>
 
 ```cpp title="引入"
@@ -133,8 +137,8 @@ O3 网络包。字段比 SSO 少，没有 `seq`、`uin` 和 `encryption`。
 命名空间 `CloverNT::Nt`。这些都是对 CloverLoader 运行时 C 接口的轻封装，所以能在任何线程调用。
 
 <Callout type="warn">
-  收发属于 **Packet 族**，`credential()` 属于 **Credential 族**，两族默认都是锁定的，只有用户在 [CloverNT 设置界面](/docs/core/getting-started/settings-ui)的「开发者选项」里确认后才会解锁。  
-  锁定时这些函数返回 `std::nullopt`，对应的事件也不会触发。  
+  收发属于 **Packet 族**，`credential()` 属于 **Credential 族**。  
+  在**桌面模式**下两族默认锁定，只有用户在 [CloverNT 设置界面](/docs/core/getting-started/settings-ui)的「开发者选项」里确认后才会解锁（锁定时返回 `std::nullopt`，对应事件也不触发）；在**无头模式**下两族默认不锁定（`lockedFamilies()` 恒为 `0`）。  
   详见 [默认上锁与安全状态](/docs/loader/reference/nt#默认上锁与安全状态)。
 </Callout>
 

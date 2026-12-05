@@ -1,18 +1,23 @@
 ---
-title: 安装与部署
-description: 部署CloverCore，然后让他跑起来
+title: 桌面模式安装与部署
+description: 在桌面 QQ 客户端中部署 CloverLoader 与 CloverCore
 icon: Download
 ---
 
-部署 CloverCore 很简单，把他放在 CloverLoader 的插件目录里就行。
+部署 CloverCore 很简单，把它放在 CloverLoader 的插件目录里就行。
 
-当然这么讲还是太草率了，下面详细说明。
+<Callout type="info">
+  本页介绍的是挂载在官方桌面 QQ 客户端上的**桌面有头模式（Desktop）**。  
+  如果你要在服务器、Docker 容器或无需安装桌面 QQ 的环境中运行纯后端服务，请直接阅读 **[无头模式安装与部署](/docs/core/getting-started/headless)**。
+</Callout>
+
+下面详细说明桌面模式的部署流程。
 
 ## 前置条件
 
 <Callout type="warn">
-  CloverCore 依赖 CloverLoader，必须先装好 CloverLoader 。
-  CloverLoader 不公开发布，请自行寻找。
+  CloverCore 依赖 CloverLoader，必须先装好桌面版 CloverLoader（`CloverLoader-Desktop-<Platform>-<Arch>`）。
+  CloverLoader 不公开源码，请自行获取对应构建。
 </Callout>
 
 CloverLoader 装好之后，目录里包含启动器和注入运行时两个文件：
@@ -40,11 +45,11 @@ CloverLoader 的默认插件目录是与 `CloverLoader.dll` / `libCloverLoader.s
   不排除发生 "开发版比稳定版稳定" 这种 MIUI 行为的可能性。
 </Callout>
 
-通常来说，下载的产物的命名格式为 `CloverCore-<Platform>-<Arch>.zip` 。
+通常来说，桌面模式的产物命名格式为 `CloverCore-<Platform>-<Arch>`（无头模式专用产物带 `-Headless-` 前缀，切勿混用）。
 
-其中Platform的值可能是 `windows` 或者 `linux` ，Arch的值可能是 `x64` 或者 `arm64` 。
+其中 Platform 的值可能是 `windows` 或者 `linux`，Arch 的值可能是 `x64` 或者 `arm64`。
 
-请根据你的机器类型选择合适的发行包。
+请根据你的机器类型选择合适的桌面版发行包。
 
 
 ## 部署
@@ -139,13 +144,17 @@ CloverLoader -t /usr/bin/qq --env ELECTRON_OZONE_PLATFORM_HINT=wayland --console
 console = true
 wait_for_key = false    # 启动后暂停等待按键再恢复进程（便于附加调试器）
 log_level = "info"       # debug | info | warning | error | fatal
+config_dir = "config"    # 插件统一配置目录
+data_dir = "data"        # 插件统一数据目录
+logs_dir = "logs"        # 日志目录
 args = []                # 追加给 QQ 的启动参数
 
 # [loader.env]
 # ELECTRON_OZONE_PLATFORM_HINT = "wayland"
 
 [runtime]
-packet_log = false       # 打印网络包收发摘要
+packet_log = false       # 打印底层 SSO 网络包收发摘要
+event_log = true         # 打印消息、通知与请求事件日志
 ```
 
 </Step>
@@ -238,9 +247,8 @@ CloverLoader 的底层模块默认开启严格签名校验（strict mode）。
 
 如果真的遇到无法加载的情况，推荐你参考你当前使用 QQ 的发版时间，然后找一个时间近似的 CloverCore 版本重试。
 
-<Callout type="warn">
-  我们正在试验一套新的 Shim 系统，理论上能非常显著的提升框架与插件的跨版本兼容性。
-  这个系统很快就会完善并被文档化。
+<Callout type="info">
+  CloverCore 已内建跨版本 V8 / Node.js 符号兼容层 [`CloverNT::Shim`](/docs/core/api/shim)，能自动解析轻微变动的导出符号并生成适配跳板。编写直接调用 V8 / Node 符号的 Native 插件时，建议在 CMake 中启用 `clovernt_target_enable_shim` 以获得最佳跨版本兼容性。
 </Callout>
 
 

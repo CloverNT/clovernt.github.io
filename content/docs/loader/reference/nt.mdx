@@ -30,7 +30,8 @@ CloverCore 的 [`CloverNT::Nt`](/docs/core/api/nt) 命名空间就是基于它�
 
 ## 默认上锁与安全状态
 
-Packet 和 Credential 两族接口默认锁定，只有用户本人确认后才会解锁。锁定状态加密保存在运行时同目录的 `CloverLoader.dat` 中。
+- **桌面模式（Desktop）**：Packet 和 Credential 两族接口**默认锁定**，只有用户本人在系统确认对话框中确认后才会解锁；锁定状态与 PatchGuard 配置加密保存在运行时同目录的 `CloverLoader.dat` 中。
+- **无头模式（Headless）**：不提供也不创建 `CloverLoader.dat` 存储，Packet 与 Credential 接口**默认解锁**（`CloverGetLocked()` 恒返回 `0`），方便服务端协议插件开箱工作。
 
 `Nt.h` 定义了以下掩码宏与状态查询函数：
 
@@ -38,26 +39,30 @@ Packet 和 Credential 两族接口默认锁定，只有用户本人确认后才�
   type={{
     'CLOVER_FAMILY_PACKET': {
       type: '0x00000001u',
-      description: 'Packet 族：CloverPacketSend / Call / ReceiveByCommand / ReceiveBySequence，以及 packet::sso::* 与 packet::o3::* 事件。默认锁定（置 1）',
+      description: 'Packet 族：CloverPacketSend / Call / ReceiveByCommand / ReceiveBySequence，以及 packet::sso::* 与 packet::o3::* 事件。桌面模式默认锁定（置 1）',
     },
     'CLOVER_FAMILY_CREDENTIAL': {
       type: '0x00000002u',
-      description: 'Credential 族：CloverPacketCredential，以及 packet::credential 事件。默认锁定（置 1）',
+      description: 'Credential 族：CloverPacketCredential，以及 packet::credential 事件。桌面模式默认锁定（置 1）',
+    },
+    'CLOVER_FAMILY_PATCHGUARD': {
+      type: '0x00000004u',
+      description: 'PatchGuard 在当前桌面进程中的实际生效状态（1 = 保护生效中，0 = 当前进程已关闭）。桌面模式默认开启（置 1）',
     },
     'CLOVER_FAMILY_ALL': {
-      type: '0x00000003u',
-      description: 'CLOVER_FAMILY_PACKET | CLOVER_FAMILY_CREDENTIAL。下一版 SDK 会把 CLOVER_FAMILY_PATCHGUARD 也算进来，变成 0x00000007u',
+      type: '0x00000007u',
+      description: 'CLOVER_FAMILY_PACKET | CLOVER_FAMILY_CREDENTIAL | CLOVER_FAMILY_PATCHGUARD',
     },
     'CloverGetLocked': {
       type: 'uint32_t CloverGetLocked(void)',
-      description: '返回当前锁定状态的位掩码，置 1 的位表示对应的族处于锁定',
+      description: '返回当前锁定与保护状态的位掩码（无头模式下恒为 0）',
     },
   }}
 />
 
 <Callout type="warn">
   **判断某个接口族是否锁定时，请按位与测试具体标志位，不要写 `CloverGetLocked() == 0`。**
-  下一版 CloverLoader 起，返回值里还会带上 PatchGuard 的状态位：即使 Packet 和 Credential 两族都已解锁，只要 PatchGuard 处于开启状态（默认如此），`0x4` 与 `0x8` 位依然为 `1`。
+  在桌面模式下，返回值里同时带有 PatchGuard 的状态位：即使 Packet 和 Credential 两族都已解锁，只要 PatchGuard 处于开启状态（默认如此），`0x4` 与 `0x8` 位依然为 `1`。
 </Callout>
 
 ```c
@@ -98,13 +103,9 @@ if (mask & CLOVER_FAMILY_PACKET) {
   从 CloverCore 的「开发者选项」解锁需要较新的 CloverLoader；配合更早的 CloverLoader 时，CloverCore 找不到控制入口，解锁会失败。
 </Callout>
 
-### PatchGuard 完整性保护
+### PatchGuard 完整性保护（桌面模式）
 
-<Callout type="warn">
-  PatchGuard 需要较新的 CloverLoader，下面的宏也要等较新的 CloverLoader SDK 才会出现在 `Nt.h` 里。
-</Callout>
-
-PatchGuard 默认开启，用于拦截错误的、会破坏 QQ 完整性的行为；一旦触发拦截，运行时会记录错误并终止进程。
+在桌面模式下，PatchGuard 默认开启，通过后台线程持续检测跨线程硬件断点与核心模块虚表（vtbl）槽位篡改等破坏完整性的异常行为；一旦触发拦截，运行时会记录错误并立即终止进程。
 
 PatchGuard 是全局开关，在「开发者选项」中修改开关状态后**需要重启 QQ 才会生效**。关闭它同样要在系统确认框里确认，重新开启不需要。
 

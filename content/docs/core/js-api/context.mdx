@@ -28,6 +28,9 @@ export default definePlugin({
     qqVersion: { type: 'string', description: '宿主 QQ 的版本号' },
     coreDir: { type: 'string', description: 'CloverCore 所在目录的绝对路径' },
     pluginsDir: { type: 'string', description: '插件根目录（plugins/）的绝对路径' },
+    configDir: { type: 'string', description: '当前插件专属配置目录路径（<config_dir>/<name>）' },
+    dataDir: { type: 'string', description: '当前插件专属持久化数据目录路径（<data_dir>/<name>）' },
+    env: { type: 'EnvironmentInfo', description: '宿主环境快照（含 mode: "desktop" | "headless"、hasUI、platform、arch、appId、qua 等）' },
     plugins: {
       type: 'LoadedPlugin[]',
       description: '已加载 JS 插件列表（PluginListing[] 别名），不含 native 和其他类型的插件，启动时排队等待加载的 JS 插件也会列出。每次访问都是最新的',
@@ -55,7 +58,23 @@ export default definePlugin({
       type: 'Bridge',
       description: '跨语言数据桥，见「Bridge 与 CloverWire」。通过它注册的暴露项、RPC 处理器、有界流与流订阅均记在当前插件（或 mixed 子单元）名下，卸载时自动清理',
     },
-    packet: { type: 'PacketApi', description: '封包 API，和全局的是同一个' },
+    nt: {
+      type: 'NtClientApi',
+      description: '高层 QQNT 业务客户端（消息、群管、好友、富媒体、票据等），桌面与无头模式通用，见「业务客户端与存储」',
+    },
+    storage: {
+      type: 'PluginStorage',
+      description: '绑定在当前插件名下的持久化键值存储（<data_dir>/<name>/storage.json）',
+    },
+    'config(defaults?)': {
+      type: 'TypedPluginConfig<T>',
+      description: '获取当前插件的强类型 JSON 配置读写器（<config_dir>/<name>/config.json），可传入默认值对象自动补齐缺失项',
+    },
+    'onReady(fn)': {
+      type: 'void',
+      description: '当 QQNT 账号已在线就绪时立即（微任务）调用 fn，否则在首次触发 clovernt:ready 事件时调用（卸载时自动取消）',
+    },
+    packet: { type: 'PacketApi', description: '底层封包 API，和全局的是同一个' },
   }}
 />
 
@@ -63,7 +82,7 @@ export default definePlugin({
 
 `ctx` 能直接获取 `electron` 对象，不用自己 `require('electron')`。
 
-不过这些只在主进程入口里可用。
+不过这些只在**桌面模式（`ctx.env.hasUI === true`）**的主进程入口里可用；在无头模式（Headless）下没有 Electron 渲染层，使用窗口或会话接口前请先判断 `ctx.env.hasUI`。
 
 <TypeTable
   type={{
