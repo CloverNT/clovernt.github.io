@@ -1,0 +1,484 @@
+---
+title: 跨语言通信 (Bridge)
+description: Bridge 跨语言对象注册表、结构化与二进制 RPC、有界 Stream 数据流、命名共享内存与 PeerScope
+icon: Cable
+---
+
+```cpp title="引入"
+#include <CloverNT/API/Bridge.hpp>
+```
+
+`CloverNT::Bridge` 命名空间用于同一个混合插件内部（C++、主进程 JS 与渲染进程前端之间）以及不同插件之间的对象共享、RPC 调用、有界多生产者数据流与共享内存通信。
+
+跨语言调用方式与前端调用示例见 [跨语言通信](/docs/core/guides/bridge)。
+
+## 策略枚举
+
+每个插件拥有独立的 Bridge 命名空间。
+
+对于 `type: "mixed"` 混合插件，同一顶层插件下的所有 C++ 子插件、主进程 JS 子插件与关联渲染进程共享同一个 `Private` 命名空间。
+
+同时框架会按 `<pluginName>#<unitId>` 记录各自注册的资源，在卸载单个子插件时独立清理。
+
+<TypeTable
+  type={{
+    'Visibility::Private': {
+      type: '0 (std::uint8_t)',
+      description: '仅同一个顶层插件内部的所有子插件可见，其他插件无法通过 Bridge::peer 访问。',
+    },
+    'Visibility::Public': {
+      type: '1 (std::uint8_t)',
+      description: '向外部插件公开，允许其他插件通过 Bridge::peer("<targetPlugin>") 访问。',
+    },
+    'Exposure::MainOnly': {
+      type: '0 (std::uint8_t)',
+      description: '仅允许 C++ 与主进程 JS 访问，拒绝来自渲染进程 IPC 网关的调用与订阅。',
+    },
+    'Exposure::Renderer': {
+      type: '1 (std::uint8_t)',
+      description: '同时向受信渲染进程开放，允许前端页面通过渲染进程 Bridge 接口直接调用 RPC 或订阅数据流。',
+    },
+    'ExecutionPolicy::Inline': {
+      type: '0 (std::uint8_t)',
+      description: '在调用方所在线程上直接同步执行 C++ 处理函数。\n处理函数需要自行保证多线程并发安全。',
+    },
+    'ExecutionPolicy::JsThread': {
+      type: '1 (std::uint8_t)',
+      description: '将调用切换到主进程 Node.js 与 V8 Isolate 线程执行。',
+    },
+    'ExecutionPolicy::WorkerPool': {
+      type: '2 (std::uint8_t)',
+      description: '在异步调用（callAsync、JS 调用或渲染进程调用）时，将任务派发到后台工作线程池执行，避免阻塞 V8 主事件循环。',
+    },
+    'OverflowPolicy::DropOldest': {
+      type: '0 (std::uint8_t)',
+      description: '流缓冲区满时淘汰队列中最旧的元素，写入新元素。',
+    },
+    'OverflowPolicy::DropNewest': {
+      type: '1 (std::uint8_t)',
+      description: '流缓冲区满时直接丢弃新推入的元素。',
+    },
+    'OverflowPolicy::CoalesceLatest': {
+      type: '2 (std::uint8_t)',
+      description: '覆盖合并模式，队列中始终只保留最新推入的一项数据。',
+    },
+    'OverflowPolicy::Block': {
+      type: '3 (std::uint8_t)',
+      description: '阻塞生产者线程直至消费者腾出空间。\n如果在 V8 主线程上调用 push，为避免死锁会立即返回 BridgeErrorCode::StreamFull。',
+    },
+  }}
+/>
+
+## 选项结构体
+
+### `ExposeOptions`
+
+`Bridge::expose` 的注册配置项。
+
+<TypeTable
+  type={{
+    'ExposeOptions::visibility': {
+      type: 'Visibility',
+      default: 'Visibility::Private',
+      description: '暴露项的命名空间可见范围。',
+    },
+    'ExposeOptions::overwrite': {
+      type: 'bool',
+      default: 'true',
+      description: '同名项已存在时是否允许覆盖；设为 false 且存在重名项时返回 BridgeErrorCode::EndpointAlreadyExists。',
+    },
+  }}
+/>
+
+### `HandleOptions`
+
+`Bridge::handle` 的 RPC 端点配置项。
+
+<TypeTable
+  type={{
+    'HandleOptions::visibility': {
+      type: 'Visibility',
+      default: 'Visibility::Private',
+      description: 'RPC 端点的跨插件可见范围。',
+    },
+    'HandleOptions::exposure': {
+      type: 'Exposure',
+      default: 'Exposure::MainOnly',
+      description: '是否允许渲染进程通过 IPC 网关调用该端点。',
+    },
+    'HandleOptions::execution': {
+      type: 'ExecutionPolicy',
+      default: 'ExecutionPolicy::Inline',
+      description: 'RPC 处理函数的目标执行线程策略。',
+    },
+    'HandleOptions::overwrite': {
+      type: 'bool',
+      default: 'true',
+      description: '同名 RPC 端点已存在时是否允许替换。',
+    },
+  }}
+/>
+
+### `StreamOptions`
+
+`Bridge::createStream` 的有界数据流配置项。
+
+<TypeTable
+  type={{
+    'StreamOptions::visibility': {
+      type: 'Visibility',
+      default: 'Visibility::Private',
+      description: '数据流的跨插件可见范围。',
+    },
+    'StreamOptions::exposure': {
+      type: 'Exposure',
+      default: 'Exposure::MainOnly',
+      description: '是否允许渲染进程订阅该数据流。',
+    },
+    'StreamOptions::capacity': {
+      type: 'std::size_t',
+      default: '1024',
+      description: '流队列最大缓冲条数上限。',
+    },
+    'StreamOptions::maxBatchSize': {
+      type: 'std::size_t',
+      default: '64',
+      description: '向订阅者派发单次回调时最多合并的元素条数。',
+    },
+    'StreamOptions::overflow': {
+      type: 'OverflowPolicy',
+      default: 'OverflowPolicy::DropOldest',
+      description: '队列达到 capacity 时的溢出处理策略。',
+    },
+    'StreamOptions::overwrite': {
+      type: 'bool',
+      default: 'true',
+      description: '同名数据流已存在时是否允许重建覆盖。',
+    },
+  }}
+/>
+
+### `SharedMemoryOptions`
+
+`Bridge::openSharedMemory` 与 `PeerScope::openSharedMemory` 的共享内存配置项。
+
+<TypeTable
+  type={{
+    'SharedMemoryOptions::visibility': {
+      type: 'Visibility',
+      default: 'Visibility::Private',
+      description: '新建共享内存时的跨插件可见范围（PeerScope::openSharedMemory 默认传 Visibility::Public）。',
+    },
+    'SharedMemoryOptions::create': {
+      type: 'bool',
+      default: 'true',
+      description: '目标名称不存在时是否创建新共享内存块；设为 false 时仅打开已存在的共享内存（PeerScope::openSharedMemory 默认为 false）。',
+    },
+  }}
+/>
+
+## RAII 句柄（`ScopedHandle`）
+
+`ScopedHandle` 管理 RPC 端点注册或数据流订阅的生命周期，不可复制、仅支持移动，析构时自动注销。
+
+<TypeTable
+  type={{
+    BridgeHandleId: {
+      type: 'std::uint64_t',
+      description: '底层句柄唯一数值 ID（无效值常量 kInvalidBridgeHandleId = 0）。',
+    },
+    ScopedHandleKind: {
+      type: 'enum class : std::uint8_t { None = 0, RpcHandler = 1, StreamSubscription = 2 }',
+      description: '标识 ScopedHandle 当前管理的资源种类。',
+    },
+    'id / kind': {
+      type: 'BridgeHandleId id() const noexcept / ScopedHandleKind kind() const noexcept',
+      description: '获取底层句柄数值 ID 与资源种类。',
+    },
+    'valid / operator bool': {
+      type: 'bool valid() const noexcept / explicit operator bool() const noexcept',
+      description: '判断句柄是否持有有效 ID 且 kind() != ScopedHandleKind::None。',
+    },
+    reset: {
+      type: 'void reset() noexcept',
+      description: '立即按资源种类注销 RPC 处理器或取消数据流订阅，并将句柄置空（析构与移动赋值时会自动调用）。',
+    },
+    release: {
+      type: 'BridgeHandleId release() noexcept',
+      description: '放弃 RAII 自动注销并将句柄置空。\n资源继续保持有效，直到显式调用 Bridge::unhandle、Bridge::unsubscribe 或所属插件卸载。',
+      returns: '释放出的底层 BridgeHandleId。',
+    },
+  }}
+/>
+
+## `Bridge` 静态接口与 `ScopedBridgeFacade`
+
+`Bridge` 类的全部成员均为静态方法（不可实例化）。
+
+未设置特定插件上下文时，操作默认关联到 `Reflect::currentOwnerPluginName()`。
+
+在继承 `PluginBase` 的插件类中，调用 `this->bridge()` 可获取已绑定当前插件（或混合插件子插件）`ownerKey` 的 `Plugin::ScopedBridgeFacade` 对象，它提供 `expose`、`handle` 与 `peer` 转发方法。
+
+### 值与对象注册表
+
+<TypeTable
+  type={{
+    'Bridge::expose': {
+      type: 'template <Reflect::ToBridgeConvertible T> static Expected<void> expose(std::string_view name, const T& value, const ExposeOptions& options = {})',
+      description: '在当前插件命名空间下暴露数据值、聚合结构体或已特化 Reflect::Class<C> 的 std::shared_ptr<C> 实例。',
+      parameters: [
+        { name: 'name', description: '暴露项键名。' },
+        { name: 'value', description: '待暴露的值或对象共享指针。' },
+        { name: 'options', description: '可见性与覆盖策略选项。' },
+      ],
+      returns: '成功返回空 Expected<void>；失败返回 Error（ErrorCategory::Bridge）。',
+    },
+    'Bridge::unexpose': {
+      type: 'static bool unexpose(std::string_view name) noexcept',
+      description: '移除当前插件命名空间下指定名称的暴露项。',
+      parameters: [
+        { name: 'name', description: '待移除的暴露项键名。' },
+      ],
+      returns: '存在并成功移除时返回 true。',
+    },
+    'Bridge::has': {
+      type: 'static bool has(std::string_view name) noexcept',
+      description: '查询当前插件命名空间下是否存在指定名称的暴露项。',
+      parameters: [
+        { name: 'name', description: '目标键名。' },
+      ],
+      returns: '存在时返回 true。',
+    },
+    'Bridge::get<T>': {
+      type: 'template <Reflect::FromBridgeConvertible T> static Expected<T> get(std::string_view name)',
+      description: '读取当前插件命名空间下的指定暴露项并转换为类型 T。',
+      parameters: [
+        { name: 'name', description: '目标键名。' },
+      ],
+      returns: '成功返回转换后的 T；不存在或类型不兼容时返回对应 Error。',
+    },
+  }}
+/>
+
+### RPC 注册与调用
+
+当 `Bridge::handle` 注册的函数参数与返回值均满足 `Reflect::WireDecodable` 与 `Reflect::WireEncodable` 时，编译期会自动同时生成结构化参数调用入口与 `CloverWire` 二进制参数调用入口。
+
+渲染进程通过二进制帧调用此类端点时，主进程直接转发原始字节、不反序列化，直接由 C++ 端点解码执行。
+
+<TypeTable
+  type={{
+    'Bridge::handle': {
+      type: 'template <Reflect::MonomorphicCallable Fn> static Expected<ScopedHandle> handle(std::string_view name, Fn&& fn, const HandleOptions& options = {})',
+      description: '注册跨语言 RPC 处理函数。',
+      parameters: [
+        { name: 'name', description: 'RPC 端点名称。' },
+        { name: 'fn', description: '具有唯一调用签名的函数或 Lambda。参数支持按值、const T&、Reflect::Borrowed<T>、ByteView、TypedView<U> 以及末尾连续的 std::optional<T>；返回值支持 void、T、Expected<T> 与异步 Reflect::Async<T>（即 Async::Future<T>）。' },
+        { name: 'options', description: '可见性、渲染进程开放范围与执行线程策略。' },
+      ],
+      returns: '成功返回管理该端点的 ScopedHandle。',
+    },
+    'Bridge::unhandle': {
+      type: 'static bool unhandle(BridgeHandleId id) noexcept / static bool unhandle(std::string_view name) noexcept',
+      description: '按句柄 ID 或当前插件命名空间内的端点名称注销已注册的 RPC 处理器。',
+      parameters: [
+        { name: 'id / name', description: '目标句柄 ID 或 RPC 端点名。' },
+      ],
+      returns: '成功注销时返回 true。',
+    },
+    'Bridge::call<R>': {
+      type: 'template <class R = void, class... Args> static Expected<R> call(std::string_view name, const Args&... args)',
+      description: '同步调用当前插件命名空间下的 RPC 端点。\n如果目标端点返回了异步 Promise 或 Async<T>，同步调用会返回 BridgeErrorCode::PromiseReturnedToSyncCaller。',
+      parameters: [
+        { name: 'name', description: '目标 RPC 端点名称。' },
+        { name: 'args...', description: '传给端点的实参列表。' },
+      ],
+      returns: '成功返回 Expected<R>。',
+    },
+    'Bridge::callAsync<R>': {
+      type: 'template <class R = void, class... Args> static Reflect::Async<R> callAsync(std::string_view name, const Args&... args)',
+      description: '异步调用当前插件命名空间下的 RPC 端点，统一返回 Reflect::Async<R>（即 Async::Future<R>）。',
+      parameters: [
+        { name: 'name', description: '目标 RPC 端点名称。' },
+        { name: 'args...', description: '传给端点的实参列表。' },
+      ],
+      returns: '支持 co_await 或 .then() 监听结果的 Reflect::Async<R>。',
+    },
+    'Bridge::callWire': {
+      type: 'static Expected<Reflect::ByteBuffer> callWire(std::string_view name, std::span<const std::uint8_t> requestFrame)',
+      description: '使用 CloverWire 二进制请求帧同步调用当前插件命名空间下的 RPC 端点。',
+      parameters: [
+        { name: 'name', description: '目标 RPC 端点名称。' },
+        { name: 'requestFrame', description: '由 Reflect::encodeWireArgs 编码的二进制请求数据。' },
+      ],
+      returns: '编码后的 CloverWire 响应帧 ByteBuffer；如果目标端点不支持二进制编码则返回 SchemaMismatch。',
+    },
+    'Bridge::callWireAsync': {
+      type: 'static Reflect::Async<Reflect::ByteBuffer> callWireAsync(std::string_view name, std::span<const std::uint8_t> requestFrame)',
+      description: '使用 CloverWire 二进制请求帧异步调用当前插件命名空间下的同步或异步 RPC 端点。',
+      parameters: [
+        { name: 'name', description: '目标 RPC 端点名称。' },
+        { name: 'requestFrame', description: '二进制请求帧视图。' },
+      ],
+      returns: '返回 CloverWire 响应帧 ByteBuffer 的 Reflect::Async<Reflect::ByteBuffer>。',
+    },
+  }}
+/>
+
+```cpp title="注册后台线程池 RPC 端点"
+struct QueryArgs {
+    std::string   keyword;
+    std::uint32_t limit{20};
+};
+
+auto rpcHandle = bridge().handle(
+    "queryHistory",
+    [](const QueryArgs& args) -> CloverNT::Expected<std::vector<std::string>> {
+        // 在后台 WorkerPool 线程运行；参数与返回值均为可编码类型，同时支持 CloverWire 二进制调用
+        return std::vector<std::string>{args.keyword};
+    },
+    CloverNT::Bridge::HandleOptions{
+        .visibility = CloverNT::Bridge::Visibility::Private,
+        .exposure   = CloverNT::Bridge::Exposure::Renderer,
+        .execution  = CloverNT::Bridge::ExecutionPolicy::WorkerPool,
+    });
+```
+
+### 有界数据流与 `Stream<T>`
+
+`Stream<T>` 是线程安全的多生产者单通道写入句柄，消费端按 `maxBatchSize` 合并批次触发回调。
+
+<TypeTable
+  type={{
+    'Bridge::createStream<T>': {
+      type: 'template <Reflect::ToBridgeConvertible T> static Expected<Stream<T>> createStream(std::string_view name, const StreamOptions& options = {})',
+      description: '在当前插件命名空间下创建有界多生产者数据流。',
+      parameters: [
+        { name: 'name', description: '数据流名称。' },
+        { name: 'options', description: '队列容量、单批最大条数、溢出策略与开放范围配置。' },
+      ],
+      returns: '成功返回类型化写入句柄 Stream<T>。',
+    },
+    'Bridge::openStream<T>': {
+      type: 'template <Reflect::ToBridgeConvertible T> static Expected<Stream<T>> openStream(std::string_view name)',
+      description: '打开当前插件命名空间下已存在的同名数据流，用于多生产者并发写入。',
+      parameters: [
+        { name: 'name', description: '已存在的数据流名称。' },
+      ],
+      returns: '成功返回 Stream<T>；不存在时返回 EndpointNotFound。',
+    },
+    'Bridge::subscribe<T>': {
+      type: 'template <class T, class Fn> requires StreamSubscriberCallback<T, Fn> static Expected<ScopedHandle> subscribe(std::string_view name, Fn&& callback)',
+      description: '订阅当前插件命名空间下的数据流。\n当生产者与 C++ 订阅者的类型 T 一致且可复制时直接共享原生对象，仅在存在跨语言订阅者时按需转换一次。',
+      parameters: [
+        { name: 'name', description: '目标数据流名称。' },
+        { name: 'callback', description: '满足 StreamSubscriberCallback<T, Fn> 的回调函数，签名支持整批接收 void(std::span<const T>) 或逐条接收 void(const T&)。' },
+      ],
+      returns: '管理该订阅的 ScopedHandle。',
+    },
+    'Bridge::unsubscribe': {
+      type: 'static bool unsubscribe(BridgeHandleId id) noexcept',
+      description: '按句柄 ID 取消数据流订阅。',
+      parameters: [
+        { name: 'id', description: '订阅句柄 ID。' },
+      ],
+      returns: '成功取消时返回 true。',
+    },
+    'Stream<T>::valid / operator bool': {
+      type: 'bool valid() const noexcept / explicit operator bool() const noexcept',
+      description: '判断 Stream<T> 是否持有非空底层流通道。',
+    },
+    'Stream<T>::push': {
+      type: 'Expected<void> push(ValueType item) const',
+      description: '线程安全地向数据流推入一条元素。',
+      parameters: [
+        { name: 'item', description: '待推入的数据项（按值移动保存）。' },
+      ],
+      returns: '成功返回空 Expected<void>；流已关闭返回 StreamClosed，主线程触发阻塞策略时返回 StreamFull。',
+    },
+    'Stream<T>::close / isClosed': {
+      type: 'void close() const noexcept / bool isClosed() const noexcept',
+      description: '主动关闭数据流（拒绝后续 push），或查询数据流是否已关闭。',
+    },
+    'Stream<T>::pending / droppedCount': {
+      type: 'std::size_t pending() const noexcept / std::uint64_t droppedCount() const noexcept',
+      description: '查询队列中当前待消费的元素数量，以及因队列满载累计被丢弃或覆盖的元素总数。',
+    },
+  }}
+/>
+
+### 命名共享内存（`SharedMemory`）
+
+命名共享内存会分配与 V8 `SharedArrayBuffer` 共用同一块物理内存页的缓冲区。
+
+C++ 与主进程 JS 可以直接通过原子操作读写同一段内存，无需序列化拷贝。
+
+<TypeTable
+  type={{
+    'Bridge::openSharedMemory': {
+      type: 'static Expected<Reflect::ByteBuffer> openSharedMemory(std::string_view name, std::size_t byteLength, const SharedMemoryOptions& options = {})',
+      description: '在当前插件命名空间下创建或打开指定名称的共享内存块。\n如果同名块已存在，当 byteLength 为 0 或与原有字节长度相同时，直接返回指向同一块物理内存的 ByteBuffer。',
+      parameters: [
+        { name: 'name', description: '共享内存块名称。' },
+        { name: 'byteLength', description: '共享内存字节长度（新建时必须大于 0；仅打开已有内存块时可传 0）。' },
+        { name: 'options', description: '可见性与 create 标志。' },
+      ],
+      returns: 'isShared() 为 true 的 Reflect::ByteBuffer。',
+    },
+    'Bridge::closeSharedMemory': {
+      type: 'static bool closeSharedMemory(std::string_view name) noexcept',
+      description: '从当前插件命名空间注册表中移除指定名称的共享内存项。\n已经拿到的 ByteBuffer 与 SharedArrayBuffer 引用在各自释放前仍可正常读写。',
+      parameters: [
+        { name: 'name', description: '共享内存块名称。' },
+      ],
+      returns: '找到并移除命名项时返回 true。',
+    },
+  }}
+/>
+
+### 跨插件访问（`PeerScope`）与清理接口
+
+调用 `Bridge::peer(targetPlugin)`（或 `this->bridge().peer(targetPlugin)`）会返回指向目标插件的 `PeerScope` 对象。
+
+通过 `PeerScope` 可以访问目标插件标记为 `Visibility::Public` 的资源；如果目标项是 `Visibility::Private`，调用会返回 `BridgeErrorCode::PermissionDenied`。
+
+<TypeTable
+  type={{
+    'Bridge::peer': {
+      type: 'static PeerScope peer(std::string_view targetPlugin)',
+      description: '构造指向目标顶层插件的跨插件访问对象。',
+      parameters: [
+        { name: 'targetPlugin', description: '目标插件名称。' },
+      ],
+      returns: 'PeerScope 实例。',
+    },
+    'PeerScope::targetPlugin': {
+      type: 'std::string_view targetPlugin() const noexcept',
+      description: '获取当前 PeerScope 指向的目标插件名。',
+    },
+    'PeerScope::has / get<T>': {
+      type: 'bool has(std::string_view name) const noexcept / template <Reflect::FromBridgeConvertible T> Expected<T> get(std::string_view name) const',
+      description: '检查或读取目标插件公开暴露的注册表项。',
+    },
+    'PeerScope::call<R> / callAsync<R>': {
+      type: 'Expected<R> call<R = void>(std::string_view name, const Args&... args) const / Reflect::Async<R> callAsync<R = void>(std::string_view name, const Args&... args) const',
+      description: '同步或异步调用目标插件公开的 RPC 端点。',
+    },
+    'PeerScope::callWire / callWireAsync': {
+      type: 'Expected<Reflect::ByteBuffer> callWire(std::string_view name, std::span<const std::uint8_t> requestFrame) const / Reflect::Async<Reflect::ByteBuffer> callWireAsync(std::string_view name, std::span<const std::uint8_t> requestFrame) const',
+      description: '使用 CloverWire 二进制帧同步或异步调用目标插件公开的 RPC 端点。',
+    },
+    'PeerScope::openStream<T> / subscribe<T>': {
+      type: 'Expected<Stream<T>> openStream<T>(std::string_view name) const / Expected<ScopedHandle> subscribe<T>(std::string_view name, Fn&& callback) const',
+      description: '打开目标插件公开数据流的写入句柄，或订阅目标插件公开数据流的批次回调。',
+    },
+    'PeerScope::openSharedMemory': {
+      type: 'Expected<Reflect::ByteBuffer> openSharedMemory(std::string_view name, std::size_t byteLength = 0, const SharedMemoryOptions& options = { .visibility = Visibility::Public, .create = false }) const',
+      description: '打开目标插件公开的命名共享内存块（默认 create = false，仅打开已存在的共享内存）。',
+    },
+    'Bridge::clearPlugin / waitPluginIdle': {
+      type: 'static Expected<void> clearPlugin(std::string_view ownerKey) / static Expected<void> waitPluginIdle(std::string_view ownerKey)',
+      description: '撤销并移除指定 ownerKey 注册的全部暴露对象、RPC 端点、数据流、流订阅与共享内存项，并等待正在执行的调用返回（由框架卸载流程自动调用）。',
+    },
+  }}
+/>

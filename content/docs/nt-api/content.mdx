@@ -1,0 +1,279 @@
+---
+title: 搜索、收藏与相册
+description: 全网与本地检索、QQ 个人收藏及群相册管理接口
+icon: FolderHeart
+---
+
+```cpp title="C++ 引入"
+#include <CloverNT/API/Nt/Services/NtClient.hpp>
+#include <CloverNT/API/Nt/Services/FileAndUserServices.hpp>
+#include <CloverNT/API/Nt/Services/ExtendedServices.hpp>
+#include <CloverNT/API/Nt/Types/MediaAndSystemTypes.hpp>
+#include <CloverNT/API/Nt/Types/ExtendedTypes.hpp>
+```
+
+```ts title="JavaScript / TypeScript 引入"
+import { album, collection, search } from 'clover:nt';
+```
+
+---
+
+## `SearchService`（`nt.search`）
+
+通过 C++ 的 `CloverNT::Nt::client().search()` 或 JS 的 `nt.search` 执行全网用户搜索、公开群聊搜索以及本机缓存检索。
+
+<TypeTable
+  id="nt-search-api"
+  type={{
+    'searchStranger(keyword)': {
+      type: 'Future<std::vector<SearchUserResult>>',
+      typeDescription: 'C++: Async::Future<std::vector<SearchUserResult>>\nTS:  Promise<SearchUserResult[]>',
+      description: '按 QQ 号、QID 或昵称关键词在全网搜索用户账号。',
+      parameters: [
+        { name: 'keyword', description: 'QQ 号、QID 或昵称搜索词（string）。' },
+      ],
+      returns: '匹配的用户搜索结果数组 SearchUserResult[]。',
+    },
+    'searchGroup(keyword)': {
+      type: 'Future<std::vector<SearchGroupResult>>',
+      typeDescription: 'C++: Async::Future<std::vector<SearchGroupResult>>\nTS:  Promise<SearchGroupResult[]>',
+      description: '按群号或群名称关键词在全网搜索公开 QQ 群。',
+      parameters: [
+        { name: 'keyword', description: '群号或群名称搜索词（string）。' },
+      ],
+      returns: '匹配的群组搜索结果数组 SearchGroupResult[]。',
+    },
+    'searchLocalInfo(keyword, searchType?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '检索本机已缓存的好友、群组、群成员及本地聊天记录，并以 JSON 字符串返回命中结果。',
+      parameters: [
+        { name: 'keyword', description: '本地检索关键词（string）。' },
+        { name: 'searchType', description: '搜索范围类型码（int32_t，默认 0，0 表示综合检索全部本地联系人、群组与聊天记录）。' },
+      ],
+      default: 'searchType = 0',
+      returns: '序列化后的本地搜索结果 JSON 字符串。',
+    },
+    'clearSearchHistory()': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '清空本机保存的搜索历史记录。',
+      returns: '无返回值，清空完成时异步结束。',
+    },
+  }}
+/>
+
+---
+
+## `CollectionService`（`nt.collection`）
+
+通过 C++ 的 `CloverNT::Nt::client().collection()` 或 JS 的 `nt.collection` 查询、创建、删除与搜索当前账号的个人收藏条目。
+
+<TypeTable
+  id="nt-collection-api"
+  type={{
+    'getList(category?, count?)': {
+      type: 'Future<std::vector<CollectionItemSummary>>',
+      typeDescription: 'C++: Async::Future<std::vector<CollectionItemSummary>>\nTS:  Promise<CollectionItemSummary[]>',
+      description: '分页获取当前账号的个人收藏列表，支持按收藏内容类别筛选。',
+      parameters: [
+        {
+          name: 'category',
+          description: '收藏类别筛选码（int32_t，默认 0）：0 为全部，1 为纯文本，2 为图片与视频媒体，3 为音频，4 为链接，5 为文件。',
+        },
+        { name: 'count', description: '最大获取条数（int32_t，默认 50）。' },
+      ],
+      default: 'category = 0, count = 50',
+      returns: '收藏条目摘要数组 CollectionItemSummary[]。',
+    },
+    'createTextCollection(text)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '新建一条纯文本收藏笔记并返回新收藏项的唯一 ID（cid）。',
+      parameters: [
+        { name: 'text', description: '收藏文本正文内容（string）。' },
+      ],
+      returns: '新建收藏条目的唯一标识 cid 字符串。',
+    },
+    'deleteCollections(cidList)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '按收藏项唯一 ID 列表批量删除个人收藏条目。',
+      parameters: [
+        { name: 'cidList', description: '待删除的收藏条目 cid 数组（string[]）。' },
+      ],
+      returns: '无返回值，删除完成时异步结束。',
+    },
+    'searchCollections(keyword)': {
+      type: 'Future<std::vector<CollectionItemSummary>>',
+      typeDescription: 'C++: Async::Future<std::vector<CollectionItemSummary>>\nTS:  Promise<CollectionItemSummary[]>',
+      description: '在当前账号的个人收藏中按关键词搜索匹配条目。',
+      parameters: [
+        { name: 'keyword', description: '搜索关键词（string）。' },
+      ],
+      returns: '匹配的收藏条目摘要数组 CollectionItemSummary[]。',
+    },
+  }}
+/>
+
+---
+
+## `AlbumService`（`nt.album`）
+
+通过 C++ 的 `CloverNT::Nt::client().album()` 或 JS 的 `nt.album` 管理 QQ 群相册、读取相册内的照片与视频列表，以及将群聊消息中的媒体直接转存到群相册。
+
+<TypeTable
+  id="nt-album-api"
+  type={{
+    'getGroupAlbums(groupId)': {
+      type: 'Future<std::vector<GroupAlbumInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<GroupAlbumInfo>>\nTS:  Promise<GroupAlbumInfo[]>',
+      description: '获取指定 QQ 群的全部群相册列表，包含相册 ID、标题、简介、媒体总数与封面图链接。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '群相册信息数组 GroupAlbumInfo[]。',
+    },
+    'createGroupAlbum(groupId, name, desc?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '在指定 QQ 群中创建新群相册并返回新相册的唯一 ID（albumId）。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'name', description: '新相册标题（string）。' },
+        { name: 'desc', description: '相册简介描述文本（string，默认 ""）。' },
+      ],
+      default: 'desc = ""',
+      returns: '新建群相册的 albumId 字符串。',
+    },
+    'deleteGroupAlbum(groupId, albumId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '删除指定 QQ 群中的群相册。\n当前账号需要具备群主、群管理员或该相册创建者的权限。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'albumId', description: '待删除的群相册 ID（string）。' },
+      ],
+      returns: '无返回值，删除完成时异步结束。',
+    },
+    'getGroupAlbumMedias(groupId, albumId)': {
+      type: 'Future<std::vector<GroupAlbumMediaInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<GroupAlbumMediaInfo>>\nTS:  Promise<GroupAlbumMediaInfo[]>',
+      description: '获取指定群相册内的照片与视频媒体列表。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'albumId', description: '目标群相册 ID（string）。' },
+      ],
+      returns: '群相册媒体条目数组 GroupAlbumMediaInfo[]。',
+    },
+    'quoteMessageToGroupAlbum(groupId, albumId, msgId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将群聊消息中包含的图片或视频直接转存到指定群相册。\n转存直接在服务端完成，不需要先把媒体文件下载到本地再重新上传。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'albumId', description: '目标群相册 ID（string）。' },
+        { name: 'msgId', description: '包含图片或视频元素的群聊消息 msgId（string）。' },
+      ],
+      returns: '无返回值，转存完成时异步结束。',
+    },
+  }}
+/>
+
+---
+
+## 数据结构（`MediaAndSystemTypes.hpp`、`ExtendedTypes.hpp`）
+
+### `SearchUserResult`
+
+<StructTable
+  id="struct-search-user-result"
+  name="SearchUserResult"
+  kind="struct"
+  summary={"全网搜索返回的用户命中条目。"}
+  fields={{
+    uid: { type: 'string', description: '命中用户的内部 UID 字符串。' },
+    uin: { type: 'int64_t（JS: bigint）', description: '命中用户的数字 QQ 号。' },
+    nickname: { type: 'string', description: '用户昵称。' },
+    remark: { type: 'string', description: '好友备注名，非好友时为空字符串 ""。' },
+    avatarUrl: { type: 'string', description: '用户头像 HTTPS 直链。' },
+    qid: { type: 'string', description: '用户个性 QID，未绑定时为空字符串 ""。' },
+    sex: { type: 'int32_t（JS: number）', description: '性别编码：0 为未知，1 为男，2 为女。' },
+    age: { type: 'int32_t（JS: number）', description: '年龄。' },
+  }}
+/>
+
+### `SearchGroupResult`
+
+<StructTable
+  id="struct-search-group-result"
+  name="SearchGroupResult"
+  kind="struct"
+  summary={"全网搜索返回的公开 QQ 群命中条目。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '群号。' },
+    groupName: { type: 'string', description: '群名称。' },
+    memberCount: { type: 'int32_t（JS: number）', description: '当前群成员人数。' },
+    maxMemberCount: { type: 'int32_t（JS: number）', description: '群成员人数容量上限。' },
+    avatarUrl: { type: 'string', description: '群头像 HTTPS 直链。' },
+    intro: { type: 'string', description: '群简介说明文本。' },
+  }}
+/>
+
+### `CollectionItemSummary`
+
+<StructTable
+  id="struct-collection-item-summary"
+  name="CollectionItemSummary"
+  kind="struct"
+  summary={"QQ 个人收藏条目摘要信息。"}
+  fields={{
+    cid: { type: 'string', description: '收藏条目唯一标识 ID。' },
+    category: { type: 'int32_t（JS: number）', description: '收藏内容类别码（1 文本、2 图片与视频媒体、3 音频、4 链接、5 文件）。' },
+    status: { type: 'int32_t（JS: number）', description: '收藏条目状态码。' },
+    createTime: { type: 'int64_t（JS: bigint）', description: '收藏创建时间（Unix 时间戳）。' },
+    modifyTime: { type: 'int64_t（JS: bigint）', description: '收藏最后修改时间（Unix 时间戳）。' },
+    authorUin: { type: 'int64_t（JS: bigint）', description: '被收藏内容原作者的 QQ 号。' },
+    authorName: { type: 'string', description: '被收藏内容原作者的显示名称。' },
+    summary: { type: 'string', description: '收藏内容的纯文本摘要。' },
+  }}
+/>
+
+### `GroupAlbumInfo`
+
+<StructTable
+  id="struct-group-album-info"
+  name="GroupAlbumInfo"
+  kind="struct"
+  summary={"QQ 群相册概要元数据。"}
+  fields={{
+    albumId: { type: 'string', description: '群相册唯一标识 ID。' },
+    groupId: { type: 'int64_t（JS: bigint）', description: '所属 QQ 群号。' },
+    name: { type: 'string', description: '群相册标题。' },
+    desc: { type: 'string', description: '群相册简介描述文本。' },
+    createTime: { type: 'int64_t（JS: bigint）', description: '相册创建时间（秒级 Unix 时间戳）。' },
+    updateTime: { type: 'int64_t（JS: bigint）', description: '相册最近更新时间（秒级 Unix 时间戳）。' },
+    totalMediaCount: { type: 'int32_t（JS: number）', description: '相册内包含的照片与视频总数量。' },
+    coverUrl: { type: 'string', description: '相册封面图片 URL。' },
+  }}
+/>
+
+### `GroupAlbumMediaInfo`
+
+<StructTable
+  id="struct-group-album-media-info"
+  name="GroupAlbumMediaInfo"
+  kind="struct"
+  summary={"QQ 群相册内的单张照片或单个视频条目信息。"}
+  fields={{
+    lloc: { type: 'string', description: '相册内单个媒体项的唯一标识 ID。' },
+    albumId: { type: 'string', description: '所属群相册 ID。' },
+    batchId: { type: 'string', description: '同一次上传操作的批次 ID。' },
+    mediaType: { type: 'int32_t（JS: number）', description: '媒体类型：0 为图片，1 为视频。' },
+    url: { type: 'string', description: '媒体原图或视频资源 URL。' },
+    width: { type: 'int32_t（JS: number）', description: '媒体像素宽度。' },
+    height: { type: 'int32_t（JS: number）', description: '媒体像素高度。' },
+    uploadTime: { type: 'int64_t（JS: bigint）', description: '上传时间（秒级 Unix 时间戳）。' },
+    uploaderUin: { type: 'int64_t（JS: bigint）', description: '上传该媒体的群成员 QQ 号。' },
+  }}
+/>

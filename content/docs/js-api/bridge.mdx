@@ -1,0 +1,650 @@
+---
+title: 跨语言通信 (Bridge)
+description: 主进程与渲染进程跨语言对象暴露、RPC、有界数据流、共享内存与 CloverWire 二进制编解码参考
+icon: Cable
+---
+
+Bridge 提供主进程 JavaScript、渲染进程页面与 C++ 原生模块之间的对象暴露、同步和异步 RPC 调用、有界多生产者单消费者（MPSC）数据流、共享内存（`SharedArrayBuffer`）以及二进制序列化协议 **CloverWire**。
+
+整体通信模型与混合插件用法见 [跨语言通信](/docs/core/guides/bridge)，C++ 侧对称接口见 [跨语言通信 (Bridge)](/docs/cpp-api/bridge)。
+
+```ts title="引入"
+import {
+    cloverntRenderer,
+    decodeWire,
+    definePlugin,
+    encodeWire,
+    encodeWireArgs,
+    Wire,
+} from '@clovernt/sdk';
+import { bridge, call, expose, handle, peer, subscribe } from 'clover:bridge';
+import type {
+    Bridge,
+    BridgeExposeOptions,
+    BridgeHandleOptions,
+    BridgePeer,
+    BridgeSharedMemoryOptions,
+    BridgeStreamOptions,
+    CloverRendererPluginBridge,
+    InferWire,
+} from '@clovernt/sdk';
+```
+
+## 主进程 `Bridge`
+
+通过 `ctx.bridge`、`clovernt.bridge` 或 `clover:bridge` 访问。
+
+同一个 `mixed` 混合插件内的 C++ 子插件与主进程 JS 子插件共享同一个私有命名空间，直接按名称即可互相调用。
+
+访问其他插件设为 `visibility: "public"` 的公开能力时，通过 `bridge.peer(pluginName)` 获取目标插件的句柄。
+
+<TypeTable
+  type={{
+    'expose(name, value, options?)': {
+      type: '(name: string, value: unknown, options?: BridgeExposeOptions) => void',
+      description: '在当前插件命名空间下暴露任意 JS 值、对象或函数。\n通过 ctx.bridge 暴露的项会在插件卸载时自动移除。',
+      parameters: [
+        { name: 'name', description: '暴露项名称（非空字符串）。' },
+        { name: 'value', description: '要暴露的 JS 值、对象或函数。' },
+        { name: 'options', description: '可选的可见性与覆盖配置 BridgeExposeOptions。' },
+      ],
+      returns: '无返回值；不允许覆盖同名项或参数不合法时抛出异常。',
+    },
+    'unexpose(name)': {
+      type: '(name: string) => boolean',
+      description: '移除当前插件命名空间下已暴露的同名项。',
+      parameters: [
+        { name: 'name', description: '暴露项名称。' },
+      ],
+      returns: '存在并成功移除时返回 true，否则返回 false。',
+    },
+    'has(name)': {
+      type: '(name: string) => boolean',
+      description: '检查当前插件命名空间下是否存在已暴露的同名值。',
+      parameters: [
+        { name: 'name', description: '暴露项名称。' },
+      ],
+      returns: '存在返回 true，否则返回 false。',
+    },
+    'get(name)': {
+      type: '(name: string) => unknown',
+      description: '读取当前插件命名空间下由 C++ 或 JS 暴露的值。\n如果暴露的是 C++ 反射类实例，会返回可直接调用方法和读写属性的 C++ 对象代理。',
+      parameters: [
+        { name: 'name', description: '暴露项名称。' },
+      ],
+      returns: '对应的 JS 值或 C++ 对象代理；名称不存在时抛出异常。',
+    },
+    'handle(name, callback, options?)': {
+      type: '(name: string, callback: (...args: any[]) => unknown, options?: BridgeHandleOptions) => number',
+      description: '在当前插件命名空间下注册 RPC 处理器，支持普通函数和 async 函数。\n通过 ctx.bridge 注册的处理器会在插件卸载时自动注销。',
+      parameters: [
+        { name: 'name', description: 'RPC 端点名称。' },
+        { name: 'callback', description: '请求处理函数；当 options.wire 为 true 时，直接接收单个 Uint8Array 请求帧并返回 Uint8Array（或 Promise<Uint8Array>）响应帧。' },
+        { name: 'options', description: '可选的可见性、跨进程暴露范围、执行策略与二进制帧配置 BridgeHandleOptions。' },
+      ],
+      returns: '正整数处理器句柄 ID。',
+    },
+    'unhandle(idOrName)': {
+      type: '(idOrName: number | string) => boolean',
+      description: '按句柄 ID 或端点名称注销已注册的 RPC 处理器。',
+      parameters: [
+        { name: 'idOrName', description: 'handle() 返回的数字句柄 ID，或当前插件命名空间下的端点名称。' },
+      ],
+      returns: '存在并成功注销时返回 true，否则返回 false。',
+    },
+    'call(name, ...args)': {
+      type: '(name: string, ...args: unknown[]) => Promise<any>',
+      description: '异步调用当前插件命名空间下的 C++ 或 JS RPC 端点（支持主线程端点、异步协程端点与后台线程池端点）。',
+      parameters: [
+        { name: 'name', description: '目标 RPC 端点名称。' },
+        { name: '...args', description: '传给端点的调用参数。' },
+      ],
+      returns: '解析为端点返回值的 Promise。',
+    },
+    'callSync(name, ...args)': {
+      type: '(name: string, ...args: unknown[]) => unknown',
+      description: '在当前线程同步调用当前插件命名空间下的 RPC 端点。\n如果目标端点返回了异步 Promise 或禁止在当前线程同步调用，会抛出异常。',
+      parameters: [
+        { name: 'name', description: '目标 RPC 端点名称。' },
+        { name: '...args', description: '传给端点的调用参数。' },
+      ],
+      returns: '端点同步返回的结果值。',
+    },
+    'callWire(name, frame)': {
+      type: '(name: string, frame: ArrayBuffer | SharedArrayBuffer | ArrayBufferView) => Promise<Uint8Array>',
+      description: '以 CloverWire 二进制请求帧异步调用当前插件命名空间下的端点。',
+      parameters: [
+        { name: 'name', description: '目标 RPC 端点名称（C++ 类型化端点或开启了 wire: true 的 JS 端点）。' },
+        { name: 'frame', description: '由 encodeWireArgs 或 WireWriter 编码的二进制请求帧。' },
+      ],
+      returns: '解析为 CloverWire 二进制响应帧 Uint8Array 的 Promise。',
+    },
+    'callWireSync(name, frame)': {
+      type: '(name: string, frame: ArrayBuffer | SharedArrayBuffer | ArrayBufferView) => Uint8Array',
+      description: '以 CloverWire 二进制请求帧同步调用当前插件命名空间下的端点。',
+      parameters: [
+        { name: 'name', description: '目标 RPC 端点名称。' },
+        { name: 'frame', description: '二进制请求帧。' },
+      ],
+      returns: 'CloverWire 二进制响应帧 Uint8Array。',
+    },
+    'createStream(name, options?)': {
+      type: '(name: string, options?: BridgeStreamOptions) => void',
+      description: '在当前插件命名空间下创建有界 MPSC 数据流。',
+      parameters: [
+        { name: 'name', description: '数据流名称。' },
+        { name: 'options', description: '可选的容量、单批条数、队列满溢出策略与跨进程暴露配置 BridgeStreamOptions。' },
+      ],
+      returns: '无返回值。',
+    },
+    'pushStream(name, item)': {
+      type: '(name: string, item: unknown) => void',
+      description: '向当前插件命名空间下的指定数据流推入一条数据。\n传入普通对象时会自动复制一份数据副本再入队。',
+      parameters: [
+        { name: 'name', description: '目标数据流名称。' },
+        { name: 'item', description: '要推入的数据项。' },
+      ],
+      returns: '无返回值；流不存在、已关闭或满队列拒绝写入时抛出异常。',
+    },
+    'closeStream(name)': {
+      type: '(name: string) => boolean',
+      description: '关闭并移除当前插件命名空间下的指定数据流。',
+      parameters: [
+        { name: 'name', description: '目标数据流名称。' },
+      ],
+      returns: '流存在并成功关闭时返回 true，否则返回 false。',
+    },
+    'subscribe(name, onBatch)': {
+      type: '(name: string, onBatch: (batch: any[]) => void) => number',
+      description: '订阅当前插件命名空间下的数据流，按批次在 JS 主线程接收数据数组。\n通过 ctx.bridge 创建的订阅会在插件卸载时自动取消订阅。',
+      parameters: [
+        { name: 'name', description: '目标数据流名称。' },
+        { name: 'onBatch', description: '收到一批数据时的回调函数，接收非空数组 batch。' },
+      ],
+      returns: '正整数订阅 ID。',
+    },
+    'unsubscribe(id)': {
+      type: '(id: number) => boolean',
+      description: '按订阅 ID 取消数据流订阅。',
+      parameters: [
+        { name: 'id', description: 'subscribe() 返回的正整数订阅 ID。' },
+      ],
+      returns: '成功取消订阅返回 true，否则返回 false。',
+    },
+    'sharedMemory(name, byteLength, options?)': {
+      type: '(name: string, byteLength: number, options?: BridgeSharedMemoryOptions) => SharedArrayBuffer',
+      description: '创建或打开当前插件命名空间下与 C++ 共用同一块物理内存的命名共享内存块。',
+      parameters: [
+        { name: 'name', description: '共享内存块名称。' },
+        { name: 'byteLength', description: '字节长度；打开已经存在的共享内存块时可以传 0。' },
+        { name: 'options', description: '可选的可见性与新建开关 BridgeSharedMemoryOptions（本插件命名空间下 create 默认为 true）。' },
+      ],
+      returns: '映射该内存区域的 SharedArrayBuffer 实例。',
+    },
+    'peer(pluginName)': {
+      type: '(pluginName: string) => BridgePeer | null',
+      description: '获取用于访问其他插件公开（visibility: "public"）命名空间的跨插件句柄。',
+      parameters: [
+        { name: 'pluginName', description: '目标插件名称（非空字符串）。' },
+      ],
+      returns: '目标插件的 BridgePeer 访问句柄。',
+    },
+  }}
+/>
+
+### 跨插件访问句柄（`BridgePeer`）
+
+`bridge.peer(pluginName)` 返回的对端插件访问接口，只能访问目标插件设为 `visibility: "public"` 的公开项。
+
+<TypeTable
+  type={{
+    'has(name)': {
+      type: '(name: string) => boolean',
+      description: '检查目标插件是否公开暴露了同名值。',
+      parameters: [{ name: 'name', description: '公开暴露项名称。' }],
+      returns: '存在且公开时返回 true，否则返回 false。',
+    },
+    'get(name)': {
+      type: '(name: string) => unknown',
+      description: '读取目标插件公开暴露的值。',
+      parameters: [{ name: 'name', description: '公开暴露项名称。' }],
+      returns: '对应的暴露值或 C++ 对象代理。',
+    },
+    'call(name, ...args)': {
+      type: '(name: string, ...args: unknown[]) => Promise<any>',
+      description: '异步调用目标插件公开的 RPC 端点。',
+      parameters: [
+        { name: 'name', description: '公开 RPC 端点名称。' },
+        { name: '...args', description: '调用参数。' },
+      ],
+      returns: '解析为端点返回值的 Promise。',
+    },
+    'callSync(name, ...args)': {
+      type: '(name: string, ...args: unknown[]) => unknown',
+      description: '同步调用目标插件公开的 RPC 端点。',
+      parameters: [
+        { name: 'name', description: '公开 RPC 端点名称。' },
+        { name: '...args', description: '调用参数。' },
+      ],
+      returns: '端点同步返回的结果值。',
+    },
+    'callWire(name, frame)': {
+      type: '(name: string, frame: ArrayBuffer | SharedArrayBuffer | ArrayBufferView) => Promise<Uint8Array>',
+      description: '以 CloverWire 二进制帧异步调用目标插件公开的 RPC 端点。',
+      parameters: [
+        { name: 'name', description: '公开 RPC 端点名称。' },
+        { name: 'frame', description: '二进制请求帧。' },
+      ],
+      returns: '解析为二进制响应帧 Uint8Array 的 Promise。',
+    },
+    'callWireSync(name, frame)': {
+      type: '(name: string, frame: ArrayBuffer | SharedArrayBuffer | ArrayBufferView) => Uint8Array',
+      description: '以 CloverWire 二进制帧同步调用目标插件公开的 RPC 端点。',
+      parameters: [
+        { name: 'name', description: '公开 RPC 端点名称。' },
+        { name: 'frame', description: '二进制请求帧。' },
+      ],
+      returns: '二进制响应帧 Uint8Array。',
+    },
+    'pushStream(name, item)': {
+      type: '(name: string, item: unknown) => void',
+      description: '向目标插件公开的数据流推入一条数据。',
+      parameters: [
+        { name: 'name', description: '公开数据流名称。' },
+        { name: 'item', description: '要推入的数据项。' },
+      ],
+      returns: '无返回值。',
+    },
+    'subscribe(name, onBatch)': {
+      type: '(name: string, onBatch: (batch: any[]) => void) => number',
+      description: '订阅目标插件公开的数据流。',
+      parameters: [
+        { name: 'name', description: '公开数据流名称。' },
+        { name: 'onBatch', description: '接收批次数据数组的回调函数。' },
+      ],
+      returns: '正整数订阅 ID。',
+    },
+    'unsubscribe(id)': {
+      type: '(id: number) => boolean',
+      description: '按订阅 ID 取消流订阅。',
+      parameters: [{ name: 'id', description: '订阅 ID。' }],
+      returns: '成功取消订阅返回 true，否则返回 false。',
+    },
+    'sharedMemory(name, byteLength, options?)': {
+      type: '(name: string, byteLength: number, options?: BridgeSharedMemoryOptions) => SharedArrayBuffer',
+      description: '打开（或创建）目标插件公开的命名共享内存块。\n通过 BridgePeer 调用时，默认 create 为 false，visibility 为 "public"。',
+      parameters: [
+        { name: 'name', description: '公开共享内存块名称。' },
+        { name: 'byteLength', description: '字节长度；仅打开已有块时传 0。' },
+        { name: 'options', description: '可选配置 BridgeSharedMemoryOptions。' },
+      ],
+      returns: '对应的 SharedArrayBuffer 实例。',
+    },
+  }}
+/>
+
+## 选项接口
+
+### `BridgeExposeOptions`
+
+<StructTable
+  name="BridgeExposeOptions"
+  kind="interface"
+  summary={"暴露对象时的可选配置。"}
+  fields={{
+    visibility: {
+      type: '"private" | "public" | undefined',
+      default: '"private"',
+      description: '访问可见性："private" 仅允许当前插件内部（包括同插件的 C++ 与 JS 子插件）访问；"public" 允许其他插件通过 peer() 访问。',
+    },
+    overwrite: {
+      type: 'boolean | undefined',
+      default: 'true',
+      description: '已存在同名暴露项时是否允许覆盖；设为 false 且已存在同名项时会抛出 EndpointAlreadyExists 错误。',
+    },
+  }}
+/>
+
+### `BridgeHandleOptions`
+
+<StructTable
+  name="BridgeHandleOptions"
+  kind="interface"
+  summary={"注册 RPC 处理器时的可选配置。"}
+  fields={{
+    visibility: {
+      type: '"private" | "public" | undefined',
+      default: '"private"',
+      description: '插件间可见性："private" 仅限本插件访问；"public" 允许其他插件访问。',
+    },
+    exposure: {
+      type: '"main" | "renderer" | undefined',
+      default: '"main"',
+      description: '可调用的进程范围："main" 仅允许主进程与无头宿主内调用；"renderer" 同时允许渲染进程页面通过 cloverntRenderer.bridge 直接调用。',
+    },
+    execution: {
+      type: '"inline" | "jsThread" | "workerPool" | undefined',
+      default: '"jsThread"',
+      description: '执行线程策略（JS 侧注册的处理器固定在 V8 主线程上执行）。',
+    },
+    overwrite: {
+      type: 'boolean | undefined',
+      default: 'true',
+      description: '已存在同名 RPC 端点时是否允许覆盖。',
+    },
+    wire: {
+      type: 'boolean | undefined',
+      default: 'false',
+      description: '是否使用原始 CloverWire 二进制帧收发。\n设为 true 时，callback 直接接收单个 Uint8Array 请求帧，并必须返回 Uint8Array（或 Promise<Uint8Array>）响应帧。',
+    },
+  }}
+/>
+
+### `BridgeStreamOptions`
+
+<StructTable
+  name="BridgeStreamOptions"
+  kind="interface"
+  summary={"创建有界 MPSC 数据流时的可选配置。"}
+  fields={{
+    visibility: {
+      type: '"private" | "public" | undefined',
+      default: '"private"',
+      description: '插件间可见性。',
+    },
+    exposure: {
+      type: '"main" | "renderer" | undefined',
+      default: '"main"',
+      description: '设为 "renderer" 时，允许渲染进程页面通过 cloverntRenderer.bridge.plugin(name).subscribe(...) 直接订阅该数据流。',
+    },
+    capacity: {
+      type: 'number | undefined',
+      default: '1024',
+      description: '队列最大缓存条数（正整数）。',
+    },
+    maxBatchSize: {
+      type: 'number | undefined',
+      default: '64',
+      description: '单次合并投递给 onBatch(batch) 的最大条数（正整数）。',
+    },
+    overflow: {
+      type: '"dropOldest" | "dropNewest" | "coalesceLatest" | "block" | undefined',
+      default: '"dropOldest"',
+      description: '队列已满时的处理策略："dropOldest" 丢弃最早入队的数据；"dropNewest" 丢弃新推入的数据；"coalesceLatest" 只保留最新一条；"block" 阻塞后台生产线程等待空位（禁止在主线程阻塞满队列）。',
+    },
+    overwrite: {
+      type: 'boolean | undefined',
+      default: 'true',
+      description: '已存在同名数据流时是否替换重建。',
+    },
+  }}
+/>
+
+### `BridgeSharedMemoryOptions`
+
+<StructTable
+  name="BridgeSharedMemoryOptions"
+  kind="interface"
+  summary={"创建或打开命名共享内存时的可选配置。"}
+  fields={{
+    visibility: {
+      type: '"private" | "public" | undefined',
+      default: '本插件为 "private"，BridgePeer 为 "public"',
+      description: '共享内存块的插件间可见性。',
+    },
+    create: {
+      type: 'boolean | undefined',
+      default: '本插件为 true，BridgePeer 为 false',
+      description: '目标名称不存在时是否允许按 byteLength 创建新共享内存块。',
+    },
+  }}
+/>
+
+## 渲染进程 `cloverntRenderer.bridge`
+
+在来源为 `app://.` 的顶层渲染进程页面中，调用 `cloverntRenderer.bridge.plugin(pluginName)`（接口类型为 `CloverRendererBridgeApi`）可以取得指向目标插件的 `CloverRendererPluginBridge` 实例。
+
+通过它无需手写 `ipcMain.handle` 中转代码，即可直接调用目标插件开放了 `exposure: "renderer"`（或 C++ `Bridge::Exposure::Renderer`）的 RPC 端点与数据流。
+
+页面刷新或关闭时，主进程会自动释放该页面持有的全部流订阅句柄。
+
+<TypeTable
+  type={{
+    pluginName: {
+      type: 'readonly string',
+      description: '当前桥接对象绑定的目标插件名称。',
+    },
+    'call<R>(name, ...args)': {
+      type: '<R = unknown>(name: string, ...args: unknown[]) => Promise<R>',
+      description: '异步调用目标插件开放给渲染进程的 RPC 端点。',
+      parameters: [
+        { name: 'name', description: '目标 RPC 端点名称。' },
+        { name: '...args', description: '调用参数。' },
+      ],
+      returns: '解析为端点返回值的 Promise<R>。',
+    },
+    'callWire(name, frame)': {
+      type: '(name: string, frame: Uint8Array) => Promise<Uint8Array>',
+      description: '以 CloverWire 二进制帧调用目标插件的 RPC 端点。\n主进程网关不解码中间数据，直接将字节帧转发给目标端点并原样带回响应帧。',
+      parameters: [
+        { name: 'name', description: '目标 RPC 端点名称。' },
+        { name: 'frame', description: 'CloverWire 请求字节帧 Uint8Array。' },
+      ],
+      returns: '解析为响应字节帧 Uint8Array 的 Promise。',
+    },
+    'callTyped(name, argSchemas, returnSchema, ...args)': {
+      type: '<A extends unknown[], R>(name: string, argSchemas: { readonly [K in keyof A]: WireSchema<A[K]> }, returnSchema: WireSchema<R>, ...args: A) => Promise<R>',
+      description: '使用 CloverWire Schema 自动编码请求参数、调用 callWire 并校验解码返回值。',
+      parameters: [
+        { name: 'name', description: '目标 RPC 端点名称。' },
+        { name: 'argSchemas', description: '与请求参数一一对应的 WireSchema 元组。' },
+        { name: 'returnSchema', description: '返回值对应的 WireSchema。' },
+        { name: '...args', description: '类型受 argSchemas 约束的请求参数。' },
+      ],
+      returns: '解码后的返回值 Promise<R>；远端返回错误帧或 Schema 哈希不一致时返回以 WireError 拒绝的 Promise。',
+    },
+    'subscribe<T>(name, onBatch)': {
+      type: '<T = unknown>(name: string, onBatch: (batch: T[]) => void) => Promise<() => void>',
+      description: '订阅目标插件开放给渲染进程的有界数据流。',
+      parameters: [
+        { name: 'name', description: '目标数据流名称。' },
+        { name: 'onBatch', description: '接收批次数据数组 batch 的回调函数。' },
+      ],
+      returns: '解析为取消订阅函数 () => void 的 Promise。',
+    },
+  }}
+/>
+
+## CloverWire 二进制编解码器
+
+`Wire` 提供与 C++ [类型反射 (Reflect)](/docs/cpp-api/reflect) 中 `Wire.hpp` 字节布局及 64 位 FNV-1a 类型签名哈希完全一致的二进制编解码器。
+
+每个 CloverWire 帧都有 12 字节帧头：魔数 `'CW'`、协议版本 `1`、标志位 `WireFlags` 与 8 字节小端 `schemaHash`。
+
+### Schema 构造器（`Wire.*`）
+
+<TypeTable
+  type={{
+    'Wire.void': {
+      type: 'WireSchema<void>',
+      description: '空值 Schema（签名 "void"），对应 C++ void。',
+    },
+    'Wire.bool': {
+      type: 'WireSchema<boolean>',
+      description: '布尔值 Schema（签名 "bool"），对应 C++ bool。',
+    },
+    'Wire.i8 / Wire.u8 / Wire.i16 / Wire.u16 / Wire.i32 / Wire.u32': {
+      type: 'WireSchema<number>',
+      description: '8、16、32 位有符号与无符号小端整数 Schema，对应 C++ int8_t 到 uint32_t 以及相同位宽的枚举。',
+    },
+    'Wire.i64 / Wire.u64': {
+      type: 'WireSchema<bigint>',
+      description: '64 位有符号与无符号小端整数 Schema，对应 C++ int64_t、uint64_t、size_t。',
+    },
+    'Wire.f32 / Wire.f64': {
+      type: 'WireSchema<number>',
+      description: '32 位单精度与 64 位双精度浮点数 Schema，对应 C++ float、double。',
+    },
+    'Wire.str': {
+      type: 'WireSchema<string>',
+      description: 'UTF-8 字符串 Schema（签名 "str"），对应 C++ std::string、std::string_view。',
+    },
+    'Wire.bytes': {
+      type: 'WireSchema<Uint8Array>',
+      description: '原始字节数组 Schema（签名 "bytes"），对应 C++ Reflect::ByteBuffer、ByteView、std::vector<uint8_t>、std::span<const uint8_t>。',
+    },
+    'Wire.u8Array / i8Array / i16Array / u16Array / i32Array / u32Array / i64Array / u64Array / f32Array / f64Array': {
+      type: 'WireSchema<TypedArray>',
+      description: '定宽数值 TypedArray 连续数组 Schema（签名 "typed<...>"），分别对应 Uint8Array、Int8Array、Int16Array、Uint16Array、Int32Array、Uint32Array、BigInt64Array、BigUint64Array、Float32Array、Float64Array 及 C++ Reflect::TypedBuffer<T> 与 TypedView<T>。',
+    },
+    'Wire.optional(inner)': {
+      type: '<T>(inner: WireSchema<T>) => WireSchema<T | undefined | null>',
+      description: '构造可选值 Schema（签名 "opt<...>"），对应 C++ std::optional<T>。\n编码 undefined 或 null 时写入空标记，解码空标记时返回 undefined。',
+      parameters: [{ name: 'inner', description: '内部值类型的 WireSchema。' }],
+      returns: '可选类型的 WireSchema。',
+    },
+    'Wire.vector(elem)': {
+      type: '<T>(elem: WireSchema<T>) => WireSchema<T[]>',
+      description: '构造变长数组 Schema（签名 "vec<...>"），对应 C++ std::vector<T>。',
+      parameters: [{ name: 'elem', description: '数组元素的 WireSchema。' }],
+      returns: '数组类型的 WireSchema。',
+    },
+    'Wire.fixedArray(elem, length)': {
+      type: '<T>(elem: WireSchema<T>, length: number) => WireSchema<T[]>',
+      description: '构造定长数组 Schema（签名 "arr<...,N>"），对应 C++ std::array<T, N>。\n传入数组长度与 length 不一致时抛出 ArityMismatch 错误。',
+      parameters: [
+        { name: 'elem', description: '数组元素的 WireSchema。' },
+        { name: 'length', description: '固定元素个数 N。' },
+      ],
+      returns: '定长数组类型的 WireSchema。',
+    },
+    'Wire.map(val)': {
+      type: '<V>(val: WireSchema<V>) => WireSchema<Record<string, V>>',
+      description: '构造字符串键字典 Schema（签名 "map<str,...>"），对应 C++ std::map<std::string, V> 或 std::unordered_map<std::string, V>。',
+      parameters: [{ name: 'val', description: '字典值类型的 WireSchema。' }],
+      returns: '键值对对象类型的 WireSchema。',
+    },
+    'Wire.tuple(...elems)': {
+      type: '<Elems extends readonly WireSchema<any>[]>(...elems: Elems) => WireSchema<{ [K in keyof Elems]: InferWire<Elems[K]> }>',
+      description: '构造定长元组 Schema（签名 "tup<...>"），对应 C++ std::tuple<...> 或 std::pair<A, B>。',
+      parameters: [{ name: '...elems', description: '按位置排列的各元素 WireSchema。' }],
+      returns: '元组类型的 WireSchema。',
+    },
+    'Wire.variant(...alts)': {
+      type: '<Alts extends readonly [WireSchema<any>, ...WireSchema<any>[]]>(...alts: Alts) => WireSchema<WireVariantValue<Alts>>',
+      description: '构造带下标标签的联合类型 Schema（签名 "var<...>"），对应 C++ std::variant<...>，值结构为 { index: number; value: ... }。',
+      parameters: [{ name: '...alts', description: '至少一个候选分支的 WireSchema 列表。' }],
+      returns: '联合类型的 WireSchema。',
+    },
+    'Wire.struct(shape)': {
+      type: '<Shape extends Record<string, WireSchema<any>>>(shape: Shape) => WireSchema<InferStruct<Shape>>',
+      description: '构造结构体 Schema（签名 "struct{key:sig;...}"），对应 C++ 聚合体 struct。\n字段声明顺序与名称必须与 C++ 结构体完全一致；由 Wire.optional 包装的字段会自动记入头部存在性位图，并在 TS 类型中推导为可选属性。',
+      parameters: [{ name: 'shape', description: '按 C++ 字段顺序排列的 { 字段名: WireSchema } 对象。' }],
+      returns: '结构体类型的 WireSchema。',
+    },
+  }}
+/>
+
+### 编解码函数、读写器与错误类型
+
+<TypeTable
+  type={{
+    'encodeWire(schema, value)': {
+      type: '<T>(schema: WireSchema<T>, value: T) => Uint8Array',
+      description: '将单个值按指定 Schema 编码为完整的 CloverWire 二进制帧（含 12 字节帧头）。',
+      parameters: [
+        { name: 'schema', description: '目标类型的 WireSchema。' },
+        { name: 'value', description: '要编码的值。' },
+      ],
+      returns: '编码后的 Uint8Array 帧。',
+    },
+    'decodeWire(schema, frame)': {
+      type: '<T>(schema: WireSchema<T>, frame: Uint8Array) => T',
+      description: '校验帧头与 Schema 哈希，将二进制帧解码为对应 JS 值。\n如果收到错误帧（WireFlags.ErrorFrame），会还原并抛出 WireError。',
+      parameters: [
+        { name: 'schema', description: '期望类型的 WireSchema。' },
+        { name: 'frame', description: '要解码的二进制帧 Uint8Array。' },
+      ],
+      returns: '解码后的结果值 T。',
+    },
+    'encodeWireArgs(schemas, ...args)': {
+      type: '<A extends unknown[]>(schemas: { readonly [K in keyof A]: WireSchema<A[K]> }, ...args: A) => Uint8Array',
+      description: '将多个 RPC 调用参数按元组签名（带 WireFlags.TupleArgs 标志）编码为请求帧。',
+      parameters: [
+        { name: 'schemas', description: '各参数对应的 WireSchema 数组。' },
+        { name: '...args', description: '要编码的参数列表。' },
+      ],
+      returns: '编码后的请求帧 Uint8Array。',
+    },
+    'decodeWireArgs(schemas, frame)': {
+      type: '<A extends unknown[]>(schemas: { readonly [K in keyof A]: WireSchema<A[K]> }, frame: Uint8Array) => A',
+      description: '校验参数元组哈希并解码多参数请求帧，供自定义 wire: true 处理器使用。',
+      parameters: [
+        { name: 'schemas', description: '各参数对应的 WireSchema 数组。' },
+        { name: 'frame', description: '收到的二进制请求帧。' },
+      ],
+      returns: '解码后的参数元组 A。',
+    },
+    'encodeWireVoid()': {
+      type: '() => Uint8Array',
+      description: '编码一个 Wire.void 空返回值响应帧。',
+      returns: '12 字节的空返回值响应帧 Uint8Array。',
+    },
+    'encodeWireError(code, message, category?)': {
+      type: '(code: number, message: string, category?: number) => Uint8Array',
+      description: '编码一个带 WireFlags.ErrorFrame 标志的标准错误响应帧。',
+      parameters: [
+        { name: 'code', description: '错误码数值（取自 WireErrorCode）。' },
+        { name: 'message', description: '错误说明文本。' },
+        { name: 'category', description: '错误分类编号，默认为 5（Bridge 分类）。' },
+      ],
+      returns: '错误响应帧 Uint8Array。',
+    },
+    'fnv1a64(signature)': {
+      type: '(signature: string) => bigint',
+      description: '计算类型签名字符串的 64 位无符号 FNV-1a 哈希值。',
+      parameters: [{ name: 'signature', description: 'CloverWire 类型签名字符串。' }],
+      returns: '64 位无符号哈希值 bigint。',
+    },
+    'WireWriter / WireReader': {
+      type: 'class',
+      description: '底层二进制写入器与读取器，提供 writeHeader 与 readHeader、writeU8 到 writeF64、readU8 到 readF64、writeVarUint 与 readVarUint、writeString 与 readString、writeRawBytes 与 readRawBytes。',
+    },
+    'WireError / WireErrorCode / WireFlags': {
+      type: 'class / const object',
+      description: 'WireError 继承自 Error，带 readonly code: number 与 readonly category: number 属性；WireErrorCode 包含 TypeMismatch(1) 到 EndpointAlreadyExists(25) 共 25 个错误码常量；WireFlags 包含 None(0x00)、ErrorFrame(0x01)、TupleArgs(0x02)。',
+    },
+    'InferWire<S> / InferStruct<Shape> / WireVariantValue<Alts>': {
+      type: 'type',
+      description: '从 WireSchema<T> 提取对应 TypeScript 静态类型的工具类型。',
+    },
+  }}
+/>
+
+### 示例
+
+```ts title="src/renderer.ts"
+import { cloverntRenderer, Wire, type InferWire } from '@clovernt/sdk';
+
+const SearchQuerySchema = Wire.struct({
+    keyword: Wire.str,
+    limit: Wire.u32,
+    groupFilter: Wire.optional(Wire.str),
+});
+
+const SearchHitSchema = Wire.struct({
+    msgId: Wire.u64,
+    preview: Wire.str,
+});
+
+type SearchHit = InferWire<typeof SearchHitSchema>;
+
+const api = cloverntRenderer.bridge.plugin('ExampleMixed');
+
+const hits: SearchHit[] = await api.callTyped(
+    'searchMessages',
+    [SearchQuerySchema],
+    Wire.vector(SearchHitSchema),
+    { keyword: 'CloverNT', limit: 20 },
+);
+```

@@ -11,8 +11,11 @@ import { Step, Steps } from 'fumadocs-ui/components/steps';
 import { File, Files, Folder } from 'fumadocs-ui/components/files';
 import { Accordion, Accordions } from 'fumadocs-ui/components/accordion';
 import { Banner } from 'fumadocs-ui/components/banner';
+import { ApiPageToolbar } from '@/components/api-page-toolbar';
+import { EventTable } from '@/components/event-table';
 import { PlatformMatrix } from '@/components/platform-matrix';
 import { PrivateNotice } from '@/components/private-notice';
+import { StructTable } from '@/components/struct-table';
 import { TypeTable } from '@/components/type-table';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -31,6 +34,9 @@ export function getMDXComponents(components?: MDXComponents) {
     Accordions,
     Accordion,
     TypeTable,
+    StructTable,
+    EventTable,
+    ApiPageToolbar,
     Banner,
     PlatformMatrix,
     PrivateNotice,

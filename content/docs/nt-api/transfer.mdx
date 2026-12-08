@@ -1,0 +1,167 @@
+---
+title: 文件助手与闪传
+description: 文件传输助手与 QQ 闪传大文件集管理接口
+icon: HardDriveDownload
+---
+
+```cpp title="C++ 引入"
+#include <CloverNT/API/Nt/Services/NtClient.hpp>
+#include <CloverNT/API/Nt/Services/ExtendedServices.hpp>
+#include <CloverNT/API/Nt/Types/ExtendedTypes.hpp>
+```
+
+```ts title="JavaScript / TypeScript 引入"
+import { fileAssistant, flashTransfer } from 'clover:nt';
+```
+
+---
+
+## `FileAssistantService`（`nt.fileAssistant`）
+
+通过 C++ 的 `CloverNT::Nt::client().fileAssistant()` 或 JS 的 `nt.fileAssistant` 查询和操作文件传输助手（我的文件）中的收发文件记录。
+
+<TypeTable
+  id="nt-file-assistant-api"
+  type={{
+    'getFiles(count?)': {
+      type: 'Future<std::vector<FileAssistantItem>>',
+      typeDescription: 'C++: Async::Future<std::vector<FileAssistantItem>>\nTS:  Promise<FileAssistantItem[]>',
+      description: '按时间倒序获取文件传输助手中最近收发的文件条目列表。',
+      parameters: [
+        { name: 'count', description: '最大获取条数（int32_t，默认 50）。' },
+      ],
+      default: 'count = 50',
+      returns: '文件传输助手条目数组 FileAssistantItem[]。',
+    },
+    'downloadFiles(fileIds)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '批量下载文件传输助手中的指定文件到本地默认目录。',
+      parameters: [
+        { name: 'fileIds', description: '待下载的文件条目 ID 数组（string[]），取自 FileAssistantItem.id。' },
+      ],
+      returns: '无返回值，下载请求提交完成时异步结束。',
+    },
+    'deleteFiles(fileIds)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '从文件传输助手记录中批量删除指定文件条目。',
+      parameters: [
+        { name: 'fileIds', description: '待删除的文件条目 ID 数组（string[]）。' },
+      ],
+      returns: '无返回值，删除完成时异步结束。',
+    },
+    'cancelFileAction(fileId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '取消指定文件传输助手条目正在进行的上传或下载任务。',
+      parameters: [
+        { name: 'fileId', description: '目标文件条目 ID（string）。' },
+      ],
+      returns: '无返回值，取消完成时异步结束。',
+    },
+    'saveFileAs(fileId, targetDir)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将已缓存到本地的文件传输助手文件另存到指定目录。',
+      parameters: [
+        { name: 'fileId', description: '目标文件条目 ID（string）。' },
+        { name: 'targetDir', description: '另存目标文件夹的本地路径（string）。' },
+      ],
+      returns: '无返回值，另存完成时异步结束。',
+    },
+  }}
+/>
+
+---
+
+## `FlashTransferService`（`nt.flashTransfer`）
+
+通过 C++ 的 `CloverNT::Nt::client().flashTransfer()` 或 JS 的 `nt.flashTransfer` 查询、分享与下载 QQ 闪传大文件集。
+
+<TypeTable
+  id="nt-flash-transfer-api"
+  type={{
+    'getFileSetList(sceneType?)': {
+      type: 'Future<std::vector<FlashTransferFileSet>>',
+      typeDescription: 'C++: Async::Future<std::vector<FlashTransferFileSet>>\nTS:  Promise<FlashTransferFileSet[]>',
+      description: '获取当前账号发送或接收过的 QQ 闪传文件集列表。',
+      parameters: [
+        { name: 'sceneType', description: '场景筛选类型码（int32_t，默认 0，0 表示获取全部列表）。' },
+      ],
+      default: 'sceneType = 0',
+      returns: '闪传文件集数组 FlashTransferFileSet[]。',
+    },
+    'getFileSetInfo(fileSetId)': {
+      type: 'Future<std::optional<FlashTransferFileSet>>',
+      typeDescription: 'C++: Async::Future<std::optional<FlashTransferFileSet>>\nTS:  Promise<FlashTransferFileSet | undefined>',
+      description: '按文件集 ID 查询单个闪传文件集的详细信息，包含总文件数、总字节大小、过期时间与状态码。',
+      parameters: [
+        { name: 'fileSetId', description: '闪传文件集唯一标识 ID（string）。' },
+      ],
+      returns: '闪传文件集信息 FlashTransferFileSet；文件集不存在或已失效时返回 std::nullopt（JS 为 undefined）。',
+    },
+    'getShareLink(fileSetId)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '生成或获取指定闪传文件集的外部网页提取分享链接。',
+      parameters: [
+        { name: 'fileSetId', description: '闪传文件集唯一标识 ID（string）。' },
+      ],
+      returns: 'HTTPS 闪传网页提取分享链接字符串。',
+    },
+    'startDownload(fileSetId, sceneType?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '启动指定闪传文件集的本地下载任务。',
+      parameters: [
+        { name: 'fileSetId', description: '闪传文件集唯一标识 ID（string）。' },
+        { name: 'sceneType', description: '下载场景码（int32_t，默认 11，桌面端默认下载场景为 11）。' },
+      ],
+      default: 'sceneType = 11',
+      returns: '无返回值，下载任务启动完成时异步结束。',
+    },
+  }}
+/>
+
+---
+
+## 数据结构（`ExtendedTypes.hpp`）
+
+### `FileAssistantItem`
+
+<StructTable
+  id="struct-file-assistant-item"
+  name="FileAssistantItem"
+  kind="struct"
+  summary={"文件传输助手中的单条文件记录。"}
+  fields={{
+    id: { type: 'string', description: '文件助手记录的唯一标识 ID。' },
+    fileName: { type: 'string', description: '文件名。' },
+    filePath: { type: 'string', description: '本地文件的绝对路径，尚未保存到本地文件时为空字符串 ""。' },
+    fileSize: { type: 'int64_t（JS: bigint）', description: '文件大小（字节）。' },
+    fileStatus: { type: 'int32_t（JS: number）', description: '文件传输状态码。' },
+    progress: { type: 'int32_t（JS: number）', description: '当前上传或下载进度百分比（0 到 100）。' },
+    sessionTime: { type: 'int64_t（JS: bigint）', description: '文件收发会话时间（秒级 Unix 时间戳）。' },
+    thumbPath: { type: 'string', description: '本地缩略图文件路径，无缩略图时为空字符串 ""。' },
+  }}
+/>
+
+### `FlashTransferFileSet`
+
+<StructTable
+  id="struct-flash-transfer-file-set"
+  name="FlashTransferFileSet"
+  kind="struct"
+  summary={"QQ 闪传文件集元数据。"}
+  fields={{
+    fileSetId: { type: 'string', description: '闪传文件集唯一标识 ID。' },
+    name: { type: 'string', description: '闪传文件集显示标题。' },
+    totalFileCount: { type: 'int64_t（JS: bigint）', description: '文件集内包含的文件总数量。' },
+    totalFileSize: { type: 'int64_t（JS: bigint）', description: '文件集总大小（字节）。' },
+    createTime: { type: 'int64_t（JS: bigint）', description: '创建时间（秒级 Unix 时间戳）。' },
+    expireTime: { type: 'int64_t（JS: bigint）', description: '文件集过期时间（秒级 Unix 时间戳）。' },
+    shareLink: { type: 'string', description: '外部网页分享链接，尚未生成时可能为空字符串 ""。' },
+    status: { type: 'int32_t（JS: number）', description: '文件集状态码。' },
+  }}
+/>

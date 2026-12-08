@@ -1,0 +1,711 @@
+---
+title: 错误处理与日志
+description: Expected 错误处理、Logger 日志器、Exception 异常体系与平台入口宏
+icon: Cpu
+---
+
+```cpp title="引入"
+#include <CloverNT/API/Expected.hpp>
+#include <CloverNT/API/Logger.hpp>
+#include <CloverNT/API/Exception.hpp>
+#include <CloverNT/API/Macros.hpp>
+```
+
+<Callout type="info">
+  跨语言零拷贝缓冲区 `ByteBuffer`、`ByteView`、`TypedBuffer<T>` 与 `TypedView<T>` 定义在 `<CloverNT/API/Reflect/Buffer.hpp>` 中，详见[类型反射 (Reflect)](/docs/cpp-api/reflect)。
+</Callout>
+
+## 错误处理（`Expected.hpp`）
+
+公开接口均位于 `CloverNT` 命名空间，统一使用 `Expected<T>` 返回操作结果。
+
+### 错误类型与枚举
+
+`Error` 表示一次失败操作的错误信息。
+
+<TypeTable
+  type={{
+    'Expected<T>': {
+      type: 'std::expected<T, Error>',
+      description: '操作结果容器，成功时持有 T（或 void），失败时持有 Error。',
+    },
+    'Error::category': {
+      type: 'ErrorCategory',
+      default: 'ErrorCategory::General',
+      description: '产生错误的子系统类别，决定 code 字段的解释方式。',
+    },
+    'Error::code': {
+      type: 'std::int32_t',
+      default: '0',
+      description: '类别下的数值错误码。\n常规类别使用 CommonErrorCode；Memory 类别使用 Memory::ErrorCode；Event 与 Bridge 类别使用 Reflect::BridgeErrorCode；System 类别通常为操作系统错误码。',
+    },
+    'Error::message': {
+      type: 'std::string',
+      description: '可读的错误描述文本。',
+    },
+    'Error::nativeCode': {
+      type: 'std::optional<std::int64_t>',
+      default: 'std::nullopt',
+      description: '底层操作系统或第三方库返回的原始错误码（例如 GetLastError 或 errno）。',
+    },
+  }}
+/>
+
+`ErrorCategory` 标识错误所属的模块（底层类型为 `std::uint8_t`）。
+
+<TypeTable
+  type={{
+    'ErrorCategory::General': { type: '0', description: '通用未分类错误。' },
+    'ErrorCategory::Argument': { type: '1', description: '调用参数校验失败。' },
+    'ErrorCategory::Filesystem': { type: '2', description: '文件或目录读写失败。' },
+    'ErrorCategory::System': { type: '3', description: '操作系统调用失败。' },
+    'ErrorCategory::DynamicLibrary': { type: '4', description: '动态库加载、卸载或符号解析失败。' },
+    'ErrorCategory::Module': { type: '5', description: '进程内模块查询失败。' },
+    'ErrorCategory::Plugin': { type: '6', description: '插件清单校验、加载或生命周期状态错误。' },
+    'ErrorCategory::Event': { type: '7', description: '事件总线订阅、发布或事件数据转换错误。' },
+    'ErrorCategory::Memory': { type: '8', description: '内存读写、页保护、特征码或 Hook 错误（code 对应 Memory::ErrorCode）。' },
+    'ErrorCategory::Logger': { type: '9', description: '日志器或消费者操作失败。' },
+    'ErrorCategory::Json': { type: '10', description: 'JSON 解析或序列化失败。' },
+    'ErrorCategory::Bridge': { type: '11', description: 'Bridge 通信、数据流或共享内存错误（code 对应 CommonErrorCode 或 Reflect::BridgeErrorCode）。' },
+  }}
+/>
+
+`CommonErrorCode` 定义跨模块通用的标准错误码（底层类型为 `std::int32_t`）。
+
+<TypeTable
+  type={{
+    'CommonErrorCode::Unknown': { type: '0', description: '未知错误。' },
+    'CommonErrorCode::InvalidArgument': { type: '1', description: '参数无效或越界。' },
+    'CommonErrorCode::NotFound': { type: '2', description: '目标资源、插件、键或文件不存在。' },
+    'CommonErrorCode::AlreadyExists': { type: '3', description: '同名资源、端点或注册项已存在。' },
+    'CommonErrorCode::InvalidState': { type: '4', description: '对象当前状态不允许执行该操作。' },
+    'CommonErrorCode::OperationFailed': { type: '5', description: '操作执行失败。' },
+    'CommonErrorCode::NotLoaded': { type: '6', description: '目标插件或动态库尚未加载。' },
+    'CommonErrorCode::AlreadyLoaded': { type: '7', description: '目标插件或动态库已处于加载状态。' },
+    'CommonErrorCode::Inactive': { type: '8', description: '目标服务、会话或运行时未激活。' },
+    'CommonErrorCode::Unsupported': { type: '9', description: '当前平台或宿主运行模式不支持该操作。' },
+    'CommonErrorCode::CallbackFailed': { type: '10', description: '用户回调或监听器执行失败。' },
+    'CommonErrorCode::ParseFailed': { type: '11', description: '文本、清单、版本号或协议解析失败。' },
+    'CommonErrorCode::Timeout': { type: '12', description: '等待异步结果或远程响应超时。' },
+    'CommonErrorCode::Cancelled': { type: '13', description: '操作被拦截器或调用方取消。' },
+  }}
+/>
+
+### 错误构造与转换函数
+
+<TypeTable
+  type={{
+    normalizeErrorMessage: {
+      type: 'std::string normalizeErrorMessage(std::string_view message)',
+      description: '清理错误文本开头的空白、Electron IPC 前缀（"Error invoking remote method \'...\':"）以及多层 JS 异常前缀（如 "Error:"、"TypeError:"）。',
+      parameters: [
+        { name: 'message', description: '原始错误消息字符串。' },
+      ],
+      returns: '去除冗余前缀后的错误文本。',
+    },
+    'makeError (按数值码)': {
+      type: 'Error makeError(ErrorCategory category, const std::string& message, std::int32_t code = 0, std::optional<std::int64_t> nativeCode = std::nullopt)',
+      description: '构造 Error 实例。\n构造时会自动对 message 调用 normalizeErrorMessage 清理冗余前缀。',
+      parameters: [
+        { name: 'category', description: '错误所属模块类别。' },
+        { name: 'message', description: '错误描述消息。' },
+        { name: 'code', description: '类别内数值错误码，默认为 CommonErrorCode::Unknown (0)。' },
+        { name: 'nativeCode', description: '可选的系统原始错误码。' },
+      ],
+      returns: '构造完成的 Error 对象。',
+    },
+    'makeError (按通用枚举)': {
+      type: 'Error makeError(ErrorCategory category, CommonErrorCode code, const std::string& message, std::optional<std::int64_t> nativeCode = std::nullopt)',
+      description: '使用 CommonErrorCode 枚举值构造 Error 实例。',
+      parameters: [
+        { name: 'category', description: '错误所属模块类别。' },
+        { name: 'code', description: '通用错误码枚举值。' },
+        { name: 'message', description: '错误描述消息。' },
+        { name: 'nativeCode', description: '可选的系统原始错误码。' },
+      ],
+      returns: '构造完成的 Error 对象。',
+    },
+    'unexpected (包装 Error)': {
+      type: 'std::unexpected<Error> unexpected(const Error& error)',
+      description: '将已有 Error 包装为 std::unexpected<Error>，用于 Expected<T> 函数的失败返回。',
+      parameters: [
+        { name: 'error', description: '已构造的错误对象。' },
+      ],
+      returns: '可隐式转换为任意 Expected<T> 的 std::unexpected<Error>。',
+    },
+    'unexpected (直接构造)': {
+      type: 'std::unexpected<Error> unexpected(ErrorCategory category, ...)',
+      description: '直接构造 Error 并包装为失败结果。\n支持 (category, message, code, nativeCode) 与 (category, CommonErrorCode, message, nativeCode) 两种参数顺序。',
+      parameters: [
+        { name: 'category', description: '错误所属模块类别。' },
+        { name: 'code / message', description: '参数顺序与 makeError 的两个重载一致。' },
+      ],
+      returns: '包装后的 std::unexpected<Error>。',
+    },
+    fromStdErrorCode: {
+      type: 'Error fromStdErrorCode(std::error_code error, ErrorCategory category = ErrorCategory::System, std::string context = {})',
+      description: '将标准库 std::error_code 转换为 Error。\n返回的 code 与 nativeCode 均设为 error.value()。',
+      parameters: [
+        { name: 'error', description: '标准库错误码。' },
+        { name: 'category', description: '错误类别，默认为 ErrorCategory::System。' },
+        { name: 'context', description: '可选上下文前缀，非空时按 "context: <error.message()>" 拼接。' },
+      ],
+      returns: '转换得到的 Error 对象。',
+    },
+    fromException: {
+      type: 'Error fromException(const std::exception& exception, ErrorCategory category = ErrorCategory::General, CommonErrorCode code = CommonErrorCode::OperationFailed)',
+      description: '从捕获的 std::exception 提取 what() 构造 Error。',
+      parameters: [
+        { name: 'exception', description: '捕获的标准异常引用。' },
+        { name: 'category', description: '错误类别，默认为 ErrorCategory::General。' },
+        { name: 'code', description: '通用错误码，默认为 CommonErrorCode::OperationFailed。' },
+      ],
+      returns: '转换得到的 Error 对象。',
+    },
+    fromCurrentException: {
+      type: 'Error fromCurrentException(ErrorCategory category = ErrorCategory::General, CommonErrorCode code = CommonErrorCode::OperationFailed)',
+      description: '在 catch 块中捕获当前活跃异常并转换为 Error。\n如果抛出的不是 std::exception 派生类或当前没有活跃异常，消息设为 "unknown exception"。',
+      parameters: [
+        { name: 'category', description: '错误类别，默认为 ErrorCategory::General。' },
+        { name: 'code', description: '通用错误码，默认为 CommonErrorCode::OperationFailed。' },
+      ],
+      returns: '转换得到的 Error 对象。',
+    },
+    errorMessage: {
+      type: 'const std::string& errorMessage(const Error& error) noexcept',
+      description: '读取 Error 对象中的错误描述字符串引用。',
+      parameters: [
+        { name: 'error', description: '目标 Error 对象。' },
+      ],
+      returns: 'error.message 的常量引用。',
+    },
+  }}
+/>
+
+```cpp title="返回与转换示例"
+CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) {
+        if (ec) {
+            return CloverNT::unexpected(CloverNT::fromStdErrorCode(ec, CloverNT::ErrorCategory::Filesystem, "stat"));
+        }
+        return CloverNT::unexpected(
+            CloverNT::ErrorCategory::Filesystem,
+            CloverNT::CommonErrorCode::NotFound,
+            "token file missing: " + path.string());
+    }
+    try {
+        // 读取与解析逻辑
+        return std::string{"ok"};
+    } catch (...) {
+        return CloverNT::unexpected(
+            CloverNT::fromCurrentException(CloverNT::ErrorCategory::Filesystem));
+    }
+}
+```
+
+## 日志系统（`Logger.hpp`）
+
+日志配置与输出方式详见[日志输出](/docs/core/guides/logging)。
+
+继承 `PluginBase` 的插件可以直接调用 `this->logger()`，获取标题已设为当前插件名的 `Logger` 实例。
+
+### `LogLevel`
+
+<StructTable
+  name="LogLevel"
+  kind="enum"
+  summary={"日志级别枚举，共五级（注意与底层 CloverLoader 的六级 CloverLogLevel 数值不对应）。"}
+  fields={{
+    'LogLevel::Debug': { type: '0', description: '调试信息（标签 DBG）。' },
+    'LogLevel::Info': { type: '1', description: '常规运行信息（标签 INF，默认最低输出级别）。' },
+    'LogLevel::Warning': { type: '2', description: '潜在风险或非致命警告（标签 WRN）。' },
+    'LogLevel::Error': { type: '3', description: '操作失败或错误（标签 ERR）。' },
+    'LogLevel::Fatal': { type: '4', description: '严重不可恢复故障（标签 FTL）。' },
+  }}
+/>
+
+### `Logger`
+
+线程安全的异步派发日志器，不可复制、不可移动。
+
+<TypeTable
+  type={{
+    'Logger(title)': {
+      type: 'explicit Logger(std::string_view title = {})',
+      description: '构造指定标题的日志器，默认开启控制台输出。',
+      parameters: [
+        { name: 'title', description: '日志前缀标题；为空时显示默认标题 "QQNT"。' },
+      ],
+    },
+    'title / setTitle': {
+      type: 'std::string title() const / void setTitle(std::string_view title)',
+      description: '读取或修改日志器标题。',
+      parameters: [
+        { name: 'title', description: '新的日志器标题字符串。' },
+      ],
+      returns: 'title() 返回当前标题字符串。',
+    },
+    'minLevel / setMinLevel': {
+      type: 'LogLevel minLevel() const noexcept / void setMinLevel(LogLevel level) noexcept',
+      description: '读取或设置最低输出级别。\n低于该级别的日志会被直接丢弃，初始默认值为 LogLevel::Info。',
+      parameters: [
+        { name: 'level', description: '最低允许输出的日志级别。' },
+      ],
+      returns: 'minLevel() 返回当前过滤级别。',
+    },
+    shouldLog: {
+      type: 'bool shouldLog(LogLevel level) const noexcept',
+      description: '判断给定级别是否达到当前日志器的输出阈值。',
+      parameters: [
+        { name: 'level', description: '待检测的日志级别。' },
+      ],
+      returns: '允许输出时返回 true。',
+    },
+    setOutputConsole: {
+      type: 'void setOutputConsole(bool enabled)',
+      description: '开启或关闭内建控制台消费者输出（构造时默认开启）。',
+      parameters: [
+        { name: 'enabled', description: 'true 开启控制台输出，false 移除内建控制台消费者。' },
+      ],
+    },
+    setOutputColor: {
+      type: 'void setOutputColor(bool enabled) noexcept',
+      description: '控制传给自定义消费者的 coloredLine 是否带有 ANSI 颜色转义序列（默认开启）。',
+      parameters: [
+        { name: 'enabled', description: 'true 生成带 ANSI 颜色的行，false 使 coloredLine 与 plainLine 相同。' },
+      ],
+    },
+    setLogFile: {
+      type: 'Expected<void> setLogFile(std::string_view filePath)',
+      description: '设置追加写入的日志文件消费者。\n传入空字符串时关闭当前文件输出。',
+      parameters: [
+        { name: 'filePath', description: '目标日志文件 UTF-8 路径，传空字符串可移除文件输出。' },
+      ],
+      returns: '成功返回空 Expected<void>；文件无法打开时返回 OperationFailed。',
+    },
+    logString: {
+      type: 'void logString(LogLevel level, std::string message) const noexcept',
+      description: '将已格式化的字符串直接提交到日志派发队列。',
+      parameters: [
+        { name: 'level', description: '日志级别。' },
+        { name: 'message', description: '日志正文字符串。' },
+      ],
+    },
+    log: {
+      type: 'void log(LogLevel level, std::format_string<Args...> fmt, Args&&... args) const / void log(LogLevel level, std::string_view message) const noexcept',
+      description: '在满足 shouldLog(level) 时格式化并输出日志。\n同时提供 std::format 格式化重载与 std::string_view 纯文本重载。',
+      parameters: [
+        { name: 'level', description: '日志级别。' },
+        { name: 'fmt / message', description: 'std::format 格式串或纯文本消息。' },
+        { name: 'args...', description: '格式化参数（仅模板重载）。' },
+      ],
+    },
+    'debug / info / warn / error / fatal': {
+      type: 'void <level>(std::format_string<Args...> fmt, Args&&... args) const / void <level>(std::string_view message) const noexcept',
+      description: '按对应日志级别输出日志的快捷方法。\n每个级别都提供 std::format 格式化重载与 std::string_view 纯文本重载。',
+      parameters: [
+        { name: 'fmt / message', description: 'std::format 格式串或纯文本消息。' },
+        { name: 'args...', description: '格式化参数（仅模板重载）。' },
+      ],
+    },
+    addConsumer: {
+      type: 'Expected<LogConsumerId> addConsumer(std::shared_ptr<LogConsumer> consumer)',
+      description: '注册自定义日志消费者，用于接收此日志器产生的每条日志。',
+      parameters: [
+        { name: 'consumer', description: '非空的 LogConsumer 共享指针。' },
+      ],
+      returns: '成功返回唯一消费者 ID（LogConsumerId，即 std::uint64_t）；传入空指针返回 InvalidArgument。',
+    },
+    removeConsumer: {
+      type: 'Expected<void> removeConsumer(LogConsumerId id)',
+      description: '按 ID 移除已注册的日志消费者。',
+      parameters: [
+        { name: 'id', description: 'addConsumer 返回的消费者标识。' },
+      ],
+      returns: '成功返回空 Expected<void>；ID 不存在时返回 NotFound。',
+    },
+    clearConsumers: {
+      type: 'void clearConsumers()',
+      description: '清空当前日志器挂载的全部消费者（包括控制台和文件消费者）。',
+    },
+    consumers: {
+      type: 'std::vector<std::shared_ptr<LogConsumer>> consumers() const',
+      description: '获取当前已挂载的所有消费者列表。',
+      returns: '消费者共享指针数组。',
+    },
+    flush: {
+      type: 'void flush() const',
+      description: '阻塞等待后台日志派发队列处理完当前积压日志，并对当前日志器的全部消费者执行 flush。',
+    },
+    'Logger::flushAll': {
+      type: 'static void flushAll()',
+      description: '阻塞等待全局异步日志派发队列处理完毕。',
+    },
+  }}
+/>
+
+### `LogMessage` 与 `LogConsumer`
+
+`LogMessage` 表示单条结构化日志记录，`LogConsumer` 是自定义日志输出后端的抽象基类。
+
+<TypeTable
+  type={{
+    'LogMessage::level': { type: 'LogLevel', description: '日志级别。' },
+    'LogMessage::title': { type: 'std::string', description: '产生该日志的 Logger 标题。' },
+    'LogMessage::text': { type: 'std::string', description: '格式化后的日志正文。' },
+    'LogMessage::time': { type: 'Utils::System::TimeWithMs', description: '日志产生时的本地时间（精确到毫秒）。' },
+    'LogConsumer::consume': {
+      type: 'virtual void consume(const LogMessage& message, std::string_view plainLine, std::string_view coloredLine) = 0',
+      description: '消费一条已格式化的日志记录。\n该函数在后台日志派发线程上调用。',
+      parameters: [
+        { name: 'message', description: '结构化日志元数据与正文。' },
+        { name: 'plainLine', description: '无颜色转义的完整行文本，格式为 "[HH:MM:SS.mmm LVL] [Title] text"。' },
+        { name: 'coloredLine', description: '带 ANSI 颜色头的完整行文本；当 Logger::setOutputColor(false) 时与 plainLine 相同。' },
+      ],
+    },
+    'LogConsumer::flush': {
+      type: 'virtual void flush()',
+      description: '刷新消费者内部缓冲区（默认空实现，可按需重写）。',
+    },
+  }}
+/>
+
+### `LoggerRegistry` 与 `LogProtocol`
+
+`LoggerRegistry` 是按标题共享日志器的全局单例注册表。
+
+注册表内部仅持有 `std::weak_ptr<Logger>`，当外部所有 `std::shared_ptr<Logger>` 释放后会自动回收。
+
+<TypeTable
+  type={{
+    'LoggerRegistry::getInstance': {
+      type: 'static LoggerRegistry& getInstance()',
+      description: '获取全局日志器注册表单例引用。',
+      returns: 'LoggerRegistry 单例引用。',
+    },
+    'LoggerRegistry::getOrCreate': {
+      type: 'std::shared_ptr<Logger> getOrCreate(std::string_view title) const',
+      description: '按标题查找存活的日志器；如果不存在或已全部释放，则新建并返回。',
+      parameters: [
+        { name: 'title', description: '日志器标题。' },
+      ],
+      returns: '对应标题的 Logger 共享指针。',
+    },
+    'LoggerRegistry::tryGet': {
+      type: 'std::shared_ptr<Logger> tryGet(std::string_view title) const',
+      description: '按标题查找当前存活的日志器，不自动创建。',
+      parameters: [
+        { name: 'title', description: '日志器标题。' },
+      ],
+      returns: '存活的 Logger 共享指针；不存在时返回 nullptr。',
+    },
+    'LoggerRegistry::erase': {
+      type: 'bool erase(std::string_view title) const',
+      description: '从注册表索引中移除指定标题条目。',
+      parameters: [
+        { name: 'title', description: '日志器标题。' },
+      ],
+      returns: '条目存在并被移除时返回 true。',
+    },
+    'LoggerRegistry::loggers': {
+      type: 'std::vector<std::shared_ptr<Logger>> loggers() const',
+      description: '列出注册表中当前所有仍存活的日志器实例。',
+      returns: '存活 Logger 共享指针数组。',
+    },
+  }}
+/>
+
+`CloverNT::LogProtocol` 命名空间提供宿主标准输出标记协议的纯头文件编解码与格式化函数：
+
+<TypeTable
+  type={{
+    'TitleStart / TitleEnd / DefaultTitle / ColorReset': {
+      type: 'constexpr 常量',
+      description: '协议起止控制字符（\'\\x01\'、\'\\x02\'）、默认无标题回退名（"QQNT"）与 ANSI 复位码（"\\033[0m"）。',
+    },
+    'levelColor / levelName / formatTimestamp': {
+      type: '辅助格式化函数',
+      description: '分别返回对应 LogLevel 的 ANSI 颜色序列、三字母缩写（DBG、INF、WRN、ERR、FTL）以及 "HH:MM:SS.mmm" 时间戳字符串。',
+    },
+    'encode / decode / Decoded': {
+      type: 'std::string encode(LogLevel, std::string_view title, std::string_view text) / Decoded decode(std::string_view line)',
+      description: '将日志编码为 "<SOH><level><title><STX><text>" 协议行，或将原始输出行解码为 Decoded{ bool tagged; LogLevel level; std::string_view title; std::string_view text; }。',
+    },
+    'render / renderColored': {
+      type: 'std::string render(TimeWithMs, LogLevel, std::string_view title, std::string_view text)',
+      description: '将时间戳、级别、标题和正文拼接为纯文本行或带 ANSI 颜色头的终端文本行。',
+    },
+  }}
+/>
+
+## 异常与调用栈（`Exception.hpp`）
+
+### `StackTrace` 与 `StackTrace::Frame`
+
+`StackTrace` 用于捕获并解析当前线程的原生调用栈，`Frame` 表示单帧符号信息。
+
+<TypeTable
+  type={{
+    'Frame::address': { type: 'const void*', description: '指令指针地址。' },
+    'Frame::function': { type: 'std::string', description: '反修饰（demangle）后的函数名，无法解析时为空字符串。' },
+    'Frame::module': { type: 'std::string', description: '所属模块或动态库文件名，未知时为空字符串。' },
+    'Frame::file': { type: 'std::string', description: '源文件路径，无调试行号信息时为空字符串。' },
+    'Frame::line': { type: 'std::uint32_t', description: '源文件行号，未知时为 0。' },
+    'StackTrace::capture': {
+      type: 'static StackTrace capture(std::size_t skip = 0, std::size_t maxFrames = 32) noexcept',
+      description: '捕获当前线程的调用栈地址序列。',
+      parameters: [
+        { name: 'skip', description: '需要跳过的最内层调用帧数量，默认为 0。' },
+        { name: 'maxFrames', description: '最多捕获的栈帧层数，默认为 32。' },
+      ],
+      returns: '包含原始指令地址的 StackTrace 对象。',
+    },
+    'StackTrace::fromAddresses': {
+      type: 'static StackTrace fromAddresses(const void* const* addresses, std::size_t count)',
+      description: '从外部已获取的指令地址数组构造 StackTrace。',
+      parameters: [
+        { name: 'addresses', description: '指令指针数组首地址。' },
+        { name: 'count', description: '地址元素个数。' },
+      ],
+      returns: '构造的 StackTrace 对象。',
+    },
+    'empty / size / addresses': {
+      type: 'bool empty() const noexcept / std::size_t size() const noexcept / const std::vector<const void*>& addresses() const noexcept',
+      description: '判断调用栈是否为空、获取帧数或直接读取原始地址列表。',
+    },
+    frames: {
+      type: 'std::vector<Frame> frames() const',
+      description: '解析所有已捕获地址的所属模块、符号名与源码行号信息。',
+      returns: '按栈顶到栈底排列的 Frame 列表。',
+    },
+    toString: {
+      type: 'std::string toString(std::size_t maxFrames = 16) const',
+      description: '将调用栈格式化为多行可读文本。',
+      parameters: [
+        { name: 'maxFrames', description: '最多输出的帧数，默认为 16。' },
+      ],
+      returns: '格式化后的多行调用栈字符串。',
+    },
+  }}
+/>
+
+### `Exception` 与派生异常类
+
+`Exception` 继承自 `std::exception`，构造时自动捕获当前线程的 `StackTrace` 并持有结构化 `Error`。
+
+<TypeTable
+  type={{
+    'Exception (按消息构造)': {
+      type: 'explicit Exception(const std::string& message, ErrorCategory category = ErrorCategory::General, std::int32_t code = CommonErrorCode::OperationFailed)',
+      description: '使用错误描述、类别和错误码构造异常，同时自动捕获调用栈。',
+      parameters: [
+        { name: 'message', description: '异常描述文本。' },
+        { name: 'category', description: '错误类别，默认为 ErrorCategory::General。' },
+        { name: 'code', description: '错误码，默认为 CommonErrorCode::OperationFailed。' },
+      ],
+    },
+    'Exception (按 Error 构造)': {
+      type: 'explicit Exception(Error error)',
+      description: '包装已有的 Error 对象并自动捕获当前调用栈。',
+      parameters: [
+        { name: 'error', description: '结构化 Error 实例。' },
+      ],
+    },
+    'what / error / category / code / stackTrace': {
+      type: '成员函数',
+      description: '分别返回 const char* 错误消息、const Error& 引用、ErrorCategory、std::int32_t 错误码与 const StackTrace& 调用栈引用。',
+    },
+    describe: {
+      type: 'std::string describe(std::size_t maxFrames = 16) const',
+      description: '生成包含错误类别、错误消息与调用栈的完整诊断文本。',
+      parameters: [
+        { name: 'maxFrames', description: '调用栈最多展开的帧数，默认为 16。' },
+      ],
+      returns: '多行诊断文本。',
+    },
+    log: {
+      type: 'void log(const Logger& logger, LogLevel level = LogLevel::Error, std::size_t maxFrames = 16) const',
+      description: '将 describe(maxFrames) 的诊断结果直接写入指定日志器。',
+      parameters: [
+        { name: 'logger', description: '目标 Logger 实例。' },
+        { name: 'level', description: '输出日志级别，默认为 LogLevel::Error。' },
+        { name: 'maxFrames', description: '调用栈最多展开的帧数，默认为 16。' },
+      ],
+    },
+    OperationFailedException: {
+      type: 'explicit OperationFailedException(std::string_view detail)',
+      description: '最终派生类，对应 CommonErrorCode::OperationFailed。',
+    },
+    InvalidArgumentException: {
+      type: 'explicit InvalidArgumentException(std::string_view detail)',
+      description: '最终派生类，对应 ErrorCategory::Argument 与 CommonErrorCode::InvalidArgument。',
+    },
+    NotFoundException: {
+      type: 'explicit NotFoundException(std::string_view detail)',
+      description: '最终派生类，对应 CommonErrorCode::NotFound。',
+    },
+    InvalidStateException: {
+      type: 'explicit InvalidStateException(std::string_view detail)',
+      description: '最终派生类，对应 CommonErrorCode::InvalidState。',
+    },
+    UnsupportedException: {
+      type: 'explicit UnsupportedException(std::string_view detail)',
+      description: '最终派生类，对应 CommonErrorCode::Unsupported。',
+    },
+  }}
+/>
+
+### 硬件异常捕获（`guardVeh` / `guardSeh`）
+
+`guardVeh` 与 `guardSeh` 用于捕获访问违例、非法指令、整数除零等底层硬件异常，并将其转换为 C++ `StructuredException` 抛出。
+
+框架在调用插件的 `load()` 与 `unload()` 时会自动使用 `guardVeh` 包裹。
+
+<TypeTable
+  type={{
+    FaultKind: {
+      type: 'enum class : std::uint8_t',
+      description: '硬件故障类别：Unknown、AccessViolation（访问违例或 SIGSEGV）、InPageError（页错误或 SIGBUS）、IllegalInstruction（非法指令或 SIGILL）、PrivilegedInstruction（特权指令）、IntegerDivideByZero（整数除零）、IntegerOverflow（整数溢出）、FloatingPointError（浮点异常）、StackOverflow（栈溢出）、Breakpoint（断点或 SIGTRAP）。',
+    },
+    FaultAccess: {
+      type: 'struct { enum class Type : std::uint8_t { Read, Write, Execute, Unknown } type; std::uintptr_t address; }',
+      description: '内存访问违例详情，记录触发故障的访问方式（Read、Write、Execute、Unknown）与无法访问的目标虚拟地址 address。',
+    },
+    faultKindName: {
+      type: 'std::string_view faultKindName(FaultKind kind) noexcept',
+      description: '获取 FaultKind 枚举对应的可读名称字符串。',
+      parameters: [
+        { name: 'kind', description: '硬件故障枚举值。' },
+      ],
+      returns: '静态字符串视图。',
+    },
+    sehCodeName: {
+      type: 'std::string_view sehCodeName(std::uint32_t code) noexcept',
+      description: '获取 Windows SEH 异常码（如 EXCEPTION_ACCESS_VIOLATION）的名称字符串。\n仅在 Windows 平台（CloverNT_SYSTEM_WINDOWS）提供。',
+      parameters: [
+        { name: 'code', description: '32 位 Windows SEH 异常代码。' },
+      ],
+      returns: '静态字符串视图。',
+    },
+    StructuredException: {
+      type: 'class final : public Exception',
+      description: '由 guardVeh 或 guardSeh 捕获硬件故障后抛出的异常类。\n提供 kind()（FaultKind）、nativeCode()（平台异常码或信号编号）、faultingInstruction()（触发故障的指令指针 const void*）、accessType()（std::optional<FaultAccess::Type>）与 faultAddress()（std::optional<std::uintptr_t>）。',
+    },
+    guardVeh: {
+      type: 'template <typename Fn> auto guardVeh(Fn&& fn)',
+      description: '在硬件异常保护作用域内执行无参可调用对象 fn。\nWindows 基于向量化异常处理（VEH），Linux 基于线程信号拦截；执行期间如果触发硬件异常则转换为 StructuredException 抛出。',
+      parameters: [
+        { name: 'fn', description: '无参可调用对象，其返回值（或 void）原样返回。' },
+      ],
+      returns: 'fn() 的返回值。',
+    },
+    guardSeh: {
+      type: 'template <typename Fn> auto guardSeh(Fn&& fn)',
+      description: '在 Windows 结构化异常处理（SEH）保护作用域内执行无参可调用对象 fn。\n仅在 Windows 平台（CloverNT_SYSTEM_WINDOWS）可用。',
+      parameters: [
+        { name: 'fn', description: '无参可调用对象。' },
+      ],
+      returns: 'fn() 的返回值。',
+    },
+  }}
+/>
+
+```cpp title="捕获指针探测违例"
+try {
+    const auto header = CloverNT::guardVeh([&] {
+        return *reinterpret_cast<const std::uint32_t*>(candidateAddr);
+    });
+} catch (const CloverNT::StructuredException& ex) {
+    logger().warn("地址探测触发 {}: addr={:#x}",
+                  CloverNT::faultKindName(ex.kind()),
+                  ex.faultAddress().value_or(0));
+}
+```
+
+<Callout type="warn">
+  `guardVeh` 与 `guardSeh` 仅适用于只读内存探测或无副作用代码段的错误恢复。
+
+  如果故障发生前已经破坏了堆内存或触发了栈溢出（`FaultKind::StackOverflow`），进程状态不可信，不应继续执行常规业务逻辑。
+</Callout>
+
+## 平台与入口宏（`Macros.hpp`）
+
+### 编译器、平台与可见性定义
+
+<TypeTable
+  type={{
+    'CloverNT_SYSTEM_WINDOWS / CloverNT_SYSTEM_LINUX': {
+      type: '编译期平台宏',
+      description: '由 CMake 构建目标定义，标识当前目标操作系统为 Windows 或 Linux。',
+    },
+    'CloverNT_ARCH_X64 / CloverNT_ARCH_ARM64': {
+      type: '编译期架构宏',
+      description: '由 CMake 构建目标定义，标识目标指令集架构为 x86_64 或 ARM64。',
+    },
+    CloverNT_DEBUG: {
+      type: '编译期配置宏',
+      description: 'Debug 构建配置下定义。',
+    },
+    CloverNT_EXPORT: {
+      type: '符号导出属性',
+      description: 'Windows 下展开为 __declspec(dllexport)，Linux 下展开为 __attribute__((visibility("default")))。',
+    },
+    CloverNT_IMPORT: {
+      type: '符号导入属性',
+      description: 'Windows 下展开为 __declspec(dllimport)，Linux 下展开为空。',
+    },
+    CloverNT_API: {
+      type: '公开符号修饰宏',
+      description: 'CloverCore 公开类与函数导出修饰宏。\n构建 CloverCore 本体（定义 CloverNT_EXPORTS）时为 CloverNT_EXPORT；静态链接测试（定义 CloverNT_API_STATIC）时为空；插件引入头文件时默认为 CloverNT_IMPORT。',
+    },
+    ModuleHandle: {
+      type: 'HMODULE (Windows) / void* (Linux)',
+      description: '原生动态库模块句柄类型别名。',
+    },
+    UnloadReason: {
+      type: 'enum class : std::uint8_t',
+      description: '动态库卸载原因枚举：DynamicUnload（运行期动态卸载，如 FreeLibrary 或 dlclose）、ProcessExit（进程正常退出）、ProcessTerminating（进程终止阶段的退出通知，例如 Windows DllMain 中 reserved != nullptr 或 Linux fork 子进程退出）。',
+    },
+    'CloverNT_PLUGIN_DSO_ATEXIT()': {
+      type: 'DSO 析构追踪宏',
+      description: 'Linux 下拦截当前动态库的局部 __cxa_atexit 注册表，确保插件动态卸载（dlclose）时按后进先出顺序析构函数内静态对象，并在进程退出时避免重复析构。\nWindows 下展开为空，已由 CloverNT_REGISTER_PLUGIN 自动包含。',
+    },
+    'LIBRARY_ENTRYPOINT(NAMESPACE, LOAD_FUNC, UNLOAD_FUNC)': {
+      type: '原生动态库入口生成宏',
+      description: '为不使用 clovernt_plugin_load 入口的 raw 原生动态库生成跨平台加载与卸载入口。',
+      parameters: [
+        { name: 'NAMESPACE', description: '入口函数所在的命名空间名。' },
+        { name: 'LOAD_FUNC', description: '加载回调，签名为 void LOAD_FUNC(ModuleHandle)（Linux 下参数为 nullptr）。' },
+        { name: 'UNLOAD_FUNC', description: '卸载回调，支持两种签名：void UNLOAD_FUNC(ModuleHandle)（当原因为 ProcessTerminating 时自动跳过调用）或 void UNLOAD_FUNC(ModuleHandle, CloverNT::UnloadReason)（接收所有卸载原因）。' },
+      ],
+    },
+  }}
+/>
+
+### `LIBRARY_ENTRYPOINT` 示例
+
+```cpp title="Raw 动态库入口示例"
+namespace MyRawModule {
+
+void OnLoad(ModuleHandle handle) {
+    // 初始化逻辑
+}
+
+void OnUnload(ModuleHandle handle, CloverNT::UnloadReason reason) {
+    if (reason == CloverNT::UnloadReason::ProcessTerminating) {
+        return;
+    }
+    // 清理资源
+}
+
+} // namespace MyRawModule
+
+LIBRARY_ENTRYPOINT(MyRawModule, OnLoad, OnUnload)
+```
+
+<Callout type="warn">
+  在 Windows 上，`LIBRARY_ENTRYPOINT` 生成的 `DllMain` 在系统加载器锁（Loader Lock）内执行 `LOAD_FUNC` 与 `UNLOAD_FUNC`。不要在其中同步调用 `LoadLibrary`、创建并等待线程或跨线程加锁，以免发生死锁。
+
+  常规 CloverCore 原生插件请使用 [`CloverNT_REGISTER_PLUGIN`](/docs/cpp-api/plugin) 注册，不需要使用 `LIBRARY_ENTRYPOINT`。
+</Callout>

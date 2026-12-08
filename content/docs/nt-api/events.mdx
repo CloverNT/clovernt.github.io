@@ -1,0 +1,1069 @@
+---
+title: 业务事件
+description: 全部 44 个 QQNT 内建业务事件、触发条件与事件数据结构体参考
+icon: Bell
+---
+
+```cpp title="C++ 引入"
+#include <CloverNT/API/Events/EventBus.hpp>
+#include <CloverNT/API/Events/NtEvents.hpp>
+```
+
+```ts title="JavaScript / TypeScript 引入"
+import { on, once, monitor, EventPriority } from 'clover:events';
+```
+
+QQNT 业务事件共 44 个，C++ 类型位于 `CloverNT::Event::Events` 命名空间，JS 事件名以 `"clovernt:"` 开头。
+
+所有业务事件具有以下共同特性：
+
+- **仅由运行时派发**：所有主题均标记为 `isKernelOnly = true`，插件不能调用 `publish` 或 `emit` 手动发布同名事件。
+- **只读事件数据**：全部 44 个事件的事件数据均为只读（`isMutable = false`）。
+- **无需解锁底层发包权限**：在 Desktop 桌面模式与 Headless 无头模式下均可直接订阅，不需要解锁 `Packet` 接口族。
+
+事件监听器的优先级、同步拦截与生命周期管理详见[事件系统](/docs/core/guides/events)、[C++ 事件总线](/docs/cpp-api/events)与[JS 事件总线](/docs/js-api/events)。
+
+---
+
+## 登录与会话生命周期事件（`LoginEvents.hpp`）
+
+共 8 个事件，全部携带只读事件数据且不可拦截取消。
+
+<EventTable
+  id="topics-login"
+  events={{
+'clovernt:ready': {
+      cppTopic: 'Event::Events::Ready',
+      payload: 'ReadyEvent',
+      description: '账号完成登录且全部业务服务初始化就绪时触发。\nJS 插件使用 ctx.onReady(fn) 注册回调时，如果插件加载时账号已经在线，该回调还会立即调用一次。',
+    },
+    'clovernt:login-qrcode': {
+      cppTopic: 'Event::Events::LoginQrCode',
+      payload: 'LoginQrCodeEvent',
+      description: '获取到新的登录二维码图片与扫描链接时触发。',
+    },
+    'clovernt:login-qrcode-scanned': {
+      cppTopic: 'Event::Events::LoginQrCodeScanned',
+      payload: 'LoginQrCodeScannedEvent',
+      description: '手机端已扫描登录二维码，等待用户在手机上确认登录时触发。',
+    },
+    'clovernt:login-verify-required': {
+      cppTopic: 'Event::Events::LoginVerifyRequired',
+      payload: 'LoginVerifyRequiredEvent',
+      description: '登录过程中触发新设备安全校验，需要完成网页验证或提交短信验证码时触发。\n收到短信验证码后可通过 auth.submitSmsCode 提交。',
+    },
+    'clovernt:login-connected': {
+      cppTopic: 'Event::Events::LoginConnected',
+      payload: 'LoginConnectedEvent',
+      description: '客户端与服务端长连接建立完成，或断线重连恢复在线时触发。',
+    },
+    'clovernt:login-disconnected': {
+      cppTopic: 'Event::Events::LoginDisconnected',
+      payload: 'LoginDisconnectedEvent',
+      description: '客户端网络连接断开或进入离线重连状态时触发。',
+    },
+    'clovernt:login-failed': {
+      cppTopic: 'Event::Events::LoginFailed',
+      payload: 'LoginFailedEvent',
+      description: '扫码登录或密码登录流程失败时触发。',
+    },
+    'clovernt:kicked-offline': {
+      cppTopic: 'Event::Events::KickedOffline',
+      payload: 'KickedOfflineEvent',
+      description: '当前账号因在其他设备登录导致下线、密码修改或被安全中心强制下线时触发。',
+    },
+  }}
+/>
+
+---
+
+## 消息收发与撤回事件（`MessageEvents.hpp`）
+
+共 6 个事件，其中 4 个接收消息事件支持同步拦截取消（`isCancellable = true`），其余 2 个不可取消。
+
+每收到一条他人发来的新消息时，运行时按两步依次派发：
+
+1. 先派发对应的具体会话事件（`clovernt:private-message`、`clovernt:group-message` 或 `clovernt:temp-message`）。
+2. 如果同步监听器未调用 `ctx.cancel()` 取消该事件，随后继续派发通用消息事件 `clovernt:message`。
+
+<EventTable
+  id="topics-message"
+  events={{
+'clovernt:message': {
+      cppTopic: 'Event::Events::Message',
+      payload: 'MessageEvent',
+      cancellable: true,
+      description: '收到好友私聊、群聊或临时会话的新消息时，在具体会话事件之后派发的通用消息事件。\n当前账号自己发出的消息不会触发此事件，而是触发 clovernt:message-sent。',
+    },
+    'clovernt:private-message': {
+      cppTopic: 'Event::Events::PrivateMessage',
+      payload: 'MessageEvent',
+      cancellable: true,
+      description: '收到好友私聊（chatType == 1）新消息时触发。\n在同步监听器中调用 ctx.cancel() 可阻止后续低优先级监听器以及通用消息事件 clovernt:message 的继续派发。',
+    },
+    'clovernt:group-message': {
+      cppTopic: 'Event::Events::GroupMessage',
+      payload: 'MessageEvent',
+      cancellable: true,
+      description: '收到普通 QQ 群聊（chatType == 2）新消息时触发。\n在同步监听器中调用 ctx.cancel() 可阻止向 clovernt:message 继续派发。',
+    },
+    'clovernt:temp-message': {
+      cppTopic: 'Event::Events::TempMessage',
+      payload: 'MessageEvent',
+      cancellable: true,
+      description: '收到群临时会话等临时聊天新消息时触发。\n在同步监听器中调用 ctx.cancel() 可阻止向 clovernt:message 继续派发。',
+    },
+    'clovernt:message-sent': {
+      cppTopic: 'Event::Events::MessageSent',
+      payload: 'MessageEvent',
+      description: '当前账号在本端发出消息，或收到当前账号在其他终端发出的同步消息时触发。不可拦截取消。',
+    },
+    'clovernt:message-recalled': {
+      cppTopic: 'Event::Events::MessageRecalled',
+      payload: 'MessageRecalledEvent',
+      description: '私聊或群聊中有消息被发送者本人或群管理员撤回时触发。不可拦截取消。',
+    },
+  }}
+/>
+
+---
+
+## 群组变更、互动与申请事件（`GroupEvents.hpp`）
+
+共 16 个事件，全部携带只读事件数据且不可拦截取消。
+
+<EventTable
+  id="topics-group"
+  events={{
+'clovernt:group-member-increase': {
+      cppTopic: 'Event::Events::GroupMemberIncrease',
+      payload: 'GroupMemberIncreaseEvent',
+      description: '有新成员经管理员审批或受邀加入群聊时触发。',
+    },
+    'clovernt:group-member-decrease': {
+      cppTopic: 'Event::Events::GroupMemberDecrease',
+      payload: 'GroupMemberDecreaseEvent',
+      description: '群成员主动退群、被移出群聊或当前登录账号被移出群聊时触发。',
+    },
+    'clovernt:group-admin-change': {
+      cppTopic: 'Event::Events::GroupAdminChange',
+      payload: 'GroupAdminChangeEvent',
+      description: '群成员被任命为群管理员或被撤销管理员身份时触发。',
+    },
+    'clovernt:group-mute': {
+      cppTopic: 'Event::Events::GroupMute',
+      payload: 'GroupMuteEvent',
+      description: '群成员被单人禁言或解除禁言时触发。',
+    },
+    'clovernt:group-whole-mute': {
+      cppTopic: 'Event::Events::GroupWholeMute',
+      payload: 'GroupWholeMuteEvent',
+      description: '群聊开启或关闭全员禁言时触发。',
+    },
+    'clovernt:group-name-change': {
+      cppTopic: 'Event::Events::GroupNameChange',
+      payload: 'GroupNameChangeEvent',
+      description: '群名称被修改时触发。',
+    },
+    'clovernt:group-card-change': {
+      cppTopic: 'Event::Events::GroupCardChange',
+      payload: 'GroupCardChangeEvent',
+      description: '群成员的群名片发生变更时触发。',
+    },
+    'clovernt:group-title-change': {
+      cppTopic: 'Event::Events::GroupTitleChange',
+      payload: 'GroupTitleChangeEvent',
+      description: '群成员获得或修改群专属头衔时触发。',
+    },
+    'clovernt:group-essence-change': {
+      cppTopic: 'Event::Events::GroupEssenceChange',
+      payload: 'GroupEssenceChangeEvent',
+      description: '群消息被设为精华消息或从精华消息中移出时触发。',
+    },
+    'clovernt:group-reaction': {
+      cppTopic: 'Event::Events::GroupReaction',
+      payload: 'GroupReactionEvent',
+      description: '群消息被群成员添加或取消表情回应时触发。',
+    },
+    'clovernt:group-poke': {
+      cppTopic: 'Event::Events::GroupPoke',
+      payload: 'GroupPokeEvent',
+      description: '群聊内发生戳一戳头像互动时触发。',
+    },
+    'clovernt:group-file-upload': {
+      cppTopic: 'Event::Events::GroupFileUpload',
+      payload: 'GroupFileUploadEvent',
+      description: '群聊内有成员上传新群文件时触发。',
+    },
+    'clovernt:group-lucky-king': {
+      cppTopic: 'Event::Events::GroupLuckyKing',
+      payload: 'GroupLuckyKingEvent',
+      description: '群内拼手气红包被领完并产生运气王时触发。',
+    },
+    'clovernt:group-honor-change': {
+      cppTopic: 'Event::Events::GroupHonorChange',
+      payload: 'GroupHonorChangeEvent',
+      description: '群内龙王、群聊之火或快乐源泉荣誉称号得主发生变更时触发。',
+    },
+    'clovernt:group-disband': {
+      cppTopic: 'Event::Events::GroupDisband',
+      payload: 'GroupDisbandEvent',
+      description: '群聊被群主解散时触发。',
+    },
+    'clovernt:group-request': {
+      cppTopic: 'Event::Events::GroupRequest',
+      payload: 'GroupRequestInfo',
+      description: '收到新的加群申请或入群邀请通知时触发。\n可将事件数据中的 flag 传给 group.handleRequest(flag, approve, reason) 进行审批。',
+    },
+  }}
+/>
+
+---
+
+## 好友、资料与会话置顶事件（`FriendAndSystemEvents.hpp`）
+
+共 8 个事件，全部携带只读事件数据且不可拦截取消。
+
+<EventTable
+  id="topics-friend"
+  events={{
+'clovernt:friend-add': {
+      cppTopic: 'Event::Events::FriendAdd',
+      payload: 'FriendAddEvent',
+      description: '成功添加新的双向好友时触发。',
+    },
+    'clovernt:friend-delete': {
+      cppTopic: 'Event::Events::FriendDelete',
+      payload: 'FriendDeleteEvent',
+      description: '已有好友被删除时触发。',
+    },
+    'clovernt:friend-poke': {
+      cppTopic: 'Event::Events::FriendPoke',
+      payload: 'FriendPokeEvent',
+      description: '好友私聊会话中发生戳一戳头像互动时触发。',
+    },
+    'clovernt:friend-file-upload': {
+      cppTopic: 'Event::Events::FriendFileUpload',
+      payload: 'FriendFileUploadEvent',
+      description: '收到好友发送的私聊文件时触发。',
+    },
+    'clovernt:friend-typing': {
+      cppTopic: 'Event::Events::FriendTyping',
+      payload: 'FriendTypingEvent',
+      description: '好友正在私聊输入框中输入文字时触发。',
+    },
+    'clovernt:profile-like': {
+      cppTopic: 'Event::Events::ProfileLike',
+      payload: 'ProfileLikeEvent',
+      description: '他人给当前登录账号的个人资料卡点赞时触发。',
+    },
+    'clovernt:contact-pin-change': {
+      cppTopic: 'Event::Events::ContactPinChange',
+      payload: 'ContactPinChangeEvent',
+      description: '最近会话列表中某个私聊或群聊会话的置顶状态发生变化时触发。',
+    },
+    'clovernt:friend-request': {
+      cppTopic: 'Event::Events::FriendRequest',
+      payload: 'FriendRequestInfo',
+      description: '收到新的加好友申请（包含常规申请与疑虑申请）时触发。\n可将事件数据中的 flag 传给 friends.handleRequest 或 friends.approveDoubtRequest 处理。',
+    },
+  }}
+/>
+
+---
+
+## 个性化装扮与频道挂件事件（`VasEvents.hpp`）
+
+共 6 个事件，全部携带只读事件数据且不可拦截取消。
+
+<EventTable
+  id="topics-vas"
+  events={{
+'clovernt:vas-profile-change': {
+      cppTopic: 'Event::Events::VasProfileChange',
+      payload: 'VasProfileChangedEvent',
+      description: '当前账号或联系人的头像挂件、会员等级、字体或铭牌装扮信息发生实时更新时触发。',
+    },
+    'clovernt:vas-vip-data-change': {
+      cppTopic: 'Event::Events::VasVipDataChange',
+      payload: 'VasVipDataChangedEvent',
+      description: '指定用户的扩展会员装扮数据（臻彩头像、字母铭牌、炫彩昵称等）发生变更时触发。\n收到通知后可按需调用 vas.getVipUserData(uin) 查询最新详情。',
+    },
+    'clovernt:vas-material-push': {
+      cppTopic: 'Event::Events::VasMaterialPush',
+      payload: 'VasMaterialChangedEvent',
+      description: '服务端推送通知指定 (bid, scid) 装扮素材有新版本更新时触发。',
+    },
+    'clovernt:vas-theme-change': {
+      cppTopic: 'Event::Events::VasThemeChange',
+      payload: 'VasThemeChangedEvent',
+      description: 'Desktop 模式下客户端切换浅色或深色主题皮肤，或修改自定义主色调时触发。',
+    },
+    'clovernt:vas-group-quota-change': {
+      cppTopic: 'Event::Events::VasGroupQuotaChange',
+      payload: 'VasGroupQuotaChangedEvent',
+      description: '当前账号持有的会员群容量升级配额发生变化时触发。',
+    },
+    'clovernt:guild-pendant-update': {
+      cppTopic: 'Event::Events::GuildPendantUpdate',
+      payload: 'GuildAvatarPendantsUpdatedEvent',
+      description: 'QQ 频道成员的头像挂件图片直链发生批量更新时触发。',
+    },
+  }}
+/>
+
+---
+
+## 事件数据结构体参考
+
+### 登录事件数据（`LoginEvents.hpp`）
+
+#### `ReadyEvent`
+
+<StructTable
+  id="struct-ready-event"
+  name="ReadyEvent"
+  kind="struct"
+  summary={"账号完成登录且会话服务初始化就绪时的事件数据。"}
+  fields={{
+    uin: { type: 'int64_t（JS: bigint）', description: '当前已登录账号的数字 QQ 号。' },
+    uid: { type: 'string', description: '当前已登录账号的内部 UID 字符串。' },
+    nickname: { type: 'string', description: '当前账号昵称。' },
+    runtimeMode: { type: 'string', description: '宿主运行模式（"desktop" 或 "headless"）。' },
+    qqVersion: { type: 'string', description: '宿主 QQNT 客户端版本号字符串。' },
+  }}
+/>
+
+#### `LoginQrCodeEvent`
+
+<StructTable
+  id="struct-login-qrcode-event"
+  name="LoginQrCodeEvent"
+  kind="struct"
+  summary={"获取到新登录二维码时的事件数据。"}
+  fields={{
+    pngBase64: { type: 'string', description: '二维码 PNG 图片的 Base64 编码字符串。' },
+    qrcodeUrl: { type: 'string', description: '二维码编码对应的登录网页 URL。' },
+    expireSeconds: { type: 'int32_t（JS: number）', default: '120', description: '二维码有效时长，单位为秒。' },
+    pngPath: { type: 'string', description: '保存到本地文件的二维码 PNG 绝对路径。' },
+  }}
+/>
+
+#### `LoginQrCodeScannedEvent`
+
+<StructTable
+  id="struct-login-qrcode-scanned-event"
+  name="LoginQrCodeScannedEvent"
+  kind="struct"
+  summary={"登录二维码已被手机扫描时的事件数据。"}
+  fields={{
+    uin: { type: 'int64_t（JS: bigint）', description: '扫码用户的数字 QQ 号。' },
+    avatarUrl: { type: 'string', description: '扫码用户的头像 HTTPS 直链。' },
+  }}
+/>
+
+#### `LoginVerifyRequiredEvent`
+
+<StructTable
+  id="struct-login-verify-required-event"
+  name="LoginVerifyRequiredEvent"
+  kind="struct"
+  summary={"新设备登录需要安全验证时的事件数据。"}
+  fields={{
+    url: { type: 'string', description: '安全验证网页 URL。' },
+    phone: { type: 'string', description: '接收短信验证码的脱敏手机号字符串。' },
+    tips: { type: 'string', description: '客户端验证引导提示文案。' },
+  }}
+/>
+
+#### `LoginConnectedEvent`
+
+<StructTable
+  id="struct-login-connected-event"
+  name="LoginConnectedEvent"
+  kind="struct"
+  summary={"网络连接建立或重连恢复时的事件数据。"}
+  fields={{
+    timestamp: { type: 'int64_t（JS: bigint）', description: '连接建立时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `LoginDisconnectedEvent`
+
+<StructTable
+  id="struct-login-disconnected-event"
+  name="LoginDisconnectedEvent"
+  kind="struct"
+  summary={"网络连接断开时的事件数据。"}
+  fields={{
+    reason: { type: 'int32_t（JS: number）', description: '断连原因状态码。' },
+    message: { type: 'string', description: '断连原因可读说明。' },
+  }}
+/>
+
+#### `LoginFailedEvent`
+
+<StructTable
+  id="struct-login-failed-event"
+  name="LoginFailedEvent"
+  kind="struct"
+  summary={"登录流程失败时的事件数据。"}
+  fields={{
+    code: { type: 'int32_t（JS: number）', description: '登录错误码。' },
+    message: { type: 'string', description: '登录失败错误描述文本。' },
+    verifyUrl: { type: 'string', description: '触发风控校验时附带的网页验证 URL，无验证链接时为空字符串 ""。' },
+  }}
+/>
+
+#### `KickedOfflineEvent`
+
+<StructTable
+  id="struct-kicked-offline-event"
+  name="KickedOfflineEvent"
+  kind="struct"
+  summary={"账号被强制下线时的事件数据。"}
+  fields={{
+    reason: { type: 'int32_t（JS: number）', description: '下线原因状态码。' },
+    tipsTitle: { type: 'string', description: '下线通知标题（例如 "下线通知"）。' },
+    tipsContent: { type: 'string', description: '详细下线原因说明文案。' },
+  }}
+/>
+
+---
+
+### 消息事件数据与快捷方法（`MessageEvents.hpp`）
+
+#### `MessageEvent`
+
+<StructTable
+  id="struct-message-event"
+  name="MessageEvent"
+  kind="struct"
+  summary={"收到的消息与发出的消息共用的事件数据结构。"}
+  fields={{
+    messageId: { type: 'int32_t（JS: number）', description: '会话期短整型消息 ID，可用于撤回、引用回复或添加表情回应。' },
+    msgId: { type: 'string', description: '消息全局原始 64 位十进制字符串 ID。' },
+    msgSeq: { type: 'int64_t（JS: bigint）', description: '会话内递增的消息序列号。' },
+    msgRandom: { type: 'int64_t（JS: bigint）', description: '消息去重随机数。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '消息发送时间（秒级 Unix 时间戳）。' },
+    chatType: { type: 'int32_t（JS: number）', description: '会话类型（1 为好友私聊，2 为群聊，100 等为临时会话）。' },
+    subType: { type: 'string', description: '消息来源子类型字符串："friend"、"group"、"temp" 或 "self"。' },
+    peerUid: { type: 'string', description: '会话对端标识（私聊为用户 UID，群聊为群号字符串）。' },
+    peerUin: { type: 'int64_t（JS: bigint）', description: '会话对端数字号码（私聊为对方 QQ 号，群聊为群号）。' },
+    groupId: { type: 'int64_t（JS: bigint）', description: '群聊或群临时会话所属群号，好友私聊时为 0。' },
+    groupName: { type: 'string', description: '所属群聊名称，非群聊时为空字符串 ""。' },
+    senderUin: { type: 'int64_t（JS: bigint）', description: '发送者数字 QQ 号。' },
+    senderUid: { type: 'string', description: '发送者内部 UID 字符串。' },
+    senderName: { type: 'string', description: '发送者个人昵称。' },
+    senderCard: { type: 'string', description: '发送者在群内的群名片，未设置或非群聊时为空字符串 ""。' },
+    senderRole: { type: 'string', description: '发送者群内身份（"owner"、"admin" 或 "member"），非群聊时为空字符串 ""。' },
+    senderTitle: { type: 'string', description: '发送者群内专属头衔，未设置或非群聊时为空字符串 ""。' },
+    senderSex: { type: 'int32_t（JS: number）', description: '发送者性别编码（0 为未知，1 为男，2 为女）。' },
+    senderAge: { type: 'int32_t（JS: number）', description: '发送者年龄。' },
+    senderLevel: { type: 'int32_t（JS: number）', description: '发送者群活跃等级或账号等级。' },
+    senderArea: { type: 'string', description: '发送者地区描述文本。' },
+    rawText: { type: 'string', description: '消息内容拼接后的可读纯文本摘要。' },
+    segments: {
+      type: 'std::vector<Nt::MessageSegment>',
+      typeDescription: 'C++: std::vector<Nt::MessageSegment>\nTS:  MessageSegment[]',
+      typeDescriptionLink: '/docs/nt-api/segments',
+      description: '结构化消息段数组。',
+    },
+    quote: {
+      type: 'std::optional<Nt::QuotedMessage>',
+      typeDescription: 'C++: std::optional<Nt::QuotedMessage>\nTS:  QuotedMessage | undefined',
+      required: false,
+      description: '如果本条消息是引用回复，包含被引用原消息的摘要信息。',
+    },
+    vasInfo: {
+      type: 'std::optional<Nt::MessageVasInfo>',
+      typeDescription: 'C++: std::optional<Nt::MessageVasInfo>\nTS:  MessageVasInfo | undefined',
+      typeDescriptionLink: '/docs/nt-api/vas#struct-message-vas-info',
+      required: false,
+      description: '发送者发消息时佩戴的个性化装扮信息（挂件、气泡、字体与铭牌 ID）。',
+    },
+    selfUin: { type: 'int64_t（JS: bigint）', description: '当前登录账号自身的数字 QQ 号。' },
+    selfUid: { type: 'string', description: '当前登录账号自身的内部 UID 字符串。' },
+  }}
+/>
+
+`MessageEvent` 提供以下绑定当前会话上下文的快捷方法。
+
+- **C++**：作为 `MessageEvent` 结构体的成员函数直接调用。
+- **JavaScript**：自动挂载在 `clovernt:message`、`clovernt:private-message`、`clovernt:group-message` 与 `clovernt:temp-message` 四个接收消息事件对象上。
+
+<TypeTable
+  id="methods-message-event"
+  type={{
+    'peer()（仅 C++）': {
+      type: 'Nt::Peer',
+      typeDescription: 'C++: Nt::Peer peer() const',
+      description: '用当前消息的 chatType 与 peerUid 构造并返回对应的会话 Peer 对象。',
+      returns: '对应的 Nt::Peer 会话标识。',
+    },
+    'reply(content, quoteSource?)': {
+      type: 'Future<Nt::SendMessageResult>',
+      typeDescription: 'C++: Async::Future<Nt::SendMessageResult>\nTS:  Promise<SendMessageResult>',
+      description: '直接向当前消息所在的会话发送回复消息。',
+      parameters: [
+        { name: 'content', description: '回复文本、单个消息段、消息段数组或 MessageBuilder（C++ 为 SendableMessage，JS 为 Sendable）。' },
+        { name: 'quoteSource', description: '是否在回复消息开头自动引用本条原消息（bool，C++ 默认 true，JS 可选）。' },
+      ],
+      returns: '消息发送结果 SendMessageResult。',
+    },
+    'recall()': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '撤回本条消息，功能等同于调用 msg.recallMessage(peer, msgId)。',
+      returns: '无返回值，撤回完成时异步结束。',
+    },
+    'react(emojiId, set?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '对本条消息添加或取消表情回应，功能等同于调用 msg.setEmojiLike(peer, msgId, String(emojiId), set)。',
+      parameters: [
+        { name: 'emojiId', description: '表情 ID（C++ 为 std::string，JS 为 string 或 number，例如系统表情 ID "14" 或 Unicode 码点字符串）。' },
+        { name: 'set', description: 'true 为添加该表情回应，false 为取消已添加的表情回应（bool，默认 true）。' },
+      ],
+      default: 'set = true',
+      returns: '无返回值，操作完成时异步结束。',
+    },
+  }}
+/>
+
+#### `MessageRecalledEvent`
+
+<StructTable
+  id="struct-message-recalled-event"
+  name="MessageRecalledEvent"
+  kind="struct"
+  summary={"消息被撤回时的事件数据。"}
+  fields={{
+    messageId: { type: 'int32_t（JS: number）', description: '被撤回消息的短整型 ID，本地未缓存原消息时为 0。' },
+    msgId: { type: 'string', description: '被撤回消息的原始 msgId。' },
+    msgSeq: { type: 'int64_t（JS: bigint）', description: '被撤回消息的序列号 msgSeq。' },
+    chatType: { type: 'int32_t（JS: number）', description: '所属会话类型（1 为私聊，2 为群聊等）。' },
+    peerUid: { type: 'string', description: '所属会话对端标识。' },
+    groupId: { type: 'int64_t（JS: bigint）', description: '所属群号，私聊撤回时为 0。' },
+    senderUin: { type: 'int64_t（JS: bigint）', description: '被撤回原消息发送者的 QQ 号。' },
+    senderUid: { type: 'string', description: '被撤回原消息发送者的 UID。' },
+    operatorUin: { type: 'int64_t（JS: bigint）', description: '执行撤回操作人员的 QQ 号（群管理员撤回他人消息时与 senderUin 不同）。' },
+    operatorUid: { type: 'string', description: '执行撤回操作人员的 UID。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '撤回发生时间（秒级 Unix 时间戳）。' },
+    wording: { type: 'string', description: '客户端显示的撤回提示文案。' },
+  }}
+/>
+
+---
+
+### 群组事件数据（`GroupEvents.hpp`、`FriendAndUserTypes.hpp`）
+
+#### `GroupMemberIncreaseEvent`
+
+<StructTable
+  id="struct-group-member-increase-event"
+  name="GroupMemberIncreaseEvent"
+  kind="struct"
+  summary={"新成员进群时的事件数据。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '群号。' },
+    userUin: { type: 'int64_t（JS: bigint）', description: '新入群成员的数字 QQ 号。' },
+    userUid: { type: 'string', description: '新入群成员的 UID。' },
+    operatorUin: { type: 'int64_t（JS: bigint）', description: '审批通过的管理员或邀请人的 QQ 号。' },
+    operatorUid: { type: 'string', description: '审批管理员或邀请人的 UID。' },
+    subType: { type: 'string', description: '进群方式："approve" 为管理员审批入群，"invite" 为受邀请入群。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '事件发生时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `GroupMemberDecreaseEvent`
+
+<StructTable
+  id="struct-group-member-decrease-event"
+  name="GroupMemberDecreaseEvent"
+  kind="struct"
+  summary={"群成员退群或被移出群聊时的事件数据。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '群号。' },
+    userUin: { type: 'int64_t（JS: bigint）', description: '离开群聊成员的数字 QQ 号。' },
+    userUid: { type: 'string', description: '离开群聊成员的 UID。' },
+    operatorUin: { type: 'int64_t（JS: bigint）', description: '执行移出群成员操作的管理员或群主 QQ 号，主动退群时通常为 0 或本人号码。' },
+    operatorUid: { type: 'string', description: '操作人 UID。' },
+    subType: { type: 'string', description: '减少原因："leave" 为主动退群，"kick" 为其他成员被移出，"kick_me" 为当前登录账号被移出群聊。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '事件发生时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `GroupAdminChangeEvent`
+
+<StructTable
+  id="struct-group-admin-change-event"
+  name="GroupAdminChangeEvent"
+  kind="struct"
+  summary={"群管理员任免时的事件数据。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '群号。' },
+    userUin: { type: 'int64_t（JS: bigint）', description: '被变更权限成员的 QQ 号。' },
+    userUid: { type: 'string', description: '被变更权限成员的 UID。' },
+    enabled: { type: 'bool', description: 'true 表示被设为管理员，false 表示被取消管理员。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '事件发生时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `GroupMuteEvent`
+
+<StructTable
+  id="struct-group-mute-event"
+  name="GroupMuteEvent"
+  kind="struct"
+  summary={"群成员单人禁言或解禁时的事件数据。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '群号。' },
+    userUin: { type: 'int64_t（JS: bigint）', description: '被禁言或解禁成员的 QQ 号。' },
+    userUid: { type: 'string', description: '被禁言或解禁成员的 UID。' },
+    operatorUin: { type: 'int64_t（JS: bigint）', description: '执行操作的管理员或群主 QQ 号。' },
+    operatorUid: { type: 'string', description: '操作人 UID。' },
+    durationSeconds: { type: 'int64_t（JS: bigint）', description: '禁言时长，单位为秒；0 表示解除禁言。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '事件发生时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `GroupWholeMuteEvent`
+
+<StructTable
+  id="struct-group-whole-mute-event"
+  name="GroupWholeMuteEvent"
+  kind="struct"
+  summary={"群全员禁言状态变更时的事件数据。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '群号。' },
+    operatorUin: { type: 'int64_t（JS: bigint）', description: '执行操作的管理员或群主 QQ 号。' },
+    operatorUid: { type: 'string', description: '操作人 UID。' },
+    enabled: { type: 'bool', description: 'true 表示开启全员禁言，false 表示解除全员禁言。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '事件发生时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `GroupNameChangeEvent`
+
+<StructTable
+  id="struct-group-name-change-event"
+  name="GroupNameChangeEvent"
+  kind="struct"
+  summary={"群名称变更时的事件数据。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '群号。' },
+    operatorUin: { type: 'int64_t（JS: bigint）', description: '修改群名称的操作人 QQ 号。' },
+    newName: { type: 'string', description: '修改后的新群名称。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '事件发生时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `GroupCardChangeEvent`
+
+<StructTable
+  id="struct-group-card-change-event"
+  name="GroupCardChangeEvent"
+  kind="struct"
+  summary={"群成员群名片修改时的事件数据。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '群号。' },
+    userUin: { type: 'int64_t（JS: bigint）', description: '名片发生变更的群成员 QQ 号。' },
+    oldCard: { type: 'string', description: '修改前的旧群名片。' },
+    newCard: { type: 'string', description: '修改后的新群名片。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '事件发生时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `GroupTitleChangeEvent`
+
+<StructTable
+  id="struct-group-title-change-event"
+  name="GroupTitleChangeEvent"
+  kind="struct"
+  summary={"群成员专属头衔变更时的事件数据。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '群号。' },
+    userUin: { type: 'int64_t（JS: bigint）', description: '获得或变更头衔的群成员 QQ 号。' },
+    title: { type: 'string', description: '变更后的专属头衔文本，清空时为空字符串 ""。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '事件发生时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `GroupEssenceChangeEvent`
+
+<StructTable
+  id="struct-group-essence-change-event"
+  name="GroupEssenceChangeEvent"
+  kind="struct"
+  summary={"群精华消息增删时的事件数据。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '群号。' },
+    messageId: { type: 'int32_t（JS: number）', description: '对应消息的会话期短整型 ID，本地未命中时为 0。' },
+    msgSeq: { type: 'int64_t（JS: bigint）', description: '对应消息的群内序列号 msgSeq。' },
+    senderUin: { type: 'int64_t（JS: bigint）', description: '原消息发送者的 QQ 号。' },
+    operatorUin: { type: 'int64_t（JS: bigint）', description: '设置或移出精华的操作管理员 QQ 号。' },
+    added: { type: 'bool', description: 'true 表示设为精华消息，false 表示移出精华消息。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '事件发生时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `GroupReactionEvent`
+
+<StructTable
+  id="struct-group-reaction-event"
+  name="GroupReactionEvent"
+  kind="struct"
+  summary={"群消息表情回应变更时的事件数据。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '群号。' },
+    messageId: { type: 'int32_t（JS: number）', description: '被添加或取消表情回应的消息短整型 ID，未命中时为 0。' },
+    msgId: { type: 'string', description: '该消息的原始 msgId。' },
+    msgSeq: { type: 'int64_t（JS: bigint）', description: '该消息的群内序列号 msgSeq。' },
+    operatorUin: { type: 'int64_t（JS: bigint）', description: '执行添加或取消表情回应的群成员 QQ 号。' },
+    operatorUid: { type: 'string', description: '操作人 UID。' },
+    emojiId: { type: 'string', description: '回应表情 ID 字符串。' },
+    emojiType: { type: 'int32_t（JS: number）', default: '1', description: '表情类型：1 为 QQ 系统表情，2 为 Unicode Emoji。' },
+    added: { type: 'bool', default: 'true', description: 'true 表示新增表情回应，false 表示取消表情回应。' },
+    count: { type: 'int32_t（JS: number）', default: '1', description: '该消息上此表情当前的累计回应总次数。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '事件发生时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `GroupPokeEvent`
+
+<StructTable
+  id="struct-group-poke-event"
+  name="GroupPokeEvent"
+  kind="struct"
+  summary={"群内戳一戳互动时的事件数据。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '群号。' },
+    senderUin: { type: 'int64_t（JS: bigint）', description: '发起戳一戳成员的 QQ 号。' },
+    targetUin: { type: 'int64_t（JS: bigint）', description: '被戳目标成员的 QQ 号。' },
+    action: { type: 'string', description: '戳一戳动作词文本。' },
+    suffix: { type: 'string', description: '戳一戳自定义后缀文案（例如 "的小脑袋"）。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '事件发生时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `GroupFileUploadEvent`
+
+<StructTable
+  id="struct-group-file-upload-event"
+  name="GroupFileUploadEvent"
+  kind="struct"
+  summary={"群文件上传完成时的事件数据。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '群号。' },
+    userUin: { type: 'int64_t（JS: bigint）', description: '上传该文件的群成员 QQ 号。' },
+    fileId: { type: 'string', description: '群文件唯一 ID，可传给 file.getGroupFileUrl 或 richMedia.downloadGroupFile。' },
+    fileName: { type: 'string', description: '群文件名称。' },
+    fileSize: { type: 'int64_t（JS: bigint）', description: '群文件大小，单位为字节。' },
+    busId: { type: 'int32_t（JS: number）', default: '102', description: '群文件存储业务类型 ID（常规群文件通常为 102 或 104）。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '上传时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `GroupLuckyKingEvent`
+
+<StructTable
+  id="struct-group-lucky-king-event"
+  name="GroupLuckyKingEvent"
+  kind="struct"
+  summary={"群拼手气红包产生运气王时的事件数据。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '群号。' },
+    senderUin: { type: 'int64_t（JS: bigint）', description: '发送该拼手气红包的成员 QQ 号。' },
+    targetUin: { type: 'int64_t（JS: bigint）', description: '获得本次红包手气最佳（运气王）的成员 QQ 号。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '事件发生时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `GroupHonorChangeEvent`
+
+<StructTable
+  id="struct-group-honor-change-event"
+  name="GroupHonorChangeEvent"
+  kind="struct"
+  summary={"群荣誉称号变更时的事件数据。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '群号。' },
+    userUin: { type: 'int64_t（JS: bigint）', description: '获得该群荣誉称号的成员 QQ 号。' },
+    honorType: { type: 'string', description: '荣誉类型："talkative" 为龙王，"performer" 为群聊之火，"emotion" 为快乐源泉。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '事件发生时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `GroupDisbandEvent`
+
+<StructTable
+  id="struct-group-disband-event"
+  name="GroupDisbandEvent"
+  kind="struct"
+  summary={"群聊被解散时的事件数据。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '被解散的群号。' },
+    operatorUin: { type: 'int64_t（JS: bigint）', description: '执行解散操作的群主 QQ 号。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '事件发生时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `Nt::GroupRequestInfo`
+
+加群申请或被邀请入群通知事件（`clovernt:group-request`）的事件数据。
+
+审批时将 `flag` 传给 `group.handleRequest(flag, approve, reason)`，详见[群组管理](/docs/nt-api/group)。
+
+<TypeTable
+  id="struct-group-request-info-event"
+  type={{
+    flag: { type: 'string', description: '加群或入群邀请审批令牌，传给 group.handleRequest 执行同意或拒绝。' },
+    seq: { type: 'string', description: '群系统通知序列号字符串。' },
+    groupId: { type: 'int64_t（JS: bigint）', description: '目标群号。' },
+    groupName: { type: 'string', description: '目标群名称。' },
+    subType: { type: 'string', description: '请求子类型："add" 为他人申请入群，"invite" 为邀请入群请求。' },
+    initiatorUid: { type: 'string', description: '申请入群用户的 UID。' },
+    initiatorUin: { type: 'int64_t（JS: bigint）', description: '申请入群用户的数字 QQ 号。' },
+    initiatorName: { type: 'string', description: '申请入群用户的昵称。' },
+    invitorUid: { type: 'string', description: '邀请人的 UID，无邀请人时为空字符串 ""。' },
+    invitorUin: { type: 'int64_t（JS: bigint）', description: '邀请人的数字 QQ 号，无邀请人时为 0。' },
+    invitorName: { type: 'string', description: '邀请人昵称。' },
+    actorUin: { type: 'int64_t（JS: bigint）', description: '已处理该通知的管理员 QQ 号，未处理时为 0。' },
+    comment: { type: 'string', description: '加群申请附带的验证答案或留言。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '请求发起时间（秒级 Unix 时间戳）。' },
+    state: { type: 'int32_t（JS: number）', description: '通知处理状态码。' },
+  }}
+/>
+
+---
+
+### 好友与系统事件数据（`FriendAndSystemEvents.hpp`、`FriendAndUserTypes.hpp`）
+
+#### `FriendAddEvent`
+
+<StructTable
+  id="struct-friend-add-event"
+  name="FriendAddEvent"
+  kind="struct"
+  summary={"新增双向好友时的事件数据。"}
+  fields={{
+    userUin: { type: 'int64_t（JS: bigint）', description: '新好友的数字 QQ 号。' },
+    userUid: { type: 'string', description: '新好友的内部 UID 字符串。' },
+    nickname: { type: 'string', description: '新好友昵称。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '成为好友的时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `FriendDeleteEvent`
+
+<StructTable
+  id="struct-friend-delete-event"
+  name="FriendDeleteEvent"
+  kind="struct"
+  summary={"好友关系解除时的事件数据。"}
+  fields={{
+    userUin: { type: 'int64_t（JS: bigint）', description: '被删除好友的数字 QQ 号。' },
+    userUid: { type: 'string', description: '被删除好友的内部 UID 字符串。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '删除发生时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `FriendPokeEvent`
+
+<StructTable
+  id="struct-friend-poke-event"
+  name="FriendPokeEvent"
+  kind="struct"
+  summary={"好友私聊戳一戳互动时的事件数据。"}
+  fields={{
+    senderUin: { type: 'int64_t（JS: bigint）', description: '发起戳一戳用户的 QQ 号。' },
+    targetUin: { type: 'int64_t（JS: bigint）', description: '被戳目标用户的 QQ 号。' },
+    action: { type: 'string', description: '戳一戳动作词文本。' },
+    suffix: { type: 'string', description: '戳一戳自定义后缀文案。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '事件发生时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `FriendFileUploadEvent`
+
+<StructTable
+  id="struct-friend-file-upload-event"
+  name="FriendFileUploadEvent"
+  kind="struct"
+  summary={"收到好友私聊文件时的事件数据。"}
+  fields={{
+    userUin: { type: 'int64_t（JS: bigint）', description: '发送文件的对端用户 QQ 号。' },
+    fileId: { type: 'string', description: '私聊文件 UUID，可传给 file.getPrivateFileUrl 或 richMedia.downloadPrivateFile。' },
+    fileName: { type: 'string', description: '文件名。' },
+    fileSize: { type: 'int64_t（JS: bigint）', description: '文件大小，单位为字节。' },
+    fileHash: { type: 'string', description: '文件校验哈希字符串。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '接收时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `FriendTypingEvent`
+
+<StructTable
+  id="struct-friend-typing-event"
+  name="FriendTypingEvent"
+  kind="struct"
+  summary={"好友正在输入状态推送的事件数据。"}
+  fields={{
+    userUin: { type: 'int64_t（JS: bigint）', description: '正在输入的好友数字 QQ 号。' },
+    userUid: { type: 'string', description: '正在输入的好友内部 UID 字符串。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '状态推送时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `ProfileLikeEvent`
+
+<StructTable
+  id="struct-profile-like-event"
+  name="ProfileLikeEvent"
+  kind="struct"
+  summary={"个人资料卡收到他人点赞时的事件数据。"}
+  fields={{
+    operatorUin: { type: 'int64_t（JS: bigint）', description: '点赞人的数字 QQ 号。' },
+    operatorNick: { type: 'string', description: '点赞人昵称。' },
+    count: { type: 'int32_t（JS: number）', description: '本次收到的点赞次数。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '点赞时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `ContactPinChangeEvent`
+
+<StructTable
+  id="struct-contact-pin-change-event"
+  name="ContactPinChangeEvent"
+  kind="struct"
+  summary={"最近会话置顶状态变更时的事件数据。"}
+  fields={{
+    chatType: { type: 'int32_t（JS: number）', description: '会话类型（1 为私聊，2 为群聊等）。' },
+    peerUid: { type: 'string', description: '会话对端标识（用户 UID 或群号字符串）。' },
+    peerUin: { type: 'int64_t（JS: bigint）', description: '会话对端数字号码（用户 QQ 号或群号）。' },
+    pinned: { type: 'bool', description: '变更后当前是否处于置顶状态。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '变更时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `Nt::FriendRequestInfo`
+
+加好友申请事件（`clovernt:friend-request`）的事件数据。
+
+处理常规申请可调用 `friends.handleRequest`，处理疑虑申请可调用 `friends.approveDoubtRequest`。
+
+详见[好友与用户资料](/docs/nt-api/user)。
+
+<TypeTable
+  id="struct-friend-request-info-event"
+  type={{
+    flag: { type: 'string', description: '好友申请审批令牌（疑虑申请带有 "doubt:" 前缀）。' },
+    initiatorUid: { type: 'string', description: '申请发起人的 UID。' },
+    initiatorUin: { type: 'int64_t（JS: bigint）', description: '申请发起人的数字 QQ 号。' },
+    initiatorName: { type: 'string', description: '申请发起人昵称。' },
+    comment: { type: 'string', description: '申请附带的验证留言文本。' },
+    source: { type: 'string', description: '申请来源描述。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '申请时间（秒级 Unix 时间戳）。' },
+    state: { type: 'int32_t（JS: number）', description: '申请处理状态码。' },
+  }}
+/>
+
+---
+
+### 个性化装扮与频道挂件事件数据（`VasEvents.hpp`）
+
+#### `VasProfileChangedEvent`
+
+<StructTable
+  id="struct-vas-profile-changed-event"
+  name="VasProfileChangedEvent"
+  kind="struct"
+  summary={"用户装扮信息变更时的事件数据。"}
+  fields={{
+    vasInfo: {
+      type: 'Nt::UserVasInfo',
+      typeDescriptionLink: '/docs/nt-api/vas#struct-user-vas-info',
+      description: '更新后的用户完整装扮与会员特权信息。',
+    },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '变更时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `VasVipDataChangedEvent`
+
+<StructTable
+  id="struct-vas-vip-data-changed-event"
+  name="VasVipDataChangedEvent"
+  kind="struct"
+  summary={"用户扩展会员装扮变更时的事件数据。"}
+  fields={{
+    uin: { type: 'int64_t（JS: bigint）', description: '扩展会员装扮数据发生变更的用户数字 QQ 号。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '变更时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `VasMaterialChangedEvent`
+
+<StructTable
+  id="struct-vas-material-changed-event"
+  name="VasMaterialChangedEvent"
+  kind="struct"
+  summary={"装扮素材更新推送时的事件数据。"}
+  fields={{
+    bid: { type: 'int64_t（JS: bigint）', description: '发生更新的素材业务桶 ID（例如 2 为聊天气泡，4 为头像挂件，34 为铭牌）。' },
+    scid: { type: 'string', description: '发生更新的素材唯一标识字符串。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '推送到达时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `VasThemeChangedEvent`
+
+<StructTable
+  id="struct-vas-theme-changed-event"
+  name="VasThemeChangedEvent"
+  kind="struct"
+  summary={"桌面客户端主题皮肤变更时的事件数据。"}
+  fields={{
+    theme: {
+      type: 'Nt::SkinThemeInfo',
+      typeDescriptionLink: '/docs/nt-api/vas#struct-skin-theme-info',
+      description: '当前新应用的桌面主题皮肤信息。',
+    },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '切换时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `VasGroupQuotaChangedEvent`
+
+<StructTable
+  id="struct-vas-group-quota-changed-event"
+  name="VasGroupQuotaChangedEvent"
+  kind="struct"
+  summary={"群容量升级配额变更时的事件数据。"}
+  fields={{
+    quotas: {
+      type: 'Nt::GroupUpgradeQuotaInfo',
+      typeDescriptionLink: '/docs/nt-api/vas#struct-group-upgrade-quota-info',
+      description: '更新后的常规与靓号群容量升级配额列表。',
+    },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '变更时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+#### `GuildAvatarPendantsUpdatedEvent`
+
+<StructTable
+  id="struct-guild-avatar-pendants-updated-event"
+  name="GuildAvatarPendantsUpdatedEvent"
+  kind="struct"
+  summary={"QQ 频道成员头像挂件批量更新时的事件数据。"}
+  fields={{
+    pendantUrls: {
+      type: 'std::map<std::string, std::string>',
+      typeDescription: 'C++: std::map<std::string, std::string>\nTS:  Record<string, string>',
+      description: '更新后的频道用户挂件映射表，键为频道用户 tinyId 字符串，值为完整的 HTTPS 挂件图片直链。',
+    },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '更新时间（秒级 Unix 时间戳）。' },
+  }}
+/>

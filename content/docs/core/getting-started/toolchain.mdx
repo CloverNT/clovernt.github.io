@@ -1,59 +1,50 @@
 ---
-title: 工具链要求
-description: 编译器、标准库与构建系统
+title: 编译工具链
+description: 编译器、C++ 标准库、目标平台与预构建依赖说明
 icon: Wrench
 ---
 
-为了省时间，我们先提供要求，具体原因后文会讲。
-
-## 结论
+## 工具链要求
 
 <TypeTable
   type={{
     编译器: {
-      type: 'Clang（Windows 上用 clang-cl）',
-      description: 'CMake 阶段检测到非 Clang 编译器就会自行报告错误。',
+      type: 'Clang 22+（Windows 使用 clang-cl）',
+      description: 'CMake 配置阶段会检查编译器类型，检测到 MSVC cl.exe 或 GCC 时直接报错退出。',
     },
     'C++ 标准': {
-      type: 'C++23 或以上',
-      description: '公开 API 里用到了 std::expected、std::format 和 consteval 等新设施。',
+      type: 'C++23 或更高',
+      description: '公开头文件使用了 std::expected、std::format 与 consteval 等 C++20 与 C++23 语言特性。',
     },
     标准库: {
-      type: '项目自带的 libc++，ABI 命名空间 __Cr',
-      description: '不能用 MSVC STL，也不能用系统自带的 libstdc++ / libc++。',
+      type: 'CloverNT 预构建 libc++（ABI 命名空间 __Cr）',
+      description: '禁止使用 MSVC STL 或系统自带的 libstdc++ 与 libc++。',
     },
-    CMake: {
-      type: '4.0 以上',
-      description: 'CloverCore 的 CMake 要求最低版本即为 4.0。',
+    构建系统: {
+      type: 'CMake 4.0+',
+      description: 'CloverCore 顶层 CMakeLists.txt 要求最低 CMake 版本为 4.0。',
     },
   }}
 />
 
-## 为什么必须用自带的 libc++
+## 为什么必须使用自带的 `libc++ (__Cr)`
 
-CloverNT 的公开接口里到处是 `std::` 的类型：`Expected<T>` 是 `std::expected`，`PluginBase::directory()` 返回 `std::filesystem::path`。
+CloverNT 的 C++ 公开接口直接在跨模块边界传递标准库类型：`Expected<T>` 基于 `std::expected`，`PluginBase::directory()` 返回 `std::filesystem::path`。
 
-事件与跨语言反射里直接传递 `std::string`、`std::vector`、`std::shared_ptr`，`Logger` 收的是 `std::format_string`。
+事件总线与跨语言反射直接传递 `std::string`、`std::vector` 与 `std::shared_ptr`，`Logger` 接收 `std::format_string`，同时 Node.js 与 V8 头文件接口也大量依赖标准库容器。
 
-而且 CloverCore 还提供了 Node.js / V8 的接口，它们也大量使用标准库设施。
+桌面端的 `QQNT.dll` 与无头端的定制版 `libnode` 均使用 LLVM `libc++` 编译，并将 [LIBCXX_ABI_NAMESPACE](https://releases.llvm.org/19.1.0/projects/libcxx/docs/BuildingLibcxx.html#cmdoption-arg-LIBCXX_ABI_NAMESPACE-STRING) 固定为 `std::__Cr::`。
 
-这些类型会在你的插件、CloverCore 和 QQ 自己的模块之间来回传递。
-
-传递的两端必须对它们的内存布局和符号名达成一致，这就要求大家用同一份标准库。
+`CloverLoader`、`CloverCore`、`libnode` 与所有 Native 插件统一使用相同 ABI 命名空间的 `libc++`，才能保证标准库对象在不同动态库之间拥有一致的内存布局与重整符号名。
 
 <Callout type="error">
-  混用标准库的后果一般有两种：
-  - 运气好是链接期会有一堆 `std::` 符号找不到。
-  - 运气不好是链接通过，运行时在某次跨 ABI 传递 `std::string` 或 `std::vector` 时崩溃。
+  混用不同标准库或不同 ABI 命名空间通常会导致两类问题：
+
+  - 链接阶段出现大量 `std::` 符号未定义错误；
+  - 链接通过，但在运行期跨 DLL 或 SO 传递、析构 `std::string` 或 `std::vector` 时触发堆损坏或访问违例。
 </Callout>
 
-如果你细心观察过 `QQNT.dll`（桌面端）以及定制版 `libnode`（无头端）的导出表，你会发现它们引用的标准库符号格式均为 `std::__Cr::`。
-
-这是 libc++ 的 "ABI Namespace"，详情请参阅[这里](https://releases.llvm.org/19.1.0/projects/libcxx/docs/BuildingLibcxx.html#cmdoption-arg-LIBCXX_ABI_NAMESPACE-STRING)。
-
-全项目（`CloverLoader`、`CloverCore`、`libnode` 与 Native 插件）统一使用 `libc++` 并固定相同的 `__Cr` ABI 命名空间，从而在桌面模式和无头模式下都能跨模块直接传递标准库对象。
-
-插件侧只要在 CMake 里这样引入就行，模板的 `CMakeLists.txt` 已经包含了：
+Native 插件只需在 `CMakeLists.txt` 中引入以下脚本绑定 `libc++`（官方模板的 `CMakeLists.txt` 已默认包含）：
 
 ```cmake
 set(LIBCXX_GITHUB_REPO "CloverNT/libcxx-build")
@@ -62,80 +53,77 @@ include("${clovercore_SOURCE_DIR}/cmake/Libc++.cmake")
 target_use_libcxx(my-plugin)
 ```
 
-脚本会按你的平台和架构，到 libcxx-build 的 Release 里挑名字形如 `windows-x64-__Cr.zip` 的包下载下来，解压到用户级缓存里，见下面的[依赖](#依赖)。
+脚本会按当前平台与架构从 `CloverNT/libcxx-build` 下载形如 `windows-x64-__Cr.zip` 的预构建包，并解压到本机用户级缓存目录中。
 
-## 目标平台
+## 目标平台与宏
 
-<PlatformMatrix caption="四个平台都在 CI 中构建。" />
+<PlatformMatrix caption="四个平台与架构组合均在 CI 中持续构建验证。" />
 
-写平台与运行模式相关的代码时，可使用以下编译期宏：
+编写与平台或运行模式相关的代码时，可使用以下编译期宏：
 
-| 宏 | 含义 |
+| 宏 | 触发条件 |
 | --- | --- |
-| `CloverNT_SYSTEM_WINDOWS` / `CloverNT_SYSTEM_LINUX` | 目标操作系统 |
-| `CloverNT_ARCH_X64` / `CloverNT_ARCH_ARM64` | 目标处理器架构 |
-| `CloverNT_HEADLESS_MODE` | 仅在 `-D CLOVER_RUNTIME_MODE=headless` 构建下定义 |
+| `CloverNT_SYSTEM_WINDOWS` / `CloverNT_SYSTEM_LINUX` | 目标操作系统为 Windows 或 Linux |
+| `CloverNT_ARCH_X64` / `CloverNT_ARCH_ARM64` | 目标处理器架构为 x64 或 ARM64 |
+| `CloverNT_HEADLESS_MODE` | 仅在 `-D CLOVER_RUNTIME_MODE=headless` 构建配置下定义 |
 
-对于大多数业务插件，更推荐在运行期通过 [`CloverNT::Host::isHeadless()`](/docs/core/api/host-storage) 或 `Host::hasUI()` 判断宿主模式，这样同一份插件代码无需针对无头专用宏分叉逻辑。
+对于常规业务逻辑，推荐优先在运行期通过 [`CloverNT::Host::isHeadless()`](/docs/cpp-api/host-storage) 或 `Host::hasUI()` 判断宿主运行模式，避免同一份插件代码因编译期宏拆分多套分支。
 
-对于 Windows，Windows SDK 依然是必选项，故开发前要打开 Visual Studio Installer 先把 C/C++ 桌面开发套件装好。
+在 Windows 平台构建时仍需要系统的 Windows SDK 头文件与导入库，开发前请先通过 Visual Studio Installer 安装「使用 C++ 的桌面开发」工作负载。
 
 ## 依赖
 
-依赖是在 CMake 配置阶段按运行模式（`CLOVER_RUNTIME_MODE=desktop` 或 `headless`）自动拉取的：
+CMake 配置阶段会根据 `CLOVER_RUNTIME_MODE`（`desktop` 或 `headless`）自动拉取以下依赖：
 
 <TypeTable
   type={{
     'libcxx-build': {
       type: 'CloverNT/libcxx-build',
-      description: '自定义 ABI 命名空间（__Cr）的 libc++ 预构建，全平台全模式共用',
+      description: '固定 __Cr ABI 命名空间的 libc++ 预构建包，全平台以及桌面模式与无头模式共用。',
       typeDescriptionLink: 'https://github.com/CloverNT/libcxx-build',
     },
     'qqnt-sdk': {
       type: 'CloverNT/qqnt-sdk',
-      description: '桌面模式（CLOVER_RUNTIME_MODE=desktop）使用的 QQNT node / v8 头文件与导入库（基于 9.9.32-50969）',
+      description: '桌面模式（CLOVER_RUNTIME_MODE=desktop）使用的 QQNT Node.js 与 V8 头文件及导入库（基准版本 9.9.32-50969）。',
       typeDescriptionLink: 'https://github.com/CloverNT/qqnt-sdk',
     },
     libnode: {
       type: 'CloverNT/libnode',
-      description: '无头模式（CLOVER_RUNTIME_MODE=headless）使用的 libc++ (__Cr) 版 Node.js 共享库与头文件（v26.14.0）',
+      description: '无头模式（CLOVER_RUNTIME_MODE=headless）使用的 libc++ (__Cr) 版 Node.js 共享库与头文件（v26.14.0）。',
       typeDescriptionLink: 'https://github.com/CloverNT/libnode',
     },
     Mortis: {
       type: 'SingerBallad/Mortis',
-      description: 'Inline / IAT Hook、内存补丁、特征码扫描等底层支持',
+      description: '提供 Inline Hook、Import Hook、内存补丁与特征码扫描底层实现。',
       typeDescriptionLink: 'https://github.com/SingerBallad/Mortis',
     },
     Alka: {
       type: 'SingerBallad/Alka',
-      description: '声明式的 C++ ↔ V8 绑定，同时生成 TypeScript 类型声明',
+      description: '声明式 C++ 与 V8 绑定库，并支持从 C++ 元数据生成 TypeScript 类型声明。',
       typeDescriptionLink: 'https://github.com/SingerBallad/Alka',
     },
   }}
 />
 
-libc++、QQNT SDK 与 libnode 不走普通源码 FetchContent：它们是按平台和架构下载的预构建包，缓存在用户目录里，同一台机器上所有项目、所有构建目录共用一份。
+`libc++`、`qqnt-sdk` 与 `libnode` 采用用户级目录缓存，同一台机器上的所有项目与构建目录共用一份预构建包：
 
-| | libc++ | QQNT SDK（桌面） | libnode（无头） |
+| 配置项 | `libc++` | `qqnt-sdk`（桌面） | `libnode`（无头） |
 | --- | --- | --- | --- |
-| Windows 默认缓存 | `%LOCALAPPDATA%\libcxx-build` | `%LOCALAPPDATA%\qqnt-sdk` | `%LOCALAPPDATA%\libnode` |
-| Linux 默认缓存 | `$XDG_CACHE_HOME/libcxx-build` 或 `~/.cache/libcxx-build` | `$XDG_CACHE_HOME/qqnt-sdk` 或 `~/.cache/qqnt-sdk` | `$XDG_CACHE_HOME/libnode` 或 `~/.cache/libnode` |
-| 换个位置 | 环境变量 `LIBCXX_CACHE_DIR` | 环境变量或 CMake 变量 `QQNT_SDK_CACHE_DIR` | 环境变量或 CMake 变量 `LIBNODE_CACHE_DIR` |
-| 强制重新解析版本 | `-D LIBCXX_UPDATE=ON` | `-D QQNT_SDK_UPDATE=ON` | `-D LIBNODE_VERSION=<tag>` |
+| Windows 默认缓存路径 | `%LOCALAPPDATA%\libcxx-build` | `%LOCALAPPDATA%\qqnt-sdk` | `%LOCALAPPDATA%\libnode` |
+| Linux 默认缓存路径 | `$XDG_CACHE_HOME/libcxx-build` 或 `~/.cache/libcxx-build` | `$XDG_CACHE_HOME/qqnt-sdk` 或 `~/.cache/qqnt-sdk` | `$XDG_CACHE_HOME/libnode` 或 `~/.cache/libnode` |
+| 自定义缓存路径 | 环境变量 `LIBCXX_CACHE_DIR` | 环境变量或 CMake 变量 `QQNT_SDK_CACHE_DIR` | 环境变量或 CMake 变量 `LIBNODE_CACHE_DIR` |
+| 强制更新或指定版本 | `-D LIBCXX_UPDATE=ON` | `-D QQNT_SDK_UPDATE=ON` | `-D LIBNODE_VERSION=<tag>` |
 
-libc++ 把上次解析到的 Release tag 记在缓存目录里，命中缓存时连 GitHub API 都不会查。
+- `libc++` 会将上次解析到的 Release tag 记录在缓存目录中，命中本地缓存时不会请求 GitHub API。
+- `qqnt-sdk` 在同一构建目录内直接复用上次解析结果；更换新构建目录时会查询一次 Release 元数据，若压缩包已缓存则直接跳过下载。完全离线环境可加上 `-D QQNT_SDK_OFFLINE=ON`。
 
-QQNT SDK 在同一个构建目录里会沿用上次解析的结果（日志里是 `QQNTSdk: using cached SDK ...`）；换了新的构建目录，会先查一次 Release 元数据（`QQNTSdk: querying ...`），包已经缓存过就只打一行 `already cached`，不再下载。
-
-完全不想联网的话加 `-D QQNT_SDK_OFFLINE=ON`。
-
-## CMake 配置命令示例
+## CMake 构建命令示例
 
 <Tabs items={['Windows (clang-cl)', 'Linux (clang)']}>
   <Tab value="Windows (clang-cl)">
 
 ```bash
-# 默认构建桌面模式（CLOVER_RUNTIME_MODE=desktop）；构建无头模式可加 -D CLOVER_RUNTIME_MODE=headless
+# 默认构建桌面模式（CLOVER_RUNTIME_MODE=desktop）；构建无头模式请加 -D CLOVER_RUNTIME_MODE=headless
 cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang-cl -D CMAKE_CXX_COMPILER=clang-cl
 cmake --build build
 ```
@@ -144,7 +132,7 @@ cmake --build build
   <Tab value="Linux (clang)">
 
 ```bash
-# 默认构建桌面模式（CLOVER_RUNTIME_MODE=desktop）；构建无头模式可加 -D CLOVER_RUNTIME_MODE=headless
+# 默认构建桌面模式（CLOVER_RUNTIME_MODE=desktop）；构建无头模式请加 -D CLOVER_RUNTIME_MODE=headless
 cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang-22 -D CMAKE_CXX_COMPILER=clang++-22
 cmake --build build
 ```
@@ -152,43 +140,39 @@ cmake --build build
   </Tab>
 </Tabs>
 
-Debug 配置下 CloverCore 会定义 `CloverNT_DEBUG`，`Logger::debug` 才会生成代码，见[日志](/docs/core/guides/logging)。
+`Debug` 配置下 CloverCore 会定义 `CloverNT_DEBUG` 宏，`Logger::debug` 仅在该宏存在时生成代码，详见[日志输出](/docs/core/guides/logging)。
 
-**插件的构建类型要和运行时的 CloverCore 一致**，发布版是 Release。
+插件的 `CMAKE_BUILD_TYPE` 应当与宿主运行的 CloverCore 保持一致（正式发布版均为 `Release`），详见 [Native 插件开发](/docs/core/plugins/native#指定构建类型)。
 
-clang-cl 下不指定的话 CMake 会默认成 Debug，原因和处理办法见[开发 Native 插件](/docs/core/plugins/native#指定构建类型)。
-
-## 常见的编译错误
+## 常见编译错误
 
 <Accordions>
-  <Accordion title="CloverNT 插件必须用 Clang 编译">
+<Accordion title="配置报错：必须使用 Clang 编译">
 
-  CMake 配置阶段就会报错：模板的 `CMakeLists.txt` 和 CloverCore 引入的 `Libc++.cmake` 都会检查编译器。
+模板 `CMakeLists.txt` 与 `Libc++.cmake` 均会检查编译器类型。
 
-  检查 `CMAKE_CXX_COMPILER` 是不是指到了 `cl.exe` 或者 `g++`，Windows 上要写成 `clang-cl`。
+请检查 `CMAKE_C_COMPILER` 与 `CMAKE_CXX_COMPILER` 是否指向了 `cl.exe` 或 `g++`；Windows 平台必须指定为 `clang-cl`。
 
-  </Accordion>
-  <Accordion title="链接时大量 std:: 符号未定义">
+</Accordion>
+<Accordion title="链接阶段出现大量 std:: 符号未定义">
 
-  几乎总是标准库用错了。
+通常是因为标准库未切换到 `__Cr` 命名空间的 `libc++`。
 
-  确认 CMake 里调用了 `target_use_libcxx`，并且编译器确实是 Clang。
+请确认 CMake 中对目标调用了 `target_use_libcxx`，且当前编译器确实为 Clang。
 
-  </Accordion>
-  <Accordion title="CMake 版本过低">
+</Accordion>
+<Accordion title="报错提示 CMake 版本过低">
 
-  `FetchContent` 把 CloverCore 拉进来时，它顶层的 `cmake_minimum_required(VERSION 4.0)` 也会一起执行，所以实际要求是 CMake 4.0 以上。
+通过 `FetchContent` 引入 CloverCore 时会执行其顶层的 `cmake_minimum_required(VERSION 4.0)`。
 
-  报错会指向 CloverCore 的 `CMakeLists.txt`。
+请将本机 CMake 升级到 4.0 或更高版本。
 
-  </Accordion>
-  <Accordion title="加载失败，依赖项里有 ucrtbased.dll、MSVCP140D.dll">
+</Accordion>
+<Accordion title="产物依赖 ucrtbased.dll 或 MSVCP140D.dll 导致加载失败">
 
-  这是 Debug 版插件，链接了调试用的运行库，在没装 Visual Studio 的机器上通常找不到这些 DLL。
+说明插件按 `Debug` 模式编译并链接了调试版运行库。未安装 Visual Studio 调试组件的机器上通常不存在这些 DLL，且与 `Release` 版 CloverCore 混用有崩溃风险。
 
-  Debug 模式的插件和 Release 的 CloverCore 混用也有崩溃的风险，请改成 Release 重新构建。
+请显式传入 `-D CMAKE_BUILD_TYPE=Release` 重新配置并编译。
 
-  clang-cl 下 CMake 默认就是 Debug，见[开发 Native 插件](/docs/core/plugins/native#指定构建类型)。
-
-  </Accordion>
+</Accordion>
 </Accordions>

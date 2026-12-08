@@ -1,0 +1,902 @@
+---
+title: 个性化装扮
+description: 用户装扮与会员信息、挂件气泡铭牌素材、自身装扮设置、桌面主题皮肤及群皮肤接口
+icon: Palette
+---
+
+```cpp title="C++ 引入"
+#include <CloverNT/API/Nt/Services/NtClient.hpp>
+#include <CloverNT/API/Nt/Services/VasService.hpp>
+#include <CloverNT/API/Nt/Types/VasTypes.hpp>
+```
+
+```ts title="JavaScript / TypeScript 引入"
+import { vas } from 'clover:nt';
+```
+
+通过 C++ 的 `CloverNT::Nt::client().vas()` 或 JS 的 `nt.vas` 查询用户的装扮与会员特权信息，并解析和下载头像挂件、聊天气泡与铭牌素材。
+
+该服务同时提供本机气泡与字体开关管理、桌面客户端主题皮肤切换，以及会员群升级配额和群皮肤查询能力。
+
+---
+
+## 用户装扮信息
+
+<TypeTable
+  id="nt-vas-profile"
+  type={{
+    'getUserVasInfo(userUin, forceRefresh?)': {
+      type: 'Future<std::optional<UserVasInfo>>',
+      typeDescription: 'C++: Async::Future<std::optional<UserVasInfo>>\nTS:  Promise<UserVasInfo | undefined>',
+      description: '按数字 QQ 号查询指定用户的装扮与会员信息。\n返回内容包含头像挂件、会员等级、字体、铭牌、游戏徽章以及特权图标列表。',
+      parameters: [
+        { name: 'userUin', description: '目标用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'forceRefresh', description: '是否跳过本地缓存并强制向服务端刷新（bool，默认 false）。' },
+      ],
+      default: 'forceRefresh = false',
+      returns: '用户装扮信息 UserVasInfo；目标不存在时返回 std::nullopt（JS 为 undefined）。',
+    },
+    'getUserVasInfoByUid(uid, forceRefresh?)': {
+      type: 'Future<std::optional<UserVasInfo>>',
+      typeDescription: 'C++: Async::Future<std::optional<UserVasInfo>>\nTS:  Promise<UserVasInfo | undefined>',
+      description: '按用户 UID（形如 "u_..."）查询装扮与会员信息。',
+      parameters: [
+        { name: 'uid', description: '目标用户的内部 UID 字符串（string）。' },
+        { name: 'forceRefresh', description: '是否强制向服务端刷新（bool，默认 false）。' },
+      ],
+      default: 'forceRefresh = false',
+      returns: '用户装扮信息 UserVasInfo；目标不存在时返回 std::nullopt（JS 为 undefined）。',
+    },
+    'getBatchUserVasInfo(userUins, forceRefresh?)': {
+      type: 'Future<std::vector<UserVasInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<UserVasInfo>>\nTS:  Promise<UserVasInfo[]>',
+      description: '按 QQ 号批量查询多个用户的装扮与会员信息，内部自动对输入号码去重并分批请求。',
+      parameters: [
+        { name: 'userUins', description: '目标用户的 QQ 号数组（C++ 为 std::vector<int64_t>，JS 为 (number | string)[]）。' },
+        { name: 'forceRefresh', description: '是否全部跳过缓存向服务端实时查询（bool，默认 false）。' },
+      ],
+      default: 'forceRefresh = false',
+      returns: '用户装扮信息数组 UserVasInfo[]。',
+    },
+    'getVipUserData(userUin)': {
+      type: 'Future<std::optional<VasVipUserData>>',
+      typeDescription: 'C++: Async::Future<std::optional<VasVipUserData>>\nTS:  Promise<VasVipUserData | undefined>',
+      description: '查询单个用户的扩展会员装扮详情。\n包含臻彩头像、自定义字母铭牌内容、炫彩昵称、头像附加装饰、情侣聊天框与靓号编码项。',
+      parameters: [
+        { name: 'userUin', description: '目标用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '扩展会员装扮详情 VasVipUserData；查询无结果时返回 std::nullopt（JS 为 undefined）。',
+    },
+    'getBatchVipUserData(userUins)': {
+      type: 'Future<std::vector<VasVipUserData>>',
+      typeDescription: 'C++: Async::Future<std::vector<VasVipUserData>>\nTS:  Promise<VasVipUserData[]>',
+      description: '批量查询多个用户的扩展会员装扮详情。',
+      parameters: [
+        { name: 'userUins', description: '目标用户的 QQ 号数组（C++ 为 std::vector<int64_t>，JS 为 (number | string)[]）。' },
+      ],
+      returns: '扩展会员装扮详情数组 VasVipUserData[]。',
+    },
+  }}
+/>
+
+---
+
+## 挂件、气泡、铭牌与通用素材资源
+
+<TypeTable
+  id="nt-vas-materials"
+  type={{
+    'getAvatarPendantResource(pendantId, download?)': {
+      type: 'Future<AvatarPendantResourceInfo>',
+      typeDescription: 'C++: Async::Future<AvatarPendantResourceInfo>\nTS:  Promise<AvatarPendantResourceInfo>',
+      description: '按头像挂件 ID 解析挂件的静态图片 URL、动态帧序列压缩包 URL 与布局脚本 URL。\n当 download 为 true 时，会同时将静态图与动图包下载保存到本地文件并填入对应路径字段。',
+      parameters: [
+        { name: 'pendantId', description: '头像挂件正整数 ID（int64_t，JS 可传 number 或 string，可从 UserVasInfo.pendantId 或 MessageVasInfo.pendantId 获取）。' },
+        { name: 'download', description: '是否立即将素材下载到本地缓存目录（bool，默认 false）。' },
+      ],
+      default: 'download = false',
+      returns: '头像挂件资源信息 AvatarPendantResourceInfo。',
+    },
+    'getUserAvatarPendant(userUin, forceRefresh?)': {
+      type: 'Future<std::optional<AvatarPendantResourceInfo>>',
+      typeDescription: 'C++: Async::Future<std::optional<AvatarPendantResourceInfo>>\nTS:  Promise<AvatarPendantResourceInfo | undefined>',
+      description: '查询指定用户当前正在佩戴的头像挂件资源信息。\n如果目标用户当前没有佩戴任何头像挂件（pendantId <= 0），返回空结果。',
+      parameters: [
+        { name: 'userUin', description: '目标用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'forceRefresh', description: '是否强制向服务端刷新该用户的佩戴状态（bool，默认 false）。' },
+      ],
+      default: 'forceRefresh = false',
+      returns: '头像挂件资源信息 AvatarPendantResourceInfo；未佩戴挂件时返回 std::nullopt（JS 为 undefined）。',
+    },
+    'getBubbleResource(bubbleId, download?)': {
+      type: 'Future<BubbleResourceInfo>',
+      typeDescription: 'C++: Async::Future<BubbleResourceInfo>\nTS:  Promise<BubbleResourceInfo>',
+      description: '按聊天气泡 ID 解析气泡配置文件 URL、静态贴图包 URL 与动态特效包 URL。\n当 download 为 true 或本机已有缓存配置文件时，会同时读取配置内容并填入 configJson。',
+      parameters: [
+        { name: 'bubbleId', description: '聊天气泡正整数 ID（int32_t，可从 MessageVasInfo.bubbleId 或 getSelfBubbleId() 获取）。' },
+        { name: 'download', description: '是否将配置文件与贴图压缩包下载到本地文件（bool，默认 false）。' },
+      ],
+      default: 'download = false',
+      returns: '聊天气泡资源信息 BubbleResourceInfo。',
+    },
+    'getNameplateResource(nameplateId, isAlphabetDiy?, preferAvif?, download?)': {
+      type: 'Future<NameplateResourceInfo>',
+      typeDescription: 'C++: Async::Future<NameplateResourceInfo>\nTS:  Promise<NameplateResourceInfo>',
+      description: '按会员铭牌或自定义字母铭牌 ID 解析铭牌动效压缩包 URL。\n当 preferAvif 为 true 但该铭牌没有 AVIF 格式包时，会自动改为查询常规 ZIP 格式包。',
+      parameters: [
+        { name: 'nameplateId', description: '铭牌 ID（int32_t，来自 UserVasInfo、MessageVasInfo 或 VasVipNameplateInfo）。' },
+        { name: 'isAlphabetDiy', description: '是否为自定义字母拼装铭牌（bool，默认 false）。' },
+        { name: 'preferAvif', description: '是否优先获取 AVIF 序列帧压缩包（bool，默认 true）。' },
+        { name: 'download', description: '是否将压缩包下载保存到本地文件（bool，默认 false）。' },
+      ],
+      default: 'isAlphabetDiy = false, preferAvif = true, download = false',
+      returns: '铭牌资源信息 NameplateResourceInfo。',
+    },
+    'queryMaterialUrls(items)': {
+      type: 'Future<std::vector<VasMaterialUrlInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<VasMaterialUrlInfo>>\nTS:  Promise<VasMaterialUrlInfo[]>',
+      description: '按素材业务桶 ID（bid）与素材标识（scid）批量解析官方 CDN 下载地址、最新版本号与文件大小。',
+      parameters: [
+        {
+          name: 'items',
+          description: '待查询的素材列表（VasMaterialQueryItem[]）。\n常用 bid 与 scid 格式：\nbid = 2（聊天气泡）："bubble.android.<id>.config.json"、"bubble.android.<id>.static.zip"、"bubble.android.<id>.extra.zip"\nbid = 4（头像挂件）："pendant.<id>.default.png"、"pendant.<id>.other.zip"、"pendant.<id>.xydata.js"\nbid = 34（铭牌）："namePlate.<id>.zip"、"namePlate.<id>_avif.zip"、"customNamePlate_<id>.zip"',
+        },
+      ],
+      returns: '素材下载地址与版本信息数组 VasMaterialUrlInfo[]。',
+    },
+    'getMaterialLocalInfo(bid, scid)': {
+      type: 'Future<VasMaterialLocalInfo>',
+      typeDescription: 'C++: Async::Future<VasMaterialLocalInfo>\nTS:  Promise<VasMaterialLocalInfo>',
+      description: '查询指定 (bid, scid) 素材在本机缓存目录中的存在状态与本地文件路径。',
+      parameters: [
+        { name: 'bid', description: '素材业务桶 ID（int64_t，JS 可传 number 或 bigint，例如 2 为聊天气泡，4 为头像挂件，34 为铭牌）。' },
+        { name: 'scid', description: '素材唯一标识字符串（string，例如 "pendant.1234.default.png"）。' },
+      ],
+      returns: '素材本地缓存状态信息 VasMaterialLocalInfo。',
+    },
+    'downloadMaterial(bid, scid, savePath?, forceUpdate?)': {
+      type: 'Future<VasMaterialLocalInfo>',
+      typeDescription: 'C++: Async::Future<VasMaterialLocalInfo>\nTS:  Promise<VasMaterialLocalInfo>',
+      description: '下载指定 (bid, scid) 素材并保存到本地文件。\n当 forceUpdate 为 false 且本地缓存已存在非空文件时，直接返回已有文件路径。',
+      parameters: [
+        { name: 'bid', description: '素材业务桶 ID（int64_t，JS 可传 number 或 bigint，例如 2 为聊天气泡，4 为头像挂件，34 为铭牌）。' },
+        { name: 'scid', description: '素材唯一标识字符串（string，例如 "bubble.android.100.static.zip"）。' },
+        { name: 'savePath', description: '自定义保存文件路径（string，默认 ""，留空时保存到统一素材缓存目录）。' },
+        { name: 'forceUpdate', description: '是否忽略本地已有缓存并强制重新下载（bool，默认 false）。' },
+      ],
+      default: 'savePath = "", forceUpdate = false',
+      returns: '下载完成后的素材本地信息 VasMaterialLocalInfo。',
+    },
+  }}
+/>
+
+---
+
+## 自身装扮设置与超级 QQ 秀
+
+<TypeTable
+  id="nt-vas-self-and-zplan"
+  type={{
+    'getSelfVasSettings()': {
+      type: 'Future<SelfVasSettings>',
+      typeDescription: 'C++: Async::Future<SelfVasSettings>\nTS:  Promise<SelfVasSettings>',
+      description: '读取当前登录账号在本机保存的聊天气泡与个性化字体配置。',
+      returns: '当前账号的本地气泡与字体设置 SelfVasSettings。',
+    },
+    'getSelfBubbleId()': {
+      type: 'Future<std::int32_t>',
+      typeDescription: 'C++: Async::Future<std::int32_t>\nTS:  Promise<number>',
+      description: '读取当前登录账号正在使用的聊天气泡 ID。\n返回 0 表示正在使用系统默认气泡。',
+      returns: '当前聊天气泡 ID（C++ 为 int32_t，JS 为 number）。',
+    },
+    'setSelfBubbleId(bubbleId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '设置当前登录账号发送消息与本地界面渲染使用的聊天气泡 ID。\n如果账号未拥有对应特权，发给他人时服务端可能会将其回退为默认气泡。',
+      parameters: [
+        { name: 'bubbleId', description: '目标气泡 ID（int32_t），传 0 恢复默认气泡。' },
+      ],
+      returns: '无返回值，设置完成时异步结束。',
+    },
+    'setPersonalizedBubbleSwitch(enable)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '开启或关闭客户端展示多彩个性化聊天气泡的总开关。',
+      parameters: [
+        { name: 'enable', description: 'true 为展示个性化气泡，false 为统一显示默认气泡（bool）。' },
+      ],
+      returns: '无返回值，设置完成时异步结束。',
+    },
+    'setSelfFontId(fontId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '设置当前登录账号使用的个性化聊天字体 ID。',
+      parameters: [
+        { name: 'fontId', description: '目标会员字体 ID（int32_t），传 0 恢复系统默认字体。' },
+      ],
+      returns: '无返回值，设置完成时异步结束。',
+    },
+    'setUseMyFontSwitch(enable)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '开启或关闭使用个性化聊天字体开关。',
+      parameters: [
+        { name: 'enable', description: 'true 为启用个性化字体，false 为停用（bool）。' },
+      ],
+      returns: '无返回值，设置完成时异步结束。',
+    },
+    'getZplanAvatarInfo(userUin)': {
+      type: 'Future<std::optional<ZplanAvatarInfo>>',
+      typeDescription: 'C++: Async::Future<std::optional<ZplanAvatarInfo>>\nTS:  Promise<ZplanAvatarInfo | undefined>',
+      description: '查询指定用户的超级 QQ 秀（ZPlan 3D 动态形象头像）配置信息。',
+      parameters: [
+        { name: 'userUin', description: '目标用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '超级 QQ 秀头像信息 ZplanAvatarInfo；未配置或无结果时返回 std::nullopt（JS 为 undefined）。',
+    },
+    'getBatchZplanAvatarInfos(userUins)': {
+      type: 'Future<std::vector<ZplanAvatarInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<ZplanAvatarInfo>>\nTS:  Promise<ZplanAvatarInfo[]>',
+      description: '批量查询多个用户的超级 QQ 秀动态头像配置信息。',
+      parameters: [
+        { name: 'userUins', description: '目标用户的 QQ 号数组（C++ 为 std::vector<int64_t>，JS 为 (number | string)[]）。' },
+      ],
+      returns: '超级 QQ 秀头像信息数组 ZplanAvatarInfo[]。',
+    },
+    'getAiAvatarCategories(forceFetch?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取官方 AI 头像生成器的风格分类与模板清单 JSON 字符串。',
+      parameters: [
+        { name: 'forceFetch', description: '是否强制向服务端刷新分类配置（bool，默认 false）。' },
+      ],
+      default: 'forceFetch = false',
+      returns: '序列化后的 AI 头像分类清单 JSON 字符串。',
+    },
+    'getProfileLikeResources(scids)': {
+      type: 'Future<std::vector<ProfileLikeResourceInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<ProfileLikeResourceInfo>>\nTS:  Promise<ProfileLikeResourceInfo[]>',
+      description: '按资料卡个性点赞特效 scid 列表查询特效动画包版本号与 CDN 下载 URL。',
+      parameters: [
+        { name: 'scids', description: '点赞特效 scid 标识列表（string[]）。' },
+      ],
+      returns: '资料卡点赞特效资源数组 ProfileLikeResourceInfo[]。',
+    },
+  }}
+/>
+
+---
+
+## 桌面主题皮肤（仅桌面模式）
+
+<Callout type="info" title="运行环境限制">
+  以下 11 个主题皮肤方法仅在 **Desktop 桌面模式**下可用，切换主题时会触发 `clovernt:vas-theme-change` 事件。
+
+  在 **Headless 无头模式**下不存在图形界面皮肤子系统，调用这些方法会返回错误（C++ 返回失败的 `Future`，JS 返回 rejected `Promise`）。
+</Callout>
+
+<TypeTable
+  id="nt-vas-skin"
+  type={{
+    'getCurrentTheme()': {
+      type: 'Future<SkinThemeInfo>',
+      typeDescription: 'C++: Async::Future<SkinThemeInfo>\nTS:  Promise<SkinThemeInfo>',
+      description: '获取桌面客户端当前正在生效的主题皮肤信息。\n仅在 Desktop 模式下可用。',
+      returns: '当前生效的主题皮肤信息 SkinThemeInfo。',
+    },
+    'getThemeHistory()': {
+      type: 'Future<std::vector<SkinThemeInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<SkinThemeInfo>>\nTS:  Promise<SkinThemeInfo[]>',
+      description: '获取当前账号最近使用过的历史主题皮肤列表。\n仅在 Desktop 模式下可用。',
+      returns: '历史主题皮肤数组 SkinThemeInfo[]。',
+    },
+    'getSystemThemes()': {
+      type: 'Future<std::vector<SkinThemeInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<SkinThemeInfo>>\nTS:  Promise<SkinThemeInfo[]>',
+      description: '获取客户端内置的全部系统单品主题皮肤列表。\n仅在 Desktop 模式下可用。',
+      returns: '系统单品主题皮肤数组 SkinThemeInfo[]。',
+    },
+    'getSystemThemePackages()': {
+      type: 'Future<std::vector<SkinPackageInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<SkinPackageInfo>>\nTS:  Promise<SkinPackageInfo[]>',
+      description: '获取官方装扮套装主题包分类列表，每个套装包含一组关联的浅色与深色主题。\n仅在 Desktop 模式下可用。',
+      returns: '系统主题套装数组 SkinPackageInfo[]。',
+    },
+    'getTemplateThemes()': {
+      type: 'Future<std::vector<SkinThemeInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<SkinThemeInfo>>\nTS:  Promise<SkinThemeInfo[]>',
+      description: '获取支持自定义主色调或自定义壁纸的模板主题列表。\n仅在 Desktop 模式下可用。',
+      returns: '模板主题皮肤数组 SkinThemeInfo[]。',
+    },
+    'setTheme(themeId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '切换并持久化应用指定 themeId 的客户端主题皮肤，切换成功后会触发 clovernt:vas-theme-change 事件。\n仅在 Desktop 模式下可用。',
+      parameters: [
+        { name: 'themeId', description: '主题 ID 字符串（string），取自 getSystemThemes() 或 getTemplateThemes()。' },
+      ],
+      returns: '无返回值，切换完成时异步结束。',
+    },
+    'previewTheme(themeId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '临时预览指定 themeId 的客户端主题效果，不写入持久化设置。\n仅在 Desktop 模式下可用。',
+      parameters: [
+        { name: 'themeId', description: '待预览的主题 ID 字符串（string）。' },
+      ],
+      returns: '无返回值，预览生效时异步结束。',
+    },
+    'setCustomPrimaryColor(themeId, primaryColor)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '为支持改色的模板主题设置自定义十六进制主色调。\n仅在 Desktop 模式下可用。',
+      parameters: [
+        { name: 'themeId', description: '目标模板主题 ID 字符串（string）。' },
+        { name: 'primaryColor', description: 'CSS 十六进制颜色字符串（string，例如 "#5B8FF9"）。' },
+      ],
+      returns: '无返回值，设置完成时异步结束。',
+    },
+    'getThemeFromImage(imagePath)': {
+      type: 'Future<SkinThemeInfo>',
+      typeDescription: 'C++: Async::Future<SkinThemeInfo>\nTS:  Promise<SkinThemeInfo>',
+      description: '根据指定壁纸图片提取主色调并生成配套的主题配色信息。\n仅在 Desktop 模式下可用。',
+      parameters: [
+        { name: 'imagePath', description: '壁纸图片的本地文件路径、http(s):// URL 或 base64:// 字符串（string）。' },
+      ],
+      returns: '生成的图片主题信息 SkinThemeInfo。',
+    },
+    'getRecommendAioColors(baseColor, count?)': {
+      type: 'Future<std::vector<std::string>>',
+      typeDescription: 'C++: Async::Future<std::vector<std::string>>\nTS:  Promise<string[]>',
+      description: '根据给定的基准颜色计算推荐的聊天窗口（AIO）背景协调色板列表。\n仅在 Desktop 模式下可用。',
+      parameters: [
+        { name: 'baseColor', description: '基准十六进制颜色字符串（string，例如 "#3366FF"）。' },
+        { name: 'count', description: '返回的推荐颜色数量（int32_t，默认 5）。' },
+      ],
+      default: 'count = 5',
+      returns: '推荐的聊天窗口背景颜色字符串数组 string[]。',
+    },
+    'getRecommendBubbleColors(baseColor, count?)': {
+      type: 'Future<std::vector<std::string>>',
+      typeDescription: 'C++: Async::Future<std::vector<std::string>>\nTS:  Promise<string[]>',
+      description: '根据给定的基准颜色计算对比度清晰的推荐聊天气泡配色列表。\n仅在 Desktop 模式下可用。',
+      parameters: [
+        { name: 'baseColor', description: '基准十六进制颜色字符串（string，例如 "#3366FF"）。' },
+        { name: 'count', description: '返回的推荐颜色数量（int32_t，默认 5）。' },
+      ],
+      default: 'count = 5',
+      returns: '推荐的气泡颜色字符串数组 string[]。',
+    },
+  }}
+/>
+
+---
+
+## 群容量升级配额与群皮肤
+
+<TypeTable
+  id="nt-vas-group"
+  type={{
+    'getGroupUpgradeQuotas(forceRefresh?)': {
+      type: 'Future<GroupUpgradeQuotaInfo>',
+      typeDescription: 'C++: Async::Future<GroupUpgradeQuotaInfo>\nTS:  Promise<GroupUpgradeQuotaInfo>',
+      description: '查询当前账号享有的常规会员群容量升级配额与靓号专属群容量升级配额。',
+      parameters: [
+        { name: 'forceRefresh', description: '是否强制向服务端刷新配额余量（bool，默认 false）。' },
+      ],
+      default: 'forceRefresh = false',
+      returns: '群容量升级配额信息 GroupUpgradeQuotaInfo。',
+    },
+    'refreshGroupUpgradeQuotas()': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '刷新当前账号的群容量升级配额缓存。\n配额发生变化时会触发 clovernt:vas-group-quota-change 事件。',
+      returns: '无返回值，刷新完成时异步结束。',
+    },
+    'upgradeGroup(groupId, levelType)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '消耗当前账号的会员群升级名额，将自己担任群主的指定 QQ 群升级到更高的成员人数上限。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（int64_t，JS 可传 number 或 string，当前账号需为该群群主）。' },
+        { name: 'levelType', description: '升级档位类型值（int32_t，与 getGroupUpgradeQuotas 返回档位对应，例如 1 为千人群，2 为两千人群）。' },
+      ],
+      returns: '无返回值，升级完成时异步结束。',
+    },
+    'getGroupSkinInfo(groupId)': {
+      type: 'Future<GroupSkinInfo>',
+      typeDescription: 'C++: Async::Future<GroupSkinInfo>\nTS:  Promise<GroupSkinInfo>',
+      description: '查询指定 QQ 群配置的聊天窗口背景皮肤、公告看板皮肤与资料封面皮肤图片 URL 及更新时间戳。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '群皮肤信息 GroupSkinInfo。',
+    },
+  }}
+/>
+
+---
+
+## 数据结构（`VasTypes.hpp`）
+
+### `UserVasInfo`
+
+<StructTable
+  id="struct-user-vas-info"
+  name="UserVasInfo"
+  kind="struct"
+  summary={"用户的完整装扮与会员特权信息。"}
+  fields={{
+    uin: { type: 'int64_t（JS: bigint）', description: '用户数字 QQ 号。' },
+    uid: { type: 'string', description: '用户内部 UID 字符串。' },
+    vipFlag: { type: 'bool', description: '是否开通了普通 QQ 会员。' },
+    yearVipFlag: { type: 'bool', description: '是否为年费会员。' },
+    svipFlag: { type: 'bool', description: '是否开通了超级会员（SVIP）。' },
+    vipLevel: { type: 'int32_t（JS: number）', description: '会员等级数值。' },
+    bigClub: { type: 'bool', description: '是否开通了大会员（BigClub）。' },
+    bigClubLevel: { type: 'int32_t（JS: number）', description: '大会员等级数值。' },
+    nameplateVipType: { type: 'int32_t（JS: number）', description: '昵称右侧展示的会员铭牌类型码。' },
+    grayNameplateFlag: { type: 'int32_t（JS: number）', description: '铭牌置灰标志（非 0 表示铭牌已过期置灰）。' },
+    extendNameplateId: { type: 'int32_t（JS: number）', description: '扩展主题铭牌 ID。' },
+    diyFontId: { type: 'int32_t（JS: number）', description: 'DIY 手写或定制字体 ID。' },
+    vipStartFlag: { type: 'int32_t（JS: number）', description: '星耀会员标识。' },
+    diyNameplateIds: { type: 'int32_t[]', description: '轮播展示的 DIY 铭牌 ID 数组。' },
+    vipDataFlag: { type: 'int32_t（JS: number）', description: '扩展会员装扮数据（VasVipUserData）变更版本标识。' },
+    pendantId: { type: 'int64_t（JS: bigint）', description: '当前佩戴的头像挂件 ID，0 表示未佩戴。' },
+    pendantDiyId: { type: 'int32_t（JS: number）', description: 'DIY 贴纸头像挂件的子配置 ID。' },
+    faceId: { type: 'int32_t（JS: number）', description: '个性化商城头像 ID。' },
+    vipFont: { type: 'int32_t（JS: number）', description: '当前佩戴的会员字体 ID。' },
+    vipFontType: { type: 'int32_t（JS: number）', description: '会员字体类型编码。' },
+    magicFont: { type: 'int32_t（JS: number）', description: '魔法字体开启标志。' },
+    fontEffect: { type: 'int32_t（JS: number）', description: '字体动效 ID（例如放大、震动字效）。' },
+    newLoverDiamondFlag: { type: 'int32_t（JS: number）', description: '情侣特权标志。' },
+    superVipTemplateId: { type: 'int32_t（JS: number）', description: '超级会员个人资料卡模板 ID。' },
+    vipNameColorId: { type: 'int64_t（JS: bigint）', description: '会员炫彩昵称渐变色或红名色号 ID。' },
+    gameInfo: { type: 'VasGameInfo', description: '联动游戏名片与游戏段位铭牌信息。' },
+    privilegeIcon: { type: 'VasPrivilegeIconInfo', description: '资料卡上已点亮与未点亮的特权徽章图标信息。' },
+  }}
+/>
+
+### `VasGameInfo`
+
+<StructTable
+  id="struct-vas-game-info"
+  name="VasGameInfo"
+  kind="struct"
+  summary={"用户装扮信息中的游戏名片与游戏段位铭牌数据。"}
+  fields={{
+    gameCardId: { type: 'int64_t（JS: bigint）', description: '游戏联动资料卡 ID。' },
+    gameNameplateId: { type: 'int64_t（JS: bigint）', description: '游戏联动铭牌 ID。' },
+    gameLastLoginTime: { type: 'int64_t（JS: bigint）', description: '游戏最近登录时间（秒级 Unix 时间戳）。' },
+    gameRank: { type: 'int32_t（JS: number）', description: '游戏段位等级编码。' },
+    gameIconShowFlag: { type: 'bool', description: '是否公开展示游戏铭牌图标。' },
+  }}
+/>
+
+### `VasPrivilegeIconInfo`
+
+<StructTable
+  id="struct-vas-privilege-icon-info"
+  name="VasPrivilegeIconInfo"
+  kind="struct"
+  summary={"用户已点亮与未点亮的特权徽章图标集合。"}
+  fields={{
+    jumpUrl: { type: 'string', description: '特权徽章墙整体跳转链接。' },
+    openIconList: {
+      type: 'std::vector<VasPrivilegeIconItem>',
+      typeDescription: 'C++: std::vector<VasPrivilegeIconItem>\nTS:  VasPrivilegeIconItem[]',
+      description: '已点亮的特权徽章图标列表。',
+    },
+    closeIconList: {
+      type: 'std::vector<VasPrivilegeIconItem>',
+      typeDescription: 'C++: std::vector<VasPrivilegeIconItem>\nTS:  VasPrivilegeIconItem[]',
+      description: '未点亮或已过期的特权徽章图标列表。',
+    },
+  }}
+/>
+
+### `VasPrivilegeIconItem`
+
+<StructTable
+  id="struct-vas-privilege-icon-item"
+  name="VasPrivilegeIconItem"
+  kind="struct"
+  summary={"单个特权徽章图标条目。"}
+  fields={{
+    type: { type: 'int32_t（JS: number）', description: '特权业务类型编号。' },
+    level: { type: 'int32_t（JS: number）', description: '该项特权的等级。' },
+    flag: { type: 'int32_t（JS: number）', description: '特权附加属性位掩码。' },
+    isOfficial: { type: 'bool', description: '是否为官方认证类图标。' },
+    iconUrl: { type: 'string', description: '常规特权图标图片 URL。' },
+    deluxeIconUrl: { type: 'string', description: '豪华版或年费版特权图标图片 URL。' },
+    jumpUrl: { type: 'string', description: '点击该图标跳转的详情链接。' },
+  }}
+/>
+
+### `MessageVasInfo`
+
+<StructTable
+  id="struct-message-vas-info"
+  name="MessageVasInfo"
+  kind="struct"
+  summary={"单条聊天消息中记录的发送者当时佩戴的装扮信息（位于 MessageRecord::vasInfo 与 MessageEvent::vasInfo）。"}
+  fields={{
+    avatarId: { type: 'int32_t（JS: number）', description: '发送该消息时的个性化头像 ID。' },
+    pendantId: { type: 'int64_t（JS: bigint）', description: '发送该消息时的头像挂件 ID，0 表示未佩戴。' },
+    pendantDiyInfoId: { type: 'int32_t（JS: number）', description: '发送该消息时的 DIY 贴纸挂件配置 ID。' },
+    bubbleId: { type: 'int32_t（JS: number）', description: '该条消息使用的主聊天气泡 ID，可传给 getBubbleResource 获取气泡素材。' },
+    bubbleDiyTextId: { type: 'int32_t（JS: number）', description: '气泡自定义文字挂饰 ID。' },
+    subBubbleId: { type: 'int32_t（JS: number）', description: '组合套装中的子气泡 ID。' },
+    canConvertToText: { type: 'int32_t（JS: number）', description: '是否支持转换为纯文本显示的标志。' },
+    fontId: { type: 'int32_t（JS: number）', description: '该条消息使用的会员字体 ID。' },
+    subFontId: { type: 'int64_t（JS: bigint）', description: '子字体长整型标识。' },
+    diyFontCfgUpdateTime: { type: 'int64_t（JS: bigint）', description: 'DIY 字体配置更新时间戳。' },
+    diyFontImageId: { type: 'int32_t（JS: number）', description: 'DIY 字体字库贴图 ID。' },
+    magicFontType: { type: 'int32_t（JS: number）', description: '魔法字体类型码。' },
+    fontEffectId: { type: 'int32_t（JS: number）', description: '字体动效 ID。' },
+    msgVipType: { type: 'int32_t（JS: number）', description: '发消息时记录的发送者会员类型编码。' },
+    msgVipLevel: { type: 'int32_t（JS: number）', description: '发消息时记录的发送者会员等级。' },
+    msgBigClubFlag: { type: 'int32_t（JS: number）', description: '发消息时记录的发送者大会员标志。' },
+    msgBigClubLevel: { type: 'int32_t（JS: number）', description: '发消息时记录的发送者大会员等级。' },
+    grayNamePlate: { type: 'int32_t（JS: number）', description: '消息昵称旁铭牌置灰标志。' },
+    namePlateType: { type: 'int32_t（JS: number）', description: '消息昵称旁铭牌类型码。' },
+    vipStarFlag: { type: 'int32_t（JS: number）', description: '星耀会员标识。' },
+    namePlateId: { type: 'int32_t（JS: number）', description: '主铭牌 ID。' },
+    carouselNamePlateIds: { type: 'int32_t[]', description: '轮播展示的铭牌 ID 数组。' },
+    extendNamePlateId: { type: 'int32_t（JS: number）', description: '扩展铭牌 ID。' },
+    gameNamePlateId: { type: 'int32_t（JS: number）', description: '游戏段位铭牌 ID。' },
+    aioBadgeShowSwitch: { type: 'int32_t（JS: number）', description: '聊天窗口徽章展示开关状态。' },
+    iceBreakTemplateId: { type: 'int32_t（JS: number）', description: '破冰欢迎消息模板 ID。' },
+    isIceBreakMsg: { type: 'int32_t（JS: number）', description: '是否为破冰欢迎消息标志。' },
+  }}
+/>
+
+### `VasVipUserData`
+
+<StructTable
+  id="struct-vas-vip-user-data"
+  name="VasVipUserData"
+  kind="struct"
+  summary={"用户的扩展会员装扮详情。"}
+  fields={{
+    uin: { type: 'int64_t（JS: bigint）', description: '用户数字 QQ 号。' },
+    vipBitflag: { type: 'int64_t（JS: bigint）', description: '会员权益状态位掩码。' },
+    splendid: { type: 'VasVipSplendidInfo', description: '臻彩动态头像与臻彩资料卡状态。' },
+    nameplate: { type: 'VasVipNameplateInfo', description: '自定义或字母拼装铭牌详情。' },
+    colourNick: { type: 'VasVipColourNickInfo', description: '炫彩昵称装扮状态。' },
+    addon: { type: 'VasVipAddonInfo', description: '头像附加挂饰状态。' },
+    appIconId: { type: 'int32_t（JS: number）', description: '客户端个性桌面图标 ID。' },
+    loveChatFrameId: { type: 'int32_t（JS: number）', description: '情侣聊天边框装扮 ID。' },
+    loveGroupId: { type: 'int32_t（JS: number）', description: '情侣空间或关系组 ID。' },
+    faceMaskId: { type: 'int32_t（JS: number）', description: '头像蒙版特效 ID。' },
+    bigBadgeId: { type: 'int32_t（JS: number）', description: '大型荣誉徽章 ID。' },
+    numberItems: {
+      type: 'std::vector<VasVipNumberItem>',
+      typeDescription: 'C++: std::vector<VasVipNumberItem>\nTS:  VasVipNumberItem[]',
+      description: '限量编号或靓号铭牌条目列表。',
+    },
+  }}
+/>
+
+### `VasVipSplendidInfo`
+
+<StructTable
+  id="struct-vas-vip-splendid-info"
+  name="VasVipSplendidInfo"
+  kind="struct"
+  summary={"臻彩动态头像与资料卡装扮配置。"}
+  fields={{
+    isSplendidFace: { type: 'bool', description: '当前是否启用了臻彩头像。' },
+    faceItemId: { type: 'int64_t（JS: bigint）', description: '臻彩头像单品 ID。' },
+    cardItemId: { type: 'int64_t（JS: bigint）', description: '臻彩资料卡背景单品 ID。' },
+    avatarType: { type: 'int32_t（JS: number）', description: '臻彩头像资源类型编号。' },
+    nvalue: { type: 'int64_t（JS: bigint）', description: '臻彩编号或附加数值。' },
+    isGray: { type: 'bool', description: '装扮是否因特权过期而置灰。' },
+  }}
+/>
+
+### `VasVipNameplateInfo`
+
+<StructTable
+  id="struct-vas-vip-nameplate-info"
+  name="VasVipNameplateInfo"
+  kind="struct"
+  summary={"自定义或字母拼装铭牌详细配置。"}
+  fields={{
+    itemId: { type: 'int32_t（JS: number）', description: '铭牌单品 ID。' },
+    vipTypeId: { type: 'int32_t（JS: number）', description: '关联会员类型 ID。' },
+    pendantId: { type: 'int32_t（JS: number）', description: '铭牌附属角标挂饰 ID。' },
+    type: { type: 'int32_t（JS: number）', description: '铭牌样式类型编码。' },
+    content: { type: 'int32_t[]', description: '字母 DIY 铭牌中逐字符贴图的字符编号数组。' },
+    fgId: { type: 'int32_t（JS: number）', description: '铭牌前景特效层 ID。' },
+  }}
+/>
+
+### `VasVipColourNickInfo`
+
+<StructTable
+  id="struct-vas-vip-colour-nick-info"
+  name="VasVipColourNickInfo"
+  kind="struct"
+  summary={"炫彩昵称单品开关状态。"}
+  fields={{
+    itemId: { type: 'int32_t（JS: number）', description: '炫彩昵称单品 ID，0 表示未配置。' },
+    isClose: { type: 'bool', description: '用户是否主动关闭了炫彩昵称展示。' },
+  }}
+/>
+
+### `VasVipAddonInfo`
+
+<StructTable
+  id="struct-vas-vip-addon-info"
+  name="VasVipAddonInfo"
+  kind="struct"
+  summary={"头像附加挂饰单品开关状态。"}
+  fields={{
+    itemId: { type: 'int32_t（JS: number）', description: '附加挂饰单品 ID，0 表示未配置。' },
+    isClose: { type: 'bool', description: '用户是否主动关闭了该附加挂饰展示。' },
+  }}
+/>
+
+### `VasVipNumberItem`
+
+<StructTable
+  id="struct-vas-vip-number-item"
+  name="VasVipNumberItem"
+  kind="struct"
+  summary={"限量编号或靓号徽章条目。"}
+  fields={{
+    appId: { type: 'int32_t（JS: number）', description: '编号装扮所属业务应用 ID。' },
+    itemId: { type: 'int64_t（JS: bigint）', description: '装扮单品 ID。' },
+    numberItemId: { type: 'int64_t（JS: bigint）', description: '编号样式模板 ID。' },
+    numberIdx: { type: 'int32_t（JS: number）', description: '用户持有的具体限量编号序号。' },
+  }}
+/>
+
+### `AvatarPendantResourceInfo`
+
+<StructTable
+  id="struct-avatar-pendant-resource-info"
+  name="AvatarPendantResourceInfo"
+  kind="struct"
+  summary={"头像挂件的动静态图片链接与本地缓存文件路径。"}
+  fields={{
+    pendantId: { type: 'int64_t（JS: bigint）', description: '头像挂件 ID。' },
+    pendantDiyId: { type: 'int32_t（JS: number）', description: 'DIY 贴纸挂件子配置 ID。' },
+    staticUrl: { type: 'string', description: '静态 PNG 挂件图的 HTTPS 下载直链。' },
+    dynamicZipUrl: { type: 'string', description: '动态 APNG 帧序列 ZIP 包的 HTTPS 下载直链，纯静态挂件可能为空字符串 ""。' },
+    xydataUrl: { type: 'string', description: '挂件布局坐标配置脚本的 HTTPS 直链。' },
+    localStaticPath: { type: 'string', description: '已下载到本地的静态 PNG 文件路径，未下载时为空字符串 ""。' },
+    localDynamicZipPath: { type: 'string', description: '已下载到本地的动态 ZIP 包路径，未下载时为空字符串 ""。' },
+  }}
+/>
+
+### `BubbleResourceInfo`
+
+<StructTable
+  id="struct-bubble-resource-info"
+  name="BubbleResourceInfo"
+  kind="struct"
+  summary={"聊天气泡的配置 JSON、贴图资源包链接与本地缓存文件路径。"}
+  fields={{
+    bubbleId: { type: 'int32_t（JS: number）', description: '聊天气泡 ID。' },
+    configUrl: { type: 'string', description: '气泡九宫格拉伸边距与文字配色 config.json 下载直链。' },
+    staticZipUrl: { type: 'string', description: '气泡静态贴图压缩包下载直链。' },
+    dynamicZipUrl: { type: 'string', description: '气泡动态动画扩展包下载直链。' },
+    localConfigPath: { type: 'string', description: '本地 config.json 文件路径，未保存到本地文件时为空字符串 ""。' },
+    localStaticPath: { type: 'string', description: '本地静态贴图压缩包路径，未保存到本地文件时为空字符串 ""。' },
+    localDynamicPath: { type: 'string', description: '本地动态扩展压缩包路径，未保存到本地文件时为空字符串 ""。' },
+    configJson: { type: 'string', description: '已读取的 config.json 文本内容，未下载且无本地缓存时为空字符串 ""。' },
+  }}
+/>
+
+### `NameplateResourceInfo`
+
+<StructTable
+  id="struct-nameplate-resource-info"
+  name="NameplateResourceInfo"
+  kind="struct"
+  summary={"会员铭牌或自定义字母铭牌资源包信息。"}
+  fields={{
+    nameplateId: { type: 'int32_t（JS: number）', description: '铭牌 ID。' },
+    isAlphabetDiy: { type: 'bool', description: '是否为自定义字母拼装铭牌。' },
+    bid: { type: 'int64_t（JS: bigint）', description: '素材业务桶 ID（铭牌固定为 34）。' },
+    scid: { type: 'string', description: '解析使用的素材标识字符串。' },
+    zipUrl: { type: 'string', description: '铭牌动画资源 ZIP 包的 HTTPS 下载直链。' },
+    localPath: { type: 'string', description: '已下载到本地的 ZIP 包绝对路径，未下载时为空字符串 ""。' },
+  }}
+/>
+
+### `VasMaterialQueryItem`
+
+<StructTable
+  id="struct-vas-material-query-item"
+  name="VasMaterialQueryItem"
+  kind="struct"
+  summary={"通用装扮素材下载地址批量查询请求项。"}
+  fields={{
+    bid: { type: 'int64_t（JS: bigint）', description: '素材业务桶 ID（例如 2 为聊天气泡，4 为头像挂件，34 为铭牌）。' },
+    scid: { type: 'string', description: '素材唯一标识字符串。' },
+    curVersion: {
+      type: 'string',
+      typeDescription: 'C++: std::string\nTS:  string | undefined',
+      required: false,
+      default: '""',
+      description: '调用方当前持有的本地版本号，留空表示直接查询最新完整资源链接。',
+    },
+  }}
+/>
+
+### `VasMaterialUrlInfo`
+
+<StructTable
+  id="struct-vas-material-url-info"
+  name="VasMaterialUrlInfo"
+  kind="struct"
+  summary={"通用装扮素材的官方 CDN 下载地址解析结果。"}
+  fields={{
+    bid: { type: 'int64_t（JS: bigint）', description: '素材业务桶 ID。' },
+    scid: { type: 'string', description: '素材唯一标识字符串。' },
+    url: { type: 'string', description: '官方 CDN HTTPS 下载直链。' },
+    dstVersion: { type: 'string', description: '服务端最新素材版本号字符串。' },
+    fileSize: { type: 'int64_t（JS: bigint）', description: '素材文件字节大小。' },
+    code: { type: 'int32_t（JS: number）', description: '单项查询状态码，0 表示成功。' },
+  }}
+/>
+
+### `VasMaterialLocalInfo`
+
+<StructTable
+  id="struct-vas-material-local-info"
+  name="VasMaterialLocalInfo"
+  kind="struct"
+  summary={"通用装扮素材的本地缓存状态与路径信息。"}
+  fields={{
+    bid: { type: 'int64_t（JS: bigint）', description: '素材业务桶 ID。' },
+    scid: { type: 'string', description: '素材唯一标识字符串。' },
+    exists: { type: 'bool', description: '本地磁盘是否已存在有效的缓存文件。' },
+    localPath: { type: 'string', description: '本地缓存文件的绝对路径，文件不存在时为空字符串 ""。' },
+    url: { type: 'string', description: '下载或解析时关联的远程 CDN URL，仅查询本地且未触发下载时可能为空字符串 ""。' },
+  }}
+/>
+
+### `SelfVasSettings`
+
+<StructTable
+  id="struct-self-vas-settings"
+  name="SelfVasSettings"
+  kind="struct"
+  summary={"当前登录账号在本机保存的聊天气泡与字体设置。"}
+  fields={{
+    bubbleId: { type: 'int32_t（JS: number）', description: '当前选用的聊天气泡 ID，0 表示系统默认气泡。' },
+    personalizedBubbleEnabled: { type: 'bool', default: 'true', description: '是否启用多彩个性化气泡显示。' },
+    fontId: { type: 'int32_t（JS: number）', description: '当前选用的个性化字体 ID，0 表示系统默认字体。' },
+    useMyFontEnabled: { type: 'bool', default: 'true', description: '是否启用个性化聊天字体。' },
+    fontSize: { type: 'int32_t（JS: number）', description: '客户端聊天字号档位数值。' },
+  }}
+/>
+
+### `ZplanAvatarInfo`
+
+<StructTable
+  id="struct-zplan-avatar-info"
+  name="ZplanAvatarInfo"
+  kind="struct"
+  summary={"超级 QQ 秀（ZPlan）动态形象头像配置元数据。"}
+  fields={{
+    uin: { type: 'int64_t（JS: bigint）', description: '用户数字 QQ 号。' },
+    uid: { type: 'string', description: '用户内部 UID 字符串。' },
+    rawInfoJson: { type: 'string', description: '完整的超级 QQ 秀形象配置 JSON 字符串。' },
+  }}
+/>
+
+### `ProfileLikeResourceInfo`
+
+<StructTable
+  id="struct-profile-like-resource-info"
+  name="ProfileLikeResourceInfo"
+  kind="struct"
+  summary={"个人资料卡个性点赞特效资源描述。"}
+  fields={{
+    scid: { type: 'string', description: '点赞特效素材标识 scid。' },
+    dstVersion: { type: 'string', description: '服务端最新资源版本号。' },
+    url: { type: 'string', description: '特效动画包 CDN 下载直链。' },
+    updateRet: { type: 'int32_t（JS: number）', description: '资源查询结果状态码，0 表示成功。' },
+  }}
+/>
+
+### `SkinThemeInfo`
+
+<StructTable
+  id="struct-skin-theme-info"
+  name="SkinThemeInfo"
+  kind="struct"
+  summary={"桌面客户端主题皮肤描述信息。"}
+  fields={{
+    themeId: { type: 'string', description: '主题皮肤唯一标识字符串。' },
+    name: { type: 'string', description: '主题显示名称。' },
+    isDark: { type: 'bool', description: '该主题是否属于深色模式皮肤。' },
+    primaryColor: { type: 'string', description: '主题主色调十六进制颜色值。' },
+    resourcePath: { type: 'string', description: '主题资源包在本地磁盘上的目录路径。' },
+    previewUrl: { type: 'string', description: '主题预览缩略图 URL。' },
+    rawJson: { type: 'string', description: '完整的主题原始元数据 JSON 字符串。' },
+  }}
+/>
+
+### `SkinPackageInfo`
+
+<StructTable
+  id="struct-skin-package-info"
+  name="SkinPackageInfo"
+  kind="struct"
+  summary={"桌面客户端装扮套装主题包信息。"}
+  fields={{
+    packageId: { type: 'string', description: '主题套装包唯一标识字符串。' },
+    name: { type: 'string', description: '主题套装名称。' },
+    previewUrl: { type: 'string', description: '套装预览图 URL。' },
+    themes: {
+      type: 'std::vector<SkinThemeInfo>',
+      typeDescription: 'C++: std::vector<SkinThemeInfo>\nTS:  SkinThemeInfo[]',
+      description: '该套装内包含的浅色与深色主题皮肤列表。',
+    },
+    rawJson: { type: 'string', description: '完整的主题套装原始元数据 JSON 字符串。' },
+  }}
+/>
+
+### `GroupUpgradeQuotaInfo`
+
+<StructTable
+  id="struct-group-upgrade-quota-info"
+  name="GroupUpgradeQuotaInfo"
+  kind="struct"
+  summary={"当前账号持有的群容量升级资格汇总信息。"}
+  fields={{
+    quotas: {
+      type: 'std::vector<GroupUpgradeQuotaItem>',
+      typeDescription: 'C++: std::vector<GroupUpgradeQuotaItem>\nTS:  GroupUpgradeQuotaItem[]',
+      description: '常规会员与超级会员的千人群、两千人群升级配额列表。',
+    },
+    lhQuotas: {
+      type: 'std::vector<GroupUpgradeQuotaItem>',
+      typeDescription: 'C++: std::vector<GroupUpgradeQuotaItem>\nTS:  GroupUpgradeQuotaItem[]',
+      description: '靓号专属群容量升级配额列表。',
+    },
+  }}
+/>
+
+### `GroupUpgradeQuotaItem`
+
+<StructTable
+  id="struct-group-upgrade-quota-item"
+  name="GroupUpgradeQuotaItem"
+  kind="struct"
+  summary={"单项群容量升级档位配额卡片信息。"}
+  fields={{
+    name: { type: 'string', description: '升级档位名称（例如 "1000人群"、"2000人群"）。' },
+    desc: { type: 'string', description: '剩余可用名额与特权说明文案。' },
+    btnDesc: { type: 'string', description: '操作按钮展示文案。' },
+    link: { type: 'string', description: '关联活动或会员开通跳转链接。' },
+    memberCount: { type: 'int32_t（JS: number）', description: '该档位对应的目标群人数上限（例如 1000、2000、3000）。' },
+    toastMsg: { type: 'string', description: '不可升级时的提示语文本。' },
+    btnEnable: { type: 'bool', description: '当前账号是否还有剩余可用名额可升级。' },
+    vipIcon: { type: 'string', description: '该档位关联的会员等级角标图片 URL。' },
+  }}
+/>
+
+### `GroupSkinInfo`
+
+<StructTable
+  id="struct-group-skin-info"
+  name="GroupSkinInfo"
+  kind="struct"
+  summary={"QQ 群专属背景、公告看板与封面装扮皮肤信息。"}
+  fields={{
+    groupId: { type: 'int64_t（JS: bigint）', description: '群号。' },
+    aioSkinUrl: { type: 'string', description: '群聊天窗口（AIO）背景皮肤图片 URL，未配置时为空字符串 ""。' },
+    aioSkinTimestamp: { type: 'int64_t（JS: bigint）', description: '群聊天窗口背景皮肤最后更新时间戳。' },
+    boardSkinUrl: { type: 'string', description: '群公告看板皮肤图片 URL，未配置时为空字符串 ""。' },
+    boardSkinTimestamp: { type: 'int64_t（JS: bigint）', description: '群公告看板皮肤最后更新时间戳。' },
+    coverSkinUrl: { type: 'string', description: '群资料卡封面背景皮肤图片 URL，未配置时为空字符串 ""。' },
+    coverSkinTimestamp: { type: 'int64_t（JS: bigint）', description: '群资料卡封面背景皮肤最后更新时间戳。' },
+  }}
+/>

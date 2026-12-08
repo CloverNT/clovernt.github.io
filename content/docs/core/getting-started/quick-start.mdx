@@ -1,33 +1,30 @@
 ---
 title: 快速开始
-description: 做一个能跑起来的 Native 插件
+description: 从模板构建并部署第一个 Native 插件
 icon: Rocket
 ---
 
-走完此页的流程，你应该能获得一个能跑起来的，属于你自己的 Native 插件。
+## 环境准备
 
-## 准备
-
-- [装好桌面版 CloverCore](/docs/core/getting-started/installation)，或完成[无头模式安装与部署](/docs/core/getting-started/headless)
-- Clang 22+（Windows 上使用 clang-cl）
+- 已完成[桌面模式部署](/docs/core/getting-started/installation)或[无头模式部署](/docs/core/getting-started/headless)
+- Clang 22+（Windows 平台使用 `clang-cl`）
 - CMake 4.0+
-- Ninja，或者其他 CMake 支持的构建系统
+- Ninja（或其他 CMake 支持的构建生成器）
 
 <Callout type="warn">
-  标准库必须用 CloverNT 提供的 libc++，其他的标准库都不可以使用。
-  模板的 CMake 已经处理好了，原因见[工具链要求](/docs/core/getting-started/toolchain)。
+  C++ 标准库必须使用 CloverNT 提供的 `libc++`（ABI 命名空间 `__Cr`），不能混用 MSVC STL 或系统自带的 `libstdc++` 与 `libc++`。
+
+  官方模板的 `CMakeLists.txt` 已内置该配置，具体原因见[编译工具链](/docs/core/getting-started/toolchain)。
 </Callout>
 
-## 动手
+## 构建流程
 
 <Steps>
 <Step>
 
-### 用模板建仓库
+### 从模板创建项目
 
-在模板仓库页面点 **Use this template**，把新仓库克隆到本地。
-
-你需要关心的只有这些：
+使用官方 Native 插件模板创建仓库并克隆到本地，项目目录结构如下：
 
 <Files>
   <Folder name="NativePluginTemplate" defaultOpen>
@@ -42,7 +39,9 @@ icon: Rocket
 </Step>
 <Step>
 
-### 检查清单文件
+### 配置清单模板
+
+打开根目录下的 `clover.json.in`：
 
 ```json title="clover.json.in"
 {
@@ -54,36 +53,20 @@ icon: Rocket
   "platform": "@PLUGIN_PLATFORM@",
   "entry": "@PLUGIN_ENTRY@"
 }
-
 ```
 
-<Callout type="info">
-  完整的字段说明在 [clover.json 清单](/docs/core/plugins/manifest)。
-</Callout>
-
-其中 `platform` 和 `entry` 会被自动生成，不需要你费心。
-
-你可以改一下 `name`，`author` 和 `description`，体现一下这个插件是你写的。
-
-此处的 `name` 会被 CMake 解析，并作为此项目的名字和动态链接库的名字，不需要你再去手动更改。
-
-本文的演示内不更改这些字段，请读者留意。
-
+- `@PLUGIN_PLATFORM@` 与 `@PLUGIN_ENTRY@` 由 CMake 在构建阶段根据目标平台自动填入。
+- 按需修改 `name`、`author` 与 `description`。模板中的 CMake 脚本会自动读取 `name` 字段，将其作为 CMake 目标名称、输出目录名称与动态库文件名。
+- 完整字段说明见 [clover.json 清单](/docs/core/plugins/manifest)。
 
 </Step>
 <Step>
 
-### 看一眼插件类
+### 编写插件入口类
+
+查看 `src/main.cpp`：
 
 ```cpp title="src/main.cpp"
-// CloverNT Native 插件模板
-//
-// Native 插件是一个导出了 clovernt_plugin_load 的动态库。CloverCore 把它映射进 QQ 进程之后会调用这个函数，
-// 导出由文件末尾的 CloverNT_REGISTER_PLUGIN 生成，不需要手写。
-//
-// 继承 PluginBase 可以用 logger()、name()、directory() 这些访问器。
-// load() 和 unload() 不是虚函数：宏在编译期用 concept 检测它们，签名必须是 bool()。
-
 #include <string_view>
 
 #include <CloverNT/API/Events/BuiltInEvents.hpp>
@@ -99,18 +82,16 @@ namespace {
 
 class MyNativePlugin : public Plugin::PluginBase {
 public:
-    // 必须定义。返回 false 表示加载失败，框架会清掉这次加载里注册的监听器和 Hook。
+    // 必须定义，签名为 bool()。返回 false 时框架判定加载失败并自动清理本次注册的监听器与 Hook。
     bool load() {
         logger().info("loaded from {}", directory().string());
 
-        // 看一眼宿主进程。findModule() 不传名字就是主程序
+        // 查询宿主主程序模块基址与映像大小
         if (const auto host = Memory::findModule()) {
             logger().info("host module '{}' @ {:#x}, {} bytes", host->name(), host->base(), host->size());
         }
 
-        // 订阅内建事件。owner 默认是当前插件，卸载时框架也会自动移除这个监听器。
-        // EventBus::on 返回 RAII 的 ScopedSubscription：存成成员变量，或调用 detachToPlugin() 托管给插件生命周期。
-        // 回调可能在任意线程上执行，别在里面做耗时的事
+        // 订阅模块加载内建事件，返回值 ScopedSubscription 为 RAII 句柄
         auto sub = Event::EventBus::on<Event::Events::DllLoad>([this](const Event::DllLoadInfo& info) {
             if (std::string_view{info.baseName}.ends_with(".node")) {
                 logger().info("node addon loaded: {} ({} bytes)", info.baseName, info.imageSize);
@@ -124,8 +105,7 @@ public:
         return true;
     }
 
-    // 可选。只要定义了 unload()，这个插件就可以在运行时被卸载。
-    // 在这里释放你自己申请的东西（线程、文件、内存）。Hook 和监听器不用管，框架会处理
+    // 可选定义，签名为 bool()。定义该方法后插件支持运行时热卸载与热重载。
     bool unload() {
         mDllSub.unsubscribe();
         logger().info("unloaded");
@@ -141,53 +121,51 @@ private:
 CloverNT_REGISTER_PLUGIN(MyNativePlugin)
 ```
 
-它做了三件事：打日志、看一眼宿主进程、订阅 `Event::Events::DllLoad`（即 `clovernt:dll-load`）。
+关键约定如下：
 
-- `load()` 必须有，返回 `false` 表示加载失败。
-- `unload()` 可选，定义了它，插件才可以被热卸载和热重载。
-- `EventBus::on` 返回的 `ScopedSubscription` 是 RAII 句柄，析构时会自动退订，所以要存进成员变量（或者调用 `sub->detachToPlugin()` 把生命周期完全托管给当前插件，卸载时框架会自动按所有者清理）。
-
-`load` 和 `unload` 不是虚函数。它们是被注册宏在编译期按 concept 探测出来的，所以函数名和签名必须是 `bool load()` 这个样子。
-
-具体的细枝末节在 [开发 Native 插件](/docs/core/plugins/native) 里有讲。
+- `CloverNT_REGISTER_PLUGIN` 宏负责生成动态库导出函数 `clovernt_plugin_load`，并在编译期通过 concept 检查 `load()` 与 `unload()` 的函数签名（两者都不是虚函数，返回值必须为 `bool`）。
+- `load()` 为必填方法；`unload()` 为可选方法，只有定义了 `unload()` 的插件才支持运行时热卸载与热重载。
+- `EventBus::on` 返回 RAII 句柄 `ScopedSubscription`，析构时会自动取消订阅，需保存到插件成员变量中，或调用 `sub->detachToPlugin()` 交由框架在插件卸载时统一清理。详见 [Native 插件开发](/docs/core/plugins/native)。
 
 </Step>
 <Step>
 
-### 编译
+### 配置与编译
 
 ```bash
-# Windows（桌面模式默认 desktop；面向无头编译时添加 -D CLOVER_RUNTIME_MODE=headless）
+# Windows（默认 desktop 模式；构建无头插件时追加 -D CLOVER_RUNTIME_MODE=headless）
 cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang-cl -D CMAKE_CXX_COMPILER=clang-cl
 
-# Linux（桌面模式默认 desktop；面向无头编译时添加 -D CLOVER_RUNTIME_MODE=headless）
+# Linux（默认 desktop 模式；构建无头插件时追加 -D CLOVER_RUNTIME_MODE=headless）
 cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang-22 -D CMAKE_CXX_COMPILER=clang++-22
 
 cmake --build build
 ```
 
-第一次配置要两三分钟，它要拉取 CloverCore 和它的全部依赖（Alka、QQNT 的 V8 头文件、libc++ 等）。之后的构建都是增量的，改一个文件只要几秒。libc++ 和 QQNT SDK 缓存在用户目录里，换一个构建目录重新配置时不会再下载一遍，见[工具链要求](/docs/core/getting-started/toolchain#依赖)。
+首次配置时 CMake 会拉取 CloverCore 及相关依赖（`libc++`、QQNT SDK 或 `libnode`、Mortis、Alka）。
+
+`libc++` 与 SDK 预构建包会缓存到用户目录，后续新建其他构建目录时无需重复下载，缓存路径说明见[编译工具链](/docs/core/getting-started/toolchain#依赖)。
 
 <Callout type="warn">
-  `CMAKE_BUILD_TYPE` 要自己写上。模板没有设默认值，而 clang-cl 下 CMake 会把它默认成 `Debug`，得到的插件会链接调试用的运行库，和 Release 的 CloverCore 混用有崩溃的风险，见[开发 Native 插件](/docs/core/plugins/native#指定构建类型)。
+  请显式指定 `-D CMAKE_BUILD_TYPE=Release`。
+
+  在 `clang-cl` 环境下未指定时，CMake 会默认使用 `Debug` 并链接调试版运行库，与 Release 构建的 CloverCore 混用会导致加载失败或运行时崩溃，详见 [Native 插件开发](/docs/core/plugins/native#指定构建类型)。
 </Callout>
 
 <Callout type="info">
+  如果本地已有 CloverCore 源码目录，可通过 `FETCHCONTENT_SOURCE_DIR_CLOVERCORE` 直接复用本地目录，跳过远程克隆：
 
-如果你本地已经有 CloverCore 的源码，可以让它别再克隆：
-
-```bash
-cmake -S . -B build -G Ninja -D FETCHCONTENT_SOURCE_DIR_CLOVERCORE=/path/to/CloverCore ...
-```
-
+  ```bash
+  cmake -S . -B build -G Ninja -D FETCHCONTENT_SOURCE_DIR_CLOVERCORE=/path/to/CloverCore ...
+  ```
 </Callout>
 
 </Step>
 <Step>
 
-### 部署并运行
+### 部署与验证
 
-产物在 `build/dist/MyNativePlugin/`，里面已经是一个可以直接用的插件目录：
+编译产物位于 `build/dist/MyNativePlugin/`，已经是一个可直接部署的插件目录：
 
 <Files>
   <Folder name="MyNativePlugin" defaultOpen>
@@ -196,33 +174,29 @@ cmake -S . -B build -G Ninja -D FETCHCONTENT_SOURCE_DIR_CLOVERCORE=/path/to/Clov
   </Folder>
 </Files>
 
-把它整个复制到 CloverNT 的 `plugins/` 下。
-
-启动 CloverLoader，日志里会看到：
+将 `MyNativePlugin` 目录整体复制到 CloverNT 的 `plugins/` 目录下并启动 `CloverLoader`，日志中会输出：
 
 ```text
-[12:30:45.130 INF] [MyNativePlugin] loaded from <你的路径>/plugins/MyNativePlugin
-[12:30:45.130 INF] [MyNativePlugin] host module '<主程序>' @ <基址>, <大小> bytes
+[12:30:45.130 INF] [MyNativePlugin] loaded from <path>/plugins/MyNativePlugin
+[12:30:45.130 INF] [MyNativePlugin] host module '<host>' @ <base>, <size> bytes
 [12:30:45.130 INF] [CloverCore] Loaded MyNativePlugin v0.1.0
 ```
 
-之后 QQ 每加载一个 `.node` 模块，就会多一行 `node addon loaded: ...`。
+此后宿主每加载一个 `.node` 原生扩展，日志中都会打印一行 `node addon loaded: ...`。
 
 </Step>
 </Steps>
 
-## 自定义项目
+## 自定义构建配置
 
-模板里的 CMake 配置为了开箱即用，只做了很少了一部分工作，并且大概率是和你的想法不适配的。
+模板仓库仅包含基础的单目标构建脚本。
 
-你可以参阅 [开发 Native 插件](/docs/core/plugins/native#构建配置) 进行高级配置。
+如果需要添加第三方依赖、启用 V8 与 Node.js 符号兼容层或定制工程结构，请参阅 [Native 插件开发](/docs/core/plugins/native#构建配置)。
 
-## 跑通之后
-
-推荐看看这些：
+## 下一步
 
 <Cards>
-  <Card title="插件模型" href="/docs/core/plugins" description="native、js、mixed、raw 四种内建类型分别是什么。" />
-  <Card title="clover.json 清单" href="/docs/core/plugins/manifest" description="全部字段与校验规则。" />
-  <Card title="事件系统" href="/docs/core/guides/events" description="监听封包、模块加载这些内建事件。" />
+  <Card title="插件类型" href="/docs/core/plugins" description="了解 native、js、mixed、raw 四种内建插件类型的职责与加载方式。" />
+  <Card title="clover.json 清单" href="/docs/core/plugins/manifest" description="查阅 clover.json 全部字段定义与校验规则。" />
+  <Card title="事件系统" href="/docs/core/guides/events" description="订阅内建事件或在插件间发布自定义事件。" />
 </Cards>

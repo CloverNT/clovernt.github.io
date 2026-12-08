@@ -1,0 +1,313 @@
+---
+title: 插件上下文
+description: definePlugin 入口定义与 CloverContext 上下文接口参考
+icon: Package
+---
+
+主进程（及无头宿主）加载 JavaScript 插件时，会向插件入口传入 `CloverContext` 实例 `ctx`。
+
+通过 `ctx` 注册的事件监听、Bridge 端点、NT IPC 拦截器、窗口钩子、自定义 IPC 处理器、响应头拦截器、定时器和卸载回调都会记在当前插件（或 `mixed` 混合插件的子插件）名下，在插件卸载或热重载时自动清理。
+
+```ts title="src/main.ts"
+import { definePlugin } from '@clovernt/sdk';
+
+export default definePlugin({
+    onLoad(ctx) {
+        ctx.logger.info(`loaded ${ctx.name} in ${ctx.env.mode} mode`);
+    },
+});
+```
+
+## 插件入口定义
+
+`definePlugin` 与插件入口相关的类型定义如下。
+
+<TypeTable
+  type={{
+    'definePlugin(plugin)': {
+      type: '<T extends PluginDefinition>(plugin: T) => T',
+      description: '声明主进程插件入口并推导 ctx 的类型，运行时原样返回传入的对象或函数。',
+      parameters: [
+        { name: 'plugin', description: '对象钩子形式（PluginHooks）或单函数形式（PluginSetup）的插件入口定义。' },
+      ],
+      returns: '原样返回传入的 plugin。',
+    },
+    PluginHooks: {
+      type: '{ onLoad: (ctx: CloverContext) => unknown; onUnload?: () => unknown }',
+      description: '对象形式的插件生命周期钩子。\nonLoad 与 onUnload 均支持同步函数和 async 函数；返回的 Promise 被拒绝时会被框架捕获并记入错误日志。',
+    },
+    PluginSetup: {
+      type: '(ctx: CloverContext) => unknown | (() => unknown)',
+      description: '函数形式的插件入口，支持同步函数或 async 函数。\n如果返回了一个清理函数（或 Promise 解析出清理函数），框架会自动把它登记为卸载回调。',
+    },
+    PluginDefinition: {
+      type: 'PluginHooks | PluginSetup',
+      description: '插件入口联合类型，通常配合 export default 使用。',
+    },
+  }}
+/>
+
+## 托管清理函数（`Cleanup`）
+
+`ctx` 与渲染进程 Hook 接口中的订阅和注册方法统一返回 `Cleanup`（`type Cleanup = () => void`）：
+
+- **提前手动注销**：在插件运行期间（例如用户在设置页关闭了某项子功能开关时），可以直接调用返回的 `cleanup()` 立即移除对应的监听器或补丁，且重复调用是幂等安全的。
+- **卸载自动兜底**：即使不保存或未手动调用返回的 `cleanup()`，当插件被卸载或热重载时，框架也会自动按逆序清理该插件名下尚未释放的全部资源。
+
+## `CloverContext`
+
+插件主入口接收的上下文对象接口。
+
+### 身份、路径与环境属性
+
+<TypeTable
+  type={{
+    name: {
+      type: 'readonly string',
+      description: '当前插件名称，取自顶层 clover.json 的 name 字段。\nmixed 混合插件下的 JS 子插件同样拿到顶层插件名，不带 #unitId 后缀。',
+    },
+    version: {
+      type: 'readonly string',
+      description: 'CloverCore 版本号。',
+    },
+    loaderVersion: {
+      type: 'readonly string',
+      description: '底层加载器（CloverLoader 或无头宿主）版本号。',
+    },
+    qqVersion: {
+      type: 'readonly string',
+      description: '宿主 QQNT 版本号。',
+    },
+    coreDir: {
+      type: 'readonly string',
+      description: 'CloverCore 所在目录的绝对路径。',
+    },
+    pluginsDir: {
+      type: 'readonly string',
+      description: '插件根目录（plugins/）的绝对路径。\n当前插件的安装目录可以通过 path.join(ctx.pluginsDir, ctx.name)，或模块自身的 import.meta.dirname 与 __dirname 获取。',
+    },
+    configDir: {
+      type: 'readonly string',
+      description: '当前插件专属配置目录路径（<config_dir>/<name>）。',
+    },
+    dataDir: {
+      type: 'readonly string',
+      description: '当前插件专属数据目录路径（<data_dir>/<name>）。',
+    },
+    env: {
+      type: 'readonly HostEnvironment',
+      description: '宿主运行环境信息，包含 mode（"desktop" | "headless"）、hasUI、platform、arch 及各系统目录。',
+      typeDescriptionLink: '/docs/js-api/storage',
+    },
+    plugins: {
+      type: 'readonly PluginListing[]',
+      description: '当前已登记或已加载的 JavaScript 插件入口列表，每次访问都会读取最新状态。',
+    },
+  }}
+/>
+
+### 核心服务与方法
+
+<TypeTable
+  type={{
+    logger: {
+      type: 'readonly CloverLogger',
+      description: '已绑定当前插件名的日志器实例，不需要再调用 clovernt.log()。',
+    },
+    nt: {
+      type: 'readonly NtClientApi',
+      description: 'QQNT 业务客户端，桌面模式与无头模式通用。',
+      typeDescriptionLink: '/docs/nt-api',
+    },
+    ipc: {
+      type: 'readonly CloverIpcApi',
+      description: 'QQNT 业务 IPC 请求拦截（intercept）与内核下行推送拦截（onPush）接口。\n卸载时自动撤销；无头模式下安全变为空操作。',
+      typeDescriptionLink: '/docs/js-api/ipc-windows',
+    },
+    windows: {
+      type: 'readonly CloverWindowsApi',
+      description: 'Electron 窗口列表、按类别刷新、创建前参数修改（onBeforeCreate）与窗口生命周期追踪（onCreated）接口。\n卸载时自动撤销；无头模式下安全变为空操作。',
+      typeDescriptionLink: '/docs/js-api/ipc-windows',
+    },
+    events: {
+      type: 'readonly CloverEvents',
+      description: '事件总线接口。\n通过它注册的监听器记在当前插件（或 mixed 子插件）名下，卸载时自动移除。',
+      typeDescriptionLink: '/docs/js-api/events',
+    },
+    bridge: {
+      type: 'readonly Bridge',
+      description: '跨语言通信（Bridge）接口。\n通过它登记的暴露项、RPC 处理器、有界数据流与流订阅均记在当前插件（或 mixed 子插件）名下，卸载时自动移除。',
+      typeDescriptionLink: '/docs/js-api/bridge',
+    },
+    packet: {
+      type: 'readonly PacketApi',
+      description: '底层 SSO 网络包收发与安全锁状态查询接口。',
+      typeDescriptionLink: '/docs/js-api/packet',
+    },
+    storage: {
+      type: 'readonly PluginStorage',
+      description: '当前插件的持久化 JSON 键值存储（对应 <data_dir>/<name>/storage.json）。',
+      typeDescriptionLink: '/docs/js-api/storage',
+    },
+    'config<T>(defaults?)': {
+      type: '<T extends Record<string, unknown>>(defaults?: T) => TypedPluginConfig<T>',
+      description: '获取当前插件的 JSON 配置文件读写句柄（对应 <config_dir>/<name>/config.json）。\n传入 defaults 时，会自动为磁盘文件中缺失的键写入默认值。',
+      parameters: [
+        { name: 'defaults', description: '可选的默认配置对象。' },
+      ],
+      returns: '带泛型约束的配置句柄 TypedPluginConfig<T>。',
+    },
+    'onReady(fn)': {
+      type: '(fn: (event?: ReadyEvent) => unknown) => void',
+      description: '注册账号会话就绪回调。\n如果调用时账号已经在线就绪，会通过微任务立即调用 fn；否则单次监听 clovernt:ready 事件，并在插件提前卸载时自动取消监听。',
+      parameters: [
+        { name: 'fn', description: '会话就绪后执行的回调；由事件触发时接收 ReadyEvent 参数，已就绪微任务调用时参数为 undefined。' },
+      ],
+      returns: '无返回值。',
+    },
+  }}
+/>
+
+### Electron 集成（桌面模式）
+
+`ctx` 直接提供 `electron` 模块及几个自动清理的常用包装方法，无需手动 `require('electron')`。
+
+需要修改 QQ 窗口构造参数、按语义类别追踪窗口或拦截 QQNT 原生业务 IPC 时，建议优先使用高阶封装 [`ctx.windows` 与 `ctx.ipc`](/docs/js-api/ipc-windows)。
+
+在无头模式（`ctx.env.hasUI === false`）下，`electron` 会指向空实现模块（stub），导入和调用不会抛错，但涉及窗口或界面的操作不会生效。调用原生 `electron` 窗口和会话接口前应先判断 `ctx.env.hasUI`。
+
+<TypeTable
+  type={{
+    electron: {
+      type: 'readonly typeof import("electron")',
+      description: '完整的 Electron 模块。\n直接通过该原生对象注册的监听器不会在插件卸载时自动清理。',
+    },
+    'app.on(event, listener)': {
+      type: '(event: string, listener: (...args: any[]) => void) => Cleanup',
+      description: '监听 electron.app 事件，插件卸载时自动调用 removeListener，也可调用返回的 Cleanup 提前取消监听。',
+      parameters: [
+        { name: 'event', description: 'Electron app 事件名（如 "before-quit"、"browser-window-created"）。' },
+        { name: 'listener', description: '事件回调函数。' },
+      ],
+      returns: '用于提前移除该监听器的幂等清理函数 Cleanup。',
+    },
+    'ipcMain.on(channel, listener)': {
+      type: '(channel: string, listener: (...args: any[]) => void) => Cleanup',
+      description: '注册单向 IPC 消息监听器，对应 electron.ipcMain.on，插件卸载时自动移除。',
+      parameters: [
+        { name: 'channel', description: '自定义 IPC 通道名。' },
+        { name: 'listener', description: '接收 (event, ...args) 的监听函数。' },
+      ],
+      returns: '用于提前移除该监听器的幂等清理函数 Cleanup。',
+    },
+    'ipcMain.handle(channel, listener)': {
+      type: '(channel: string, listener: (...args: any[]) => unknown) => Cleanup',
+      description: '注册异步 IPC 请求处理器，对应 electron.ipcMain.handle，插件卸载时自动调用 removeHandler。\nElectron 要求同一通道名全局只能注册一个处理器。',
+      parameters: [
+        { name: 'channel', description: '自定义 IPC 通道名。' },
+        { name: 'listener', description: '接收 (event, ...args) 并返回结果或 Promise 的处理函数。' },
+      ],
+      returns: '用于提前注销该处理器的幂等清理函数 Cleanup。',
+    },
+    'onHeadersReceived(session, listener)': {
+      type: '(session: Session, listener: (details: OnHeadersReceivedListenerDetails, callback: (response: HeadersReceivedResponse) => void) => void) => Cleanup',
+      description: '在指定 Electron Session 上拦截 HTTP 响应头（例如调整 CSP），插件卸载或调用返回的 Cleanup 时只移除当前插件注册的那一项。',
+      parameters: [
+        { name: 'session', description: '目标 Electron Session 实例（如 ctx.electron.session.defaultSession）。' },
+        { name: 'listener', description: '接收响应详情 details 与回调 callback 的处理函数。' },
+      ],
+      returns: '用于提前移除该响应头拦截器的幂等清理函数 Cleanup。',
+    },
+  }}
+/>
+
+<Callout type="info">
+  CloverCore 对 `ctx.onHeadersReceived` 做了多路复用封装：多个插件可以同时在同一个 `session` 上注册监听器，框架按注册顺序依次传递前一个监听器返回的 `responseHeaders` 和 `statusLine`。任一监听器返回 `{ cancel: true }` 时会立即取消该请求。
+
+  另外，CloverCore 只校验自有内部通道的调用方来源，`ctx.ipcMain` 注册的自定义通道不会自动检查来源。
+
+  如果只允许 QQ 自身页面调用，请在处理器开头判断 `event.senderFrame?.origin === 'app://.'`。
+</Callout>
+
+### 定时器与卸载回调
+
+直接使用全局 `setInterval` 或 `setTimeout` 时，插件卸载后定时器仍会继续运行。插件内应始终使用 `ctx` 上的定时器方法。
+
+<TypeTable
+  type={{
+    'setTimeout(handler, ms?, ...args)': {
+      type: '(handler: (...args: any[]) => void, ms?: number, ...args: any[]) => NodeJS.Timeout',
+      description: '创建单次定时器，行为同全局 setTimeout，插件卸载时自动清除尚未触发的定时器。\n也可以在触发前传给全局 clearTimeout(timer) 提前取消。',
+      parameters: [
+        { name: 'handler', description: '到期执行的回调函数。' },
+        { name: 'ms', description: '延迟毫秒数，省略时为 0。' },
+        { name: '...args', description: '传给 handler 的附加参数。' },
+      ],
+      returns: 'Node.js 定时器句柄 NodeJS.Timeout。',
+    },
+    'setInterval(handler, ms?, ...args)': {
+      type: '(handler: (...args: any[]) => void, ms?: number, ...args: any[]) => NodeJS.Timeout',
+      description: '创建周期定时器，行为同全局 setInterval，插件卸载时自动清除。\n也可以传给全局 clearInterval(timer) 提前停止。',
+      parameters: [
+        { name: 'handler', description: '周期执行的回调函数。' },
+        { name: 'ms', description: '间隔毫秒数。' },
+        { name: '...args', description: '传给 handler 的附加参数。' },
+      ],
+      returns: 'Node.js 定时器句柄 NodeJS.Timeout。',
+    },
+    'onUnload(fn)': {
+      type: '(fn: () => void) => Cleanup',
+      description: '注册插件卸载时的清理回调，可多次调用。\n卸载时按注册的相反顺序（后注册的先执行）依次同步调用；单个回调抛错会被捕获记录，不会中断后续清理；传入 async 函数时不会等待其返回的 Promise。',
+      parameters: [
+        { name: 'fn', description: '无参清理函数。' },
+      ],
+      returns: '用于在卸载前取消登记该回调的幂等函数 Cleanup（仅移除登记，不执行 fn）。',
+    },
+  }}
+/>
+
+## 卸载之后的行为
+
+插件卸载完成后，`ctx` 的托管方法会按以下规则处理后续调用：
+
+- `ctx.ipc.intercept`、`ctx.ipc.onPush`、`ctx.windows.onBeforeCreate`、`ctx.windows.onCreated`、`ctx.app.on`、`ctx.ipcMain.on`、`ctx.ipcMain.handle`、`ctx.onHeadersReceived`、`ctx.setTimeout`、`ctx.setInterval`、`ctx.onReady` 和 `ctx.onUnload` 全部变为空操作，未及时取消的异步流程在卸载后执行到它们时不会报错，也不会再注册新的定时器或监听器。
+- 通过 `ctx.events`、`ctx.bridge`、`ctx.ipc` 与 `ctx.windows` 登记的事件监听器、暴露项、RPC 处理器、数据流、订阅和窗口钩子会在卸载时一并移除。
+- `ctx.events`、`ctx.bridge`、`ctx.packet`、`ctx.storage` 与 `ctx.logger` 对象本身仍可访问，但卸载完成后再新注册的项不会随本次卸载自动移除。
+
+## 示例
+
+```ts title="src/main.ts"
+import { definePlugin } from '@clovernt/sdk';
+
+export default definePlugin({
+    onLoad(ctx) {
+        const cfg = ctx.config({ heartbeatMs: 60_000 });
+
+        if (ctx.env.hasUI) {
+            ctx.ipcMain.handle('demo:ping', (event) => {
+                if (event.senderFrame?.origin !== 'app://.') {
+                    throw new Error('Untrusted origin');
+                }
+                return { plugin: ctx.name, mode: ctx.env.mode };
+            });
+
+            ctx.app.on('before-quit', () => {
+                ctx.logger.info('application quitting');
+            });
+        }
+
+        const heartbeat = ctx.setInterval(() => {
+            ctx.logger.debug('heartbeat tick');
+        }, cfg.get('heartbeatMs'));
+
+        ctx.onReady((ready) => {
+            ctx.logger.info(`session ready: uin=${ready?.uin ?? 'cached'}`);
+        });
+
+        ctx.onUnload(() => {
+            clearInterval(heartbeat);
+            ctx.logger.info('plugin unloaded');
+        });
+    },
+});
+```

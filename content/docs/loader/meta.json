@@ -1,7 +1,12 @@
 {
   "root": true,
   "title": "CloverLoader SDK",
-  "description": "底层加载器的公开 C 接口",
+  "description": "底层加载器运行时接口",
   "icon": "Cpu",
-  "pages": ["index", "integration", "reference"]
+  "pages": [
+    "index",
+    "integration",
+    "---头文件---",
+    "...reference"
+  ]
 }

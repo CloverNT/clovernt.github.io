@@ -1,0 +1,276 @@
+---
+title: 最近会话与表情
+description: 最近聊天会话管理、收藏与商城表情及图片文字识别接口
+icon: MessageCircle
+---
+
+```cpp title="C++ 引入"
+#include <CloverNT/API/Nt/Services/NtClient.hpp>
+#include <CloverNT/API/Nt/Services/FileAndUserServices.hpp>
+#include <CloverNT/API/Nt/Types/MediaAndSystemTypes.hpp>
+```
+
+```ts title="JavaScript / TypeScript 引入"
+import { emoji, recent } from 'clover:nt';
+```
+
+---
+
+## `RecentService`（`nt.recent`）
+
+通过 C++ 的 `CloverNT::Nt::client().recent()` 或 JS 的 `nt.recent` 查询最近聊天会话列表、修改会话置顶状态以及管理未读计数。
+
+<TypeTable
+  id="nt-recent-api"
+  type={{
+    'getList(count?)': {
+      type: 'Future<std::vector<RecentContactItem>>',
+      typeDescription: 'C++: Async::Future<std::vector<RecentContactItem>>\nTS:  Promise<RecentContactItem[]>',
+      description: '获取最近聊天会话列表。\n结果按置顶会话优先及最后一条消息的时间倒序排列，包含未读条数、置顶状态与最新消息摘要。',
+      parameters: [
+        { name: 'count', description: '最大返回的会话条数（int32_t，默认 100）。' },
+      ],
+      default: 'count = 100',
+      returns: '最近会话条目数组 RecentContactItem[]。',
+    },
+    'setPinned(peer, pinned)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将指定的群聊、好友私聊或临时会话置顶或取消置顶。\n置顶状态发生变化后会触发 clovernt:contact-pin-change 事件。',
+      parameters: [
+        { name: 'peer', description: '目标会话标识（Peer，包含 chatType 与 peerUid）。' },
+        { name: 'pinned', description: 'true 为置顶，false 为取消置顶（bool）。' },
+      ],
+      returns: '无返回值，设置完成时异步结束。',
+    },
+    'deleteRecentContact(peer)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '从最近会话列表中移除指定的会话入口。\n该操作只移除左侧最近会话列表中的显示项，不会删除历史聊天记录，也不会退出群聊或删除好友。',
+      parameters: [
+        { name: 'peer', description: '要从最近列表中移除的会话标识（Peer）。' },
+      ],
+      returns: '无返回值，移除完成时异步结束。',
+    },
+    'clearRecentContacts()': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '清空最近会话列表中的全部会话入口。',
+      returns: '无返回值，清空完成时异步结束。',
+    },
+    'markRead(peer)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将指定最近会话中的全部未读消息标记为已读，功能等同于 msg.markPeerRead(peer)。',
+      parameters: [
+        { name: 'peer', description: '目标会话标识（Peer）。' },
+      ],
+      returns: '无返回值，标记完成时异步结束。',
+    },
+    'getUnreadCount()': {
+      type: 'Future<std::int64_t>',
+      typeDescription: 'C++: Async::Future<std::int64_t>\nTS:  Promise<bigint>',
+      description: '获取当前登录账号在所有私聊与群聊会话中的未读消息总条数。',
+      returns: '全局未读消息总数（C++ 为 int64_t，JS 为 bigint）。',
+    },
+  }}
+/>
+
+---
+
+## `EmojiService`（`nt.emoji`）
+
+通过 C++ 的 `CloverNT::Nt::client().emoji()` 或 JS 的 `nt.emoji` 管理收藏自定义表情、系统基础表情、商城原创表情、群聊表情接龙，以及调用内置引擎执行图片文字识别（OCR）。
+
+<TypeTable
+  id="nt-emoji-api"
+  type={{
+    'getFavEmojis(count?)': {
+      type: 'Future<std::vector<CustomFaceInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<CustomFaceInfo>>\nTS:  Promise<CustomFaceInfo[]>',
+      description: '获取当前账号表情面板中收藏的自定义表情列表。',
+      parameters: [
+        { name: 'count', description: '最大获取条数（int32_t，默认 100）。' },
+      ],
+      default: 'count = 100',
+      returns: '收藏表情信息数组 CustomFaceInfo[]。',
+    },
+    'addFavEmoji(imageFile)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将指定图片添加到当前账号的收藏表情漫游库。',
+      parameters: [
+        { name: 'imageFile', description: '图片的本地文件路径、file:// URI、http(s):// URL 或 base64:// 字符串（string）。' },
+      ],
+      returns: '无返回值，添加完成时异步结束。',
+    },
+    'deleteFavEmojis(resIds)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '按资源 ID 列表从收藏表情库中批量删除自定义表情。',
+      parameters: [
+        { name: 'resIds', description: '待删除的资源 ID 数组（string[]），取自 getFavEmojis() 返回项的 CustomFaceInfo.resId。' },
+      ],
+      returns: '无返回值，删除完成时异步结束。',
+    },
+    'fetchSysEmojis()': {
+      type: 'Future<std::vector<BaseEmojiInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<BaseEmojiInfo>>\nTS:  Promise<BaseEmojiInfo[]>',
+      description: '获取客户端内置的全部系统表情与超级表情元数据列表。',
+      returns: '系统基础表情信息数组 BaseEmojiInfo[]。',
+    },
+    'downloadBaseEmoji(emojiId)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '下载指定系统表情的高清资源包并保存到本地文件。',
+      parameters: [
+        { name: 'emojiId', description: '系统表情 ID 字符串（string，例如 "14"、"318"）。' },
+      ],
+      returns: '下载完成的本地资源文件路径字符串。',
+    },
+    'fetchMarketFaceInfo(emojiId, key?, emojiPackageId?)': {
+      type: 'Future<MarketFaceDetail>',
+      typeDescription: 'C++: Async::Future<MarketFaceDetail>\nTS:  Promise<MarketFaceDetail>',
+      description: '获取商城原创表情（marketFace）的资源信息，并将图像下载解密后保存到本地文件。\n返回结果中的 path 字段指向已还原为标准 PNG 或 GIF 格式的可读图片文件。',
+      parameters: [
+        { name: 'emojiId', description: '商城表情的 32 位十六进制 ID（string）。' },
+        { name: 'key', description: '商城表情密钥（string，默认 ""，留空时自动查询）。' },
+        { name: 'emojiPackageId', description: '所属表情专辑包 ID（int32_t，默认 0）。' },
+      ],
+      default: 'key = "", emojiPackageId = 0',
+      returns: '商城表情详情 MarketFaceDetail。',
+    },
+    'ocrImage(imageFile)': {
+      type: 'Future<OcrResult>',
+      typeDescription: 'C++: Async::Future<OcrResult>\nTS:  Promise<OcrResult>',
+      description: '识别指定图片中的全部文字内容及逐行置信度。',
+      parameters: [
+        { name: 'imageFile', description: '图片的本地文件路径、file:// URI、http(s):// URL 或 base64:// 字符串（string）。' },
+      ],
+      returns: '图像文字识别结果 OcrResult。',
+    },
+    'joinDragonEmoji(peer, msgId, emojiId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '在群聊中参与指定消息发起的表情接龙。',
+      parameters: [
+        { name: 'peer', description: '目标群聊会话标识（Peer）。' },
+        { name: 'msgId', description: '发起接龙的群聊消息 msgId（string）。' },
+        { name: 'emojiId', description: '接龙使用的系统表情 ID（int32_t）。' },
+      ],
+      returns: '无返回值，发送完成时异步结束。',
+    },
+  }}
+/>
+
+---
+
+## 数据结构（`MediaAndSystemTypes.hpp`）
+
+### `RecentContactItem`
+
+<StructTable
+  id="struct-recent-contact-item"
+  name="RecentContactItem"
+  kind="struct"
+  summary={"最近聊天会话列表中的单个会话条目。"}
+  fields={{
+    contactId: { type: 'string', description: '最近会话项的唯一标识字符串。' },
+    chatType: { type: 'int32_t（JS: number）', description: '会话类型（例如 1 为私聊，2 为群聊，100 为群临时会话）。' },
+    peerUid: { type: 'string', description: '会话对端标识（私聊为用户 UID，群聊为群号字符串）。' },
+    peerUin: { type: 'int64_t（JS: bigint）', description: '会话对端数字号码（私聊为用户 QQ 号，群聊为群号）。' },
+    peerName: { type: 'string', description: '会话对端显示名称（用户昵称或群名称）。' },
+    remark: { type: 'string', description: '当前账号设置的备注名，未设置时为空字符串 ""。' },
+    msgId: { type: 'string', description: '该会话最新一条消息的 msgId。' },
+    msgTime: { type: 'int64_t（JS: bigint）', description: '该会话最新一条消息的时间（秒级 Unix 时间戳）。' },
+    unreadCount: { type: 'int64_t（JS: bigint）', description: '该会话当前的未读消息条数。' },
+    pinned: { type: 'bool', description: '该会话当前是否处于置顶状态。' },
+    summary: { type: 'string', description: '最新一条消息的纯文本预览摘要。' },
+  }}
+/>
+
+### `CustomFaceInfo`
+
+<StructTable
+  id="struct-custom-face-info"
+  name="CustomFaceInfo"
+  kind="struct"
+  summary={"收藏面板中的自定义表情条目信息。"}
+  fields={{
+    emojiId: { type: 'int32_t（JS: number）', description: '收藏表情序号 ID。' },
+    resId: { type: 'string', description: '收藏表情唯一资源 ID，可传入 deleteFavEmojis 删除该表情。' },
+    filePath: { type: 'string', description: '本地缓存图片路径，尚未保存到本地文件时可能为空字符串 ""。' },
+    url: { type: 'string', description: '漫游图片的远程下载 URL。' },
+    md5: { type: 'string', description: '图片文件的 32 位十六进制 MD5 摘要。' },
+    width: { type: 'int32_t（JS: number）', description: '图片像素宽度。' },
+    height: { type: 'int32_t（JS: number）', description: '图片像素高度。' },
+    isAnimated: { type: 'bool', description: '是否为 GIF 或 APNG 动态图片。' },
+    packageId: { type: 'int32_t（JS: number）', description: '关联表情包 ID，普通自定义图片通常为 0。' },
+  }}
+/>
+
+### `BaseEmojiInfo`
+
+<StructTable
+  id="struct-base-emoji-info"
+  name="BaseEmojiInfo"
+  kind="struct"
+  summary={"客户端内置的系统表情元数据。"}
+  fields={{
+    emojiId: { type: 'string', description: '系统表情 ID 字符串（例如 "14"）。' },
+    emojiName: { type: 'string', description: '表情中文名称或转义文本（例如 "/微笑"）。' },
+    qzoneCode: { type: 'string', description: '空间富文本表情转义编码。' },
+    pngPath: { type: 'string', description: '静态 PNG 资源本地路径。' },
+    apngPath: { type: 'string', description: '动态 APNG 资源本地路径。' },
+    lottiePath: { type: 'string', description: '超级表情 Lottie 矢量动画 JSON 本地路径。' },
+  }}
+/>
+
+### `MarketFaceDetail`
+
+<StructTable
+  id="struct-market-face-detail"
+  name="MarketFaceDetail"
+  kind="struct"
+  summary={"商城原创表情详情与已解密的本地图片路径。"}
+  fields={{
+    emojiId: { type: 'string', description: '商城表情的 32 位十六进制 ID。' },
+    emojiPackageId: { type: 'int32_t（JS: number）', description: '所属商城表情专辑包 ID。' },
+    key: { type: 'string', description: '商城表情密钥字符串。' },
+    faceName: { type: 'string', description: '表情展示含义文本（例如 "[开心]"）。' },
+    width: { type: 'int32_t（JS: number）', default: '200', description: '图像像素宽度。' },
+    height: { type: 'int32_t（JS: number）', default: '200', description: '图像像素高度。' },
+    path: { type: 'string', description: '已解密还原为标准 PNG 或 GIF 格式的本地图片绝对路径。' },
+    url: { type: 'string', description: '官方 CDN 预览图片直链。' },
+  }}
+/>
+
+### `OcrResult`
+
+<StructTable
+  id="struct-ocr-result"
+  name="OcrResult"
+  kind="struct"
+  summary={"图片文字识别（OCR）完整结果。"}
+  fields={{
+    fullText: { type: 'string', description: '按行顺序拼接后的识别全文文本。' },
+    detections: {
+      type: 'std::vector<OcrTextDetection>',
+      typeDescription: 'C++: std::vector<OcrTextDetection>\nTS:  OcrTextDetection[]',
+      description: '逐行文本检测结果列表。',
+    },
+  }}
+/>
+
+### `OcrTextDetection`
+
+<StructTable
+  id="struct-ocr-text-detection"
+  name="OcrTextDetection"
+  kind="struct"
+  summary={"图片文字识别（OCR）单行检测条目。"}
+  fields={{
+    text: { type: 'string', description: '识别出的单行文本内容。' },
+    confidence: { type: 'int32_t（JS: number）', description: '识别置信度百分比整数。' },
+  }}
+/>

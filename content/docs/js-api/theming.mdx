@@ -1,0 +1,399 @@
+---
+title: 界面样式与主题
+description: 设置面板 CSS 变量、类名约定、自定义容器挂载与设置入口接管参考
+icon: Palette
+---
+
+要让 CloverNT 设置页面配合自定义主题，按改动范围从小到大有三种做法：
+
+1. **覆盖样式**：保留 CloverNT 原有页面，用 CSS 覆盖它的自定义变量和公开类名。
+2. **挂载到自定义容器**：调用 `cloverntRenderer.ui.mount(container, options?)`，在任意 QQ 窗口里把 CloverNT 面板嵌进你自己的容器中。
+3. **接管设置入口**：调用 `cloverntRenderer.ui.setHost(host, options?)`，撤下 QQ 设置窗口里的默认 CloverNT 入口，改由主题自己的界面打开和展示。
+
+本页涉及的接口只在来源为 `app://.` 的 QQ 顶层渲染进程页面（`rendererEntry`）中可用。需要展示安全锁开关与开发者选项时，直接挂载或打开内建的 `"developer"` 页面即可。
+
+## CSS 自定义变量
+
+CloverNT 的样式表是 `<style id="clovernt-ui-styles">`，在打开 QQ 设置窗口或第一次调用 `ui.mount()` 时插入 `<head>`。
+
+这些变量声明在零特异性的 `:where(:root)` 与 `:where(body)` 上，主题用任意常规选择器都能覆盖：
+
+```css
+body {
+    --clovernt-radius-card: 6px;
+    --clovernt-card-padding: 14px;
+}
+
+body[q-theme="dark"] {
+    --clovernt-ok-bg: rgba(21, 209, 115, 0.22);
+}
+```
+
+面板使用的全部 CSS 变量如下。
+
+<TypeTable
+  type={{
+    '--clovernt-radius-card': {
+      type: 'CSS <length>',
+      default: '8px',
+      description: '卡片、整块提示框、空状态、总览页插件格子与插件列表项的圆角。',
+    },
+    '--clovernt-radius-control': {
+      type: 'CSS <length>',
+      default: '4px',
+      description: '输入框、下拉菜单项与提示框关闭按钮的圆角。',
+    },
+    '--clovernt-radius-pill': {
+      type: 'CSS <length>',
+      default: '16px',
+      description: '筛选胶囊按钮与下拉选择框的圆角。',
+    },
+    '--clovernt-radius-menu': {
+      type: 'CSS <length>',
+      default: '8px',
+      description: '下拉弹出菜单外框圆角。',
+    },
+    '--clovernt-page-padding': {
+      type: 'CSS padding',
+      default: '16px 20px 20px',
+      description: '页面根节点（.clovernt-page）的内边距。',
+    },
+    '--clovernt-group-gap': {
+      type: 'CSS <length>',
+      default: '16px',
+      description: '相邻设置分组之间的垂直间距。',
+    },
+    '--clovernt-card-padding': {
+      type: 'CSS <length>',
+      default: '16px',
+      description: '卡片左右内边距；分组标题、分组底部说明与导航行分隔线都跟随它对齐。',
+    },
+    '--clovernt-row-padding': {
+      type: 'CSS <length>',
+      default: '12px',
+      description: '卡片内设置行的上下内边距。',
+    },
+    '--clovernt-text-title': {
+      type: 'CSS <length>',
+      default: '16px',
+      description: '主标题字号。',
+    },
+    '--clovernt-text-body': {
+      type: 'CSS <length>',
+      default: '14px',
+      description: '正文、分组标题与设置行标题字号。',
+    },
+    '--clovernt-text-small': {
+      type: 'CSS <length>',
+      default: '13px',
+      description: '次级文本字号。',
+    },
+    '--clovernt-text-caption': {
+      type: 'CSS <length>',
+      default: '12px',
+      description: '辅助说明、标签、输入框与状态文字字号。',
+    },
+    '--clovernt-ok-bg': {
+      type: 'CSS <color>',
+      default: '亮色 rgba(21, 209, 115, 0.12)，暗色 rgba(21, 209, 115, 0.16)',
+      description: '正常与成功状态标签底色（暗色值声明在 body[q-theme="dark"] 上）。',
+    },
+    '--clovernt-warn-bg': {
+      type: 'CSS <color>',
+      default: '亮色 rgba(255, 179, 0, 0.18)，暗色 rgba(255, 179, 0, 0.16)',
+      description: '警告状态标签与警告提示框底色。',
+    },
+    '--clovernt-error-bg': {
+      type: 'CSS <color>',
+      default: '亮色 rgba(247, 76, 48, 0.1)，暗色 rgba(247, 76, 48, 0.16)',
+      description: '错误状态标签与错误提示框底色。',
+    },
+    '--clovernt-mixed-bg': {
+      type: 'CSS <color>',
+      default: '亮色 rgba(0, 184, 212, 0.13)，暗色 rgba(38, 198, 218, 0.18)',
+      description: '混合插件（mixed）标签与默认图标底色。',
+    },
+    '--clovernt-mixed-fg': {
+      type: 'CSS <color>',
+      default: '亮色 #008394，暗色 #4dd0e1',
+      description: '混合插件（mixed）标签与默认图标文字颜色。',
+    },
+  }}
+/>
+
+文字、背景、边框与主题色直接复用 QQ 自身的 CSS 变量（例如 `--text_primary`、`--text_secondary`、`--fill_light_primary`、`--bg_middle_light`、`--border_standard`、`--brand_standard` 与 `--overlay_hover`）。
+
+主题修改这些 QQ 原生变量时，CloverNT 页面会自动跟着变。
+
+## 类名与 DOM 属性
+
+### 公开类名
+
+<TypeTable
+  type={{
+    'clovernt-panel': {
+      type: 'CSS class',
+      description: '设置面板根节点。',
+    },
+    'clovernt-page': {
+      type: 'CSS class',
+      description: '当前显示页面的根节点（带 data-clovernt-page 属性）。',
+    },
+    'clovernt-pagehead': {
+      type: 'CSS class',
+      description: '插件自定义设置页顶部的说明栏，包含 __desc 说明与 __owner 来源插件名。',
+    },
+    'clovernt-group': {
+      type: 'CSS class',
+      description: '设置分组：顶部 __head（含 __title、__extra、__action），中间一张 clovernt-card，底部可选 __note。',
+    },
+    'clovernt-card': {
+      type: 'CSS class',
+      description: '圆角卡片容器，内部排列多行设置项。',
+    },
+    'clovernt-row': {
+      type: 'CSS class',
+      description: '单行设置项：包含 __lead、__main（含 __title、__tip）与 __tail；可点击进入下一级的导航行额外带有 clovernt-row--nav。',
+    },
+    'clovernt-input / clovernt-select': {
+      type: 'CSS class',
+      description: '文本输入框与原生下拉选择框。',
+    },
+    'clovernt-dropdown / clovernt-menu': {
+      type: 'CSS class',
+      description: '自定义胶囊下拉框与它弹出的菜单列表（菜单项为 clovernt-menu__item，选中项带 is-selected）。',
+    },
+    'clovernt-chip': {
+      type: 'CSS class',
+      description: '筛选与特性开关使用的胶囊小按钮，选中时带 is-active。',
+    },
+    'clovernt-alert': {
+      type: 'CSS class',
+      description: '提示条；整块宽度的提示带 clovernt-alert--block，警告与错误状态分别带 is-warn、is-error。',
+    },
+    'clovernt-empty': {
+      type: 'CSS class',
+      description: '空状态与错误占位块（包含 __icon、__title、__desc、__detail、__actions）。',
+    },
+    'clovernt-tag': {
+      type: 'CSS class',
+      description: '状态与类型标签（状态修饰类包括 --ok、--warn、--error、--mixed）。',
+    },
+    'clovernt-avatar': {
+      type: 'CSS class',
+      description: '插件列表图标容器（按插件类型带 --native、--js、--mixed、--external，有自定义图标时带 has-logo）。',
+    },
+    'clovernt-icon-btn': {
+      type: 'CSS class',
+      description: '28x28 透明背景图标按钮（旋转动画态带 is-spinning）。',
+    },
+    'clovernt-plugin-cell / clovernt-plugin-item': {
+      type: 'CSS class',
+      description: '总览页里的插件格子，以及插件管理页里的单个插件条目（带 data-plugin="<插件限定ID>" 属性）。',
+    },
+    'clovernt-nav-item / clovernt-nav-divider / clovernt-setting-title / clovernt-host-wrapper': {
+      type: 'CSS class',
+      description: 'CloverNT 插入 QQ 设置窗口的左侧导航项、导航分隔线、顶部标题栏与内容宿主区。',
+    },
+    'clovernt-about': {
+      type: 'CSS class',
+      description: '关于页根节点；挂载期间 QQ 原生关于页父容器带有 clovernt-about-mounted 类名。',
+    },
+  }}
+/>
+
+### 页面属性与样式覆盖规则
+
+每个页面的 `.clovernt-page` 根节点都带有 `data-clovernt-page` 属性，取值为 `"overview"`、`"plugins"`、`"fonts"`、`"developer"` 或 `"page"`。
+
+插件注册的自定义设置页还会多带一个 `data-clovernt-page-id`，值为该页面的 `id`：
+
+```css
+[data-clovernt-page="plugins"] .clovernt-plugin-item {
+    padding-block: 8px;
+}
+
+[data-clovernt-page-id="echo-bot:general"] .clovernt-card {
+    border: 1px solid var(--border_standard);
+}
+```
+
+覆盖 CloverNT 类名时需注意以下 CSS 规则：
+
+- QQ 自带一份未放入 `@layer` 的全局重置样式，如果 CloverNT 样式放进 cascade layer 就会在优先级上全部输给全局重置，因此 `<style id="clovernt-ui-styles">` 同样采用普通非分层规则。
+- `<style id="clovernt-ui-styles">` 可能在首次打开面板时才插入 `<head>`，顺序晚于主题自己的样式表。
+  覆盖具体类名时建议多加一层父选择器提升特异性（例如 `.clovernt-panel .clovernt-card`）；能改 CSS 变量解决的优先改变量。
+- `[data-clovernt-hidden]` 与 `.clovernt-panel [hidden]` 使用了 `!important` 来控制元素显隐，不要覆盖这两条规则。
+
+## 在自定义容器中显示面板（`ui.mount`）
+
+`cloverntRenderer.ui.mount(container, options?)` 可以把 CloverNT 设置面板挂载进任意 QQ 窗口的自定义 DOM 容器中，并返回一个面板控制句柄。
+
+`container` 同时作为面板的滚动容器，需要由调用方设置好高度与 `overflow-y: auto`。
+
+面板内部不带顶部标题栏和返回按钮，由调用方根据句柄的 `title`、`canGoBack` 和 `back()` 自行绘制外壳。
+
+```ts
+import { cloverntRenderer } from '@clovernt/sdk';
+
+const panel = cloverntRenderer.ui.mount(container, { route: 'plugins' });
+```
+
+### `mount` 与 `CloverMountOptions`
+
+<TypeTable
+  type={{
+    'cloverntRenderer.ui.mount(container, options?)': {
+      type: '(container: HTMLElement, options?: CloverMountOptions) => CloverPanelHandle',
+      description: '将 CloverNT 设置面板挂载到指定 DOM 元素内，并返回控制句柄。',
+      parameters: [
+        { name: 'container', description: '用来挂载面板的 HTMLElement 滚动容器；传入非 HTMLElement 时抛出 TypeError。' },
+        { name: 'options', description: '可选配置 { route?: string }，route 取值规则与 ui.openSettings(target) 一致，默认 "overview"；route 不是字符串时抛出 TypeError。' },
+      ],
+      returns: '用于读取标题、控制页面跳转与销毁面板的 CloverPanelHandle。',
+    },
+  }}
+/>
+
+### `CloverPanelHandle`
+
+已挂载面板实例的控制句柄接口。
+
+<TypeTable
+  type={{
+    title: {
+      type: 'readonly string',
+      description: '当前显示页面的标题。',
+    },
+    canGoBack: {
+      type: 'readonly boolean',
+      description: '当前页面下方是否还有上一级页面；为 true 时外壳应显示返回按钮。',
+    },
+    route: {
+      type: 'readonly string',
+      description: '当前显示页面的路由标识（"overview"、"plugins"、"fonts"、"developer" 或自定义页面 id）。',
+    },
+    'back()': {
+      type: '() => void',
+      description: '关闭当前顶层子页面，退回上一页并恢复之前的滚动位置。',
+      returns: '无返回值。',
+    },
+    'navigate(target)': {
+      type: '(target: string) => void',
+      description: '切换到另一个目标页面，目标匹配规则与 ui.openSettings 一致。',
+      parameters: [
+        { name: 'target', description: '内建路由名称、自定义页面 id 或插件名称。' },
+      ],
+      returns: '无返回值。',
+    },
+    'onChange(listener)': {
+      type: '(listener: () => void) => () => void',
+      description: '监听面板内显示页面或标题的变化。',
+      parameters: [
+        { name: 'listener', description: '页面切换后调用的回调函数。' },
+      ],
+      returns: '用于取消监听的函数 () => void。',
+    },
+    'dispose()': {
+      type: '() => void',
+      description: '将面板从容器中移除并取消全部数据监听。\n销毁后再调用 back() 或 navigate() 不会产生任何效果。',
+      returns: '无返回值。',
+    },
+  }}
+/>
+
+## 接管设置入口（`ui.setHost`）
+
+`cloverntRenderer.ui.setHost(host, options?)` 用于让自定义主题接管当前窗口的 CloverNT 设置入口。
+
+调用之后会发生以下变化：
+
+- QQ 设置窗口左侧导航栏中的 CloverNT 入口、所有设为 `placement: "sidebar"` 的插件侧边栏入口、CloverNT 标题栏和内容区全部撤下，QQ 原有设置页照常工作。
+- 调用 `cloverntRenderer.ui.openSettings(target)`（即 `ui.openSettings(target)`）时，改为调用 `host.open(target)` 并返回 `true`。
+  在调用 `setHost` 之前已经请求过的跳转目标，也会在注册宿主时立即传给 `host.open(target)`。
+- 侧边栏插件页（`placement: "sidebar"`）改由主题自行展示：可通过 `ui.getSettingsPages()` 与 `ui.onSettingsPagesChange()` 获取列表，再用页面 `id` 挂载。
+- 调用 `cloverntRenderer.ui.setHost(null)` 可以解除接管，把 CloverNT 入口交还给 QQ 设置窗口。
+
+<TypeTable
+  type={{
+    'cloverntRenderer.ui.setHost(host, options?)': {
+      type: '(host: CloverSettingsHost | null, options?: CloverHostOptions) => void',
+      description: '设置或清除当前窗口的自定义 CloverNT 设置宿主。\n只影响当前调用窗口，后设置的宿主会覆盖先设置的宿主。',
+      parameters: [
+        { name: 'host', description: '带有 open(target: string) 方法的宿主对象，或传 null 恢复默认 QQ 设置窗口入口；传入其他值时抛出 TypeError。' },
+        { name: 'options', description: '可选配置 CloverHostOptions；options.about 不是布尔值时抛出 TypeError。' },
+      ],
+      returns: '无返回值。',
+    },
+    CloverSettingsHost: {
+      type: '{ open: (target: string) => void }',
+      description: '自定义设置宿主接口，target 为要打开的目标路由字符串（默认为 "overview"）。',
+    },
+    CloverHostOptions: {
+      type: '{ about?: boolean }',
+      description: '宿主接管选项。about 默认为 true（保留 CloverNT 替换后的「关于 QQ」页）；设为 false 时恢复 QQ 原生关于页。',
+    },
+  }}
+/>
+
+<Callout type="warn">
+  开发者模式需要在 CloverNT 的「关于 QQ」页中连续点击版本号才能开启。
+
+  如果传入了 `{ about: false }` 恢复原生关于页，尚未开启开发者模式的用户将无法通过界面开启开发者选项。
+</Callout>
+
+## 示例
+
+接管设置入口，在一个自定义浮层中挂载 CloverNT 面板并自行绘制顶部标题栏：
+
+```ts title="src/renderer.ts"
+import { cloverntRenderer, type CloverPanelHandle } from '@clovernt/sdk';
+
+const { ui } = cloverntRenderer;
+
+const overlay = document.createElement('div');
+overlay.className = 'theme-clover-modal';
+overlay.innerHTML = `
+  <header class="theme-clover-modal__bar">
+    <button type="button" class="theme-back">返回</button>
+    <h2 class="theme-title"></h2>
+    <button type="button" class="theme-close">关闭</button>
+  </header>
+  <main class="theme-clover-modal__body" style="height: 520px; overflow-y: auto;"></main>
+`;
+
+const backBtn = overlay.querySelector<HTMLButtonElement>('.theme-back')!;
+const closeBtn = overlay.querySelector<HTMLButtonElement>('.theme-close')!;
+const titleEl = overlay.querySelector<HTMLElement>('.theme-title')!;
+const bodyEl = overlay.querySelector<HTMLElement>('.theme-clover-modal__body')!;
+
+let panel: CloverPanelHandle | undefined;
+let stopWatch: (() => void) | undefined;
+
+function syncHeader() {
+    titleEl.textContent = panel?.title ?? '';
+    backBtn.hidden = !panel?.canGoBack;
+}
+
+backBtn.onclick = () => panel?.back();
+closeBtn.onclick = () => {
+    stopWatch?.();
+    stopWatch = undefined;
+    panel?.dispose();
+    panel = undefined;
+    overlay.remove();
+};
+
+ui.setHost({
+    open(target) {
+        if (panel) {
+            panel.navigate(target);
+        } else {
+            document.body.append(overlay);
+            panel = ui.mount(bodyEl, { route: target });
+            stopWatch = panel.onChange(syncHeader);
+        }
+        syncHeader();
+    },
+});
+```

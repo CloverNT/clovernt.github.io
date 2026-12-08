@@ -1,87 +1,69 @@
 ---
-title: 挂钩函数
-description: 用 Inline Hook 与 Import Hook 改写程序的行为
+title: 函数 Hook
+description: 使用 Inline Hook 与 Import Hook 拦截和修改原生函数行为
 icon: Zap
 ---
 
-Hook 一直是兵家必争之地，所以了解它很重要。
+Native 插件可通过 `<CloverNT/API/Memory/Hook.hpp>` 安装类型安全的 Inline Hook 与 Import Hook（导入表 Hook）：
 
-下文会介绍 CloverCore 主要支持的两种 Hook，并教你怎么使用。
-
-但是首先，你得先引入这个头文件：
-
-```cpp title="引入"
+```cpp
 #include <CloverNT/API/Memory/Hook.hpp>
 ```
 
-## 两种 Hook
+## 两种 Hook 对比
 
 <TypeTable
   type={{
     'Inline Hook': {
-      type: 'Hook::Inline::create',
-      description: '直接改写函数开头的指令，把调用转到你的 detour。哪里都能用，不管调用来自哪个模块',
+      type: 'Memory::Hook::Inline::create',
+      description: '直接改写目标函数开头的机器指令，把调用跳转到你的 detour 函数。\n适用于任意未导出内部函数或导出函数，不限制调用来自哪个模块。',
     },
     'Import Hook': {
-      type: 'Hook::Import::create',
-      description: '改写某个模块导入表里的一项。只拦得到跨模块调用，模块内部的直接调用拦不住，但比 Inline Hook 稳定，并且不依赖函数的指令长什么样',
+      type: 'Memory::Hook::Import::create',
+      description: '改写指定模块导入表（Windows IAT 或 Linux GOT）中的函数指针。\n只拦截该模块经由导入表发出的跨模块调用，模块内部直接调用拦不到，但不依赖目标函数的开头指令形态，稳定性更高。',
     },
   }}
 />
 
-能用导出名或者导入表解决的，优先用 Import；要挂的函数没有导出，再用 Inline。
+能通过导入表解决的场景建议优先使用 `Import Hook`；目标函数没有导出或调用发生在同一模块内部时，再使用 `Inline Hook`。
 
-## Inline Hook
-
-稍微了解点计算机原理就应该知道，程序会被编译成机器码。
-
-如果我们想改写原始函数的行为，那我们在函数头部的机器码做点修改，让他跳到我的函数不就能控制了吗？
-
-没错，Inline Hook 就是这么简单。
+## 安装 Inline Hook
 
 <Steps>
 <Step>
 
-### 找到目标地址
+### 定位目标函数地址
 
-一般有两种方法：
+通常通过模块导出符号查找（`Module::findExport`）或特征码扫描（`Memory::findFirst`）拿到目标函数的入口虚拟地址。
 
-- 按模块的导出名找
-- 用特征码扫描
-
-具体怎么找可参阅[内存与特征码](/docs/core/guides/memory)。
+具体查找方式见[内存读写与特征码](/docs/core/guides/memory)。
 
 </Step>
 <Step>
 
-### 声明签名
+### 声明目标函数签名
 
-模板参数 `Sig` 是目标函数的签名，比如 `int(int)`。
+模板参数 `Sig` 是目标函数的 C 或 C++ 函数类型（写法为 `返回类型(参数类型...)`）：
+
+```cpp
+// 例如目标函数原型为 int compute(int a, float b);
+using TargetSig = int(int, float);
+```
 
 <Callout type="warn">
-  我们假设读者已经对 C/C++ 语言有了解。如果对函数签名不了解，请读这段文字。
-  想象你的目标函数长得像这样：
-  ```c
-  int foo(int a, float b) {
-    // do sth.
-  }
-  ```
+  `Sig` 的返回类型、参数个数、参数类型与调用约定必须与目标函数完全一致。
 
-  函数签名的写法是RetType(Args...)，由此你就能知道这个函数的签名是`int(int, float)`。
+  签名写错在编译期不会报错，运行期会破坏调用栈或寄存器，引发难以定位的崩溃。
 </Callout>
-
-它必须和目标函数**完全一致**，包括参数类型、返回类型和调用约定。
-
-签名写错没有任何编译期提示，运行起来栈会被破坏，表现为难以定位的崩溃。
 
 </Step>
 <Step>
 
-### 创建 Hook
+### 创建并保存 Hook 句柄
 
 ```cpp
 using namespace CloverNT;
-using Target = int(int); // 目标函数的签名
+using Target = int(int);
 
 class MyPlugin : public Plugin::PluginBase {
 public:
@@ -93,9 +75,7 @@ public:
         }
 
         auto hook = Memory::Hook::Inline::create<Target>(
-                /* 目标地址 */
                 target.get(),
-                /* detour，一般为了方便写成lambda */
                 [](Memory::Hook::OriginalFunction<Target>& original, int value) {
                     return original(value + 1);
                 });
@@ -104,7 +84,7 @@ public:
             return false;
         }
 
-        mHook = std::move(hook.value());
+        mHook = std::move(*hook);
         return true;
     }
 
@@ -113,203 +93,191 @@ private:
 };
 ```
 
-上面的特征码只是随便打的一些东西，实际工程内要换成你自己的东西。
+示例中的特征码仅用于演示写法，实际工程中请替换为目标函数的真实特征码。
 
-创建成功时 Hook 已经生效，不需要再手动启用。
+`Inline::create` 返回成功时 Hook 已经生效，无需再手动调用 `enable()`。
 
 </Step>
 <Step>
 
-### 在 detour 里调用原函数
+### 在 detour 中调用或跳过原函数
 
-detour 的第一个参数是 `OriginalFunction<Sig>&`，后面才是目标函数的参数。
+detour 函数的第一个参数固定为 `Memory::Hook::OriginalFunction<Sig>& original`，后面依次是目标函数的原有参数：
 
-调用 `original(...)` 即为调用原函数的逻辑。
-
-你也可以不调用它，直接返回一个值，原函数就被完全短路了。
+- 调用 `original(args...)` 即继续调用链上的下一个函数（没有其他 Hook 时就是原函数）。
+- 也可以不调用 `original` 而直接返回一个值，从而跳过原函数逻辑。
 
 <Callout type="warn">
-  `original` 背后的指针为空时，调用不会崩溃，而是**静默地返回默认值**（`R{}`）。
-  如果你发现原逻辑莫名其妙没执行，先确认 Hook 是不是真的装上了。
+  当 `original` 背后的函数指针为空时，调用它不会解引用空指针，而是静默返回默认构造值（`R{}`）。
+
+  如果发现原函数逻辑没有执行，请先检查 Hook 是否确实安装成功。
 </Callout>
 
 </Step>
 </Steps>
 
-## 几种创建方式
+## `Inline::create` 的几种创建写法
 
-同样是 `Inline::create`，按你掌握的信息有不同几种写法：
+根据手头已有的类型信息，可以选择不同的 `Inline::create` 重载：
 
-| 手头有 | 写法 |
+| 已知信息 | 调用写法 |
 | --- | --- |
-| 地址，自己写签名 | `create<Sig>(address, detour)` |
-| 一个有类型的函数指针 | `create(&func, detour)`，签名从指针类型推导 |
-| 地址，detour 的具体签名 | `create(address, detour)`，签名从 detour 推导。第一个参数写成 `auto&` 时必须显式写返回类型，否则可能推出错误的签名而且不报错` |
-| 非虚成员函数指针 | `createMember<&Class::method>(detour)`，detour 的第一个参数之后是 `Class*`，也就是 `this` |
-| 虚成员函数 | `createMember<&Class::method>(address, detour)`，要自己提供地址 |
+| 虚拟地址与显式函数签名 | `Inline::create<Sig>(address, detour, options)` |
+| 带类型的函数指针 | `Inline::create(&func, detour, options)`（从指针类型自动推导 `Sig`） |
+| 虚拟地址与具体类型的 detour | `Inline::create(address, detour, options)`（从 detour 推导 `Sig`；首参数写 `auto&` 时必须显式写出返回类型） |
+| 非虚成员函数指针 | `Inline::createMember<&Class::method>(detour, options)`（`original` 之后的第一个参数是 `Class* self`） |
+| 虚成员函数或指定地址的成员函数 | `Inline::createMember<&Class::method>(address, detour, options)` |
 
-成员函数的 Hook 会被当成一个自由函数处理，并且签名里多了一个 `C*` 的 `this` 参数：
+成员函数 Hook 示例：
 
 ```cpp
-Memory::Hook::Inline::createMember<&Player::attack>(
-        [](auto& original, Player* self, int damage) {
+auto hook = Memory::Hook::Inline::createMember<&Player::attack>(
+        [](auto& original, Player* self, int damage) -> int {
             return original(self, damage);
         });
 ```
 
-## Import Hook
+## 安装 Import Hook
 
 ```cpp
 auto hook = Memory::Hook::Import::create<int(int)>(
-        "QQNT.dll",        // 被改写导入表的模块
-        "other.dll",       // 函数是从哪个模块导入的
+        "QQNT.dll",        // 被改写导入表的调用方模块
+        "other.dll",       // 导出该函数的来源模块
         "SomeExport",      // 导入的函数名
         [](auto& original, int value) {
             return original(value);
         });
 ```
 
-一般来说很容易搞错三个参数的作用，他们从前到后依次是：
+三个字符串参数从前到后依次为：
 
-- 更改哪个模块的 IAT（则为你想挂钩哪个模块内的调用）
-- 目标函数从哪个模块内被导出
-- 目标函数名
+1. **调用方模块名**：要改写哪个模块的 IAT（即拦截哪个模块内部发出的调用）；
+2. **来源模块名**：Windows 下对应导入表中登记的导出 DLL 名称（不区分大小写）；Linux 下改写目标模块的 GOT，仅按调用方模块与函数名定位，但该参数仍不能传空；
+3. **目标函数名**：按名称导入的导出符号名。
 
-Import Hook 没有签名推导，`Sig` 必须显式写。
+`Import::create` 不支持从 detour 自动推导签名，必须显式写出模板参数 `<Sig>`。
 
-Linux 上改写的是 GOT，只按第一个参数的模块和函数名定位，第二个参数不起作用，但仍然不能传空。
+## Hook 句柄（`InlineHandle` 与 `ImportHandle`）
 
-## Handle
+`create` 返回的 `InlineHandle<Sig>` 与 `ImportHandle<Sig>` 只能移动、不能拷贝，**析构时会自动卸载 Hook**。
 
-`create` 返回的 `InlineHandle` / `ImportHandle` 句柄只能移动，不能复制，**析构时会卸载 Hook**。
-
-所以必须把它存起来，别让它在函数结束时被销毁。
+因此必须将句柄保存到插件类的成员变量中，避免局部变量离开作用域时立即被销毁。
 
 <TypeTable
   type={{
-    'enable()': { type: 'Expected<void>', description: '重新启用一个被 disable 过的 Hook' },
-    'disable()': { type: 'Expected<void>', description: '暂时撤掉 Hook，但资源还登记着，之后可以再 enable' },
-    'remove()': { type: 'Expected<void>', description: '永久卸载。析构时调用的就是它' },
-    'isEnabled()': { type: 'bool' },
-    'id()': { type: 'ResourceId', description: '资源标识，一般不使用' },
-    'original()': { type: 'FnPtr', description: '仅 InlineHandle 有。取链里下一个函数的裸指针（没有别的 Hook 时就是原函数），没有安装成功时是 nullptr' },
+    'enable()': {
+      type: 'Expected<void>',
+      description: '重新启用此前被 disable() 暂停的 Hook。',
+    },
+    'disable()': {
+      type: 'Expected<void>',
+      description: '暂时停用 Hook，但保留资源登记，之后可再次调用 enable() 恢复。',
+    },
+    'remove()': {
+      type: 'Expected<void>',
+      description: '永久卸载 Hook 并释放槽位（句柄析构时调用的就是它）。',
+    },
+    'isEnabled()': {
+      type: 'bool',
+      description: '查询当前 Hook 是否处于启用状态。',
+    },
+    'id()': {
+      type: 'ResourceId',
+      description: '返回框架内部的资源标识 ID。',
+    },
+    'original()': {
+      type: 'FnPtr',
+      description: '仅 InlineHandle 提供。\n返回调用链中下一个函数的裸函数指针；未安装成功时返回 nullptr。',
+    },
   }}
 />
 
-## Options
+## 配置选项（`Hook::Options`）
 
-Hook 的最后一个参数是 `Options`，都有默认值：
+所有 `create` 重载的最后一个参数都是可选的 `Memory::Hook::Options`：
 
 <TypeTable
   type={{
     owner: {
       type: 'std::weak_ptr<Plugin::Plugin>',
-      description: '所有者。不传时取 PluginManager::currentPlugin()：load() / unload() 里是你的插件，别处是 CloverCore。别的地方创建 Hook 必须显式传，见下',
+      description: '所属插件。\n不传时默认取 PluginManager::currentPlugin()（仅在 load() 与 unload() 执行期间指向当前插件）。',
     },
     priority: {
       type: 'int',
       default: '0',
-      description: '同一个目标上有多个 Hook 时的执行顺序，数值小的先执行，见下方「优先级」',
+      description: '同一目标函数上有多个 Hook 时的执行顺序，数值越小的越先执行。',
     },
   }}
 />
 
-注意 Hook 的默认所有者只认 `PluginManager::currentPlugin()`（不像 `EventBus` 会沿着事件回调传播插件名）：在自己开的线程或者事件回调（例如 `Events::DllLoad`）里创建 Hook 时，如果不显式传 `owner`，它就会记在 CloverCore 名下。卸载你的插件时，框架既不会先把它挂起，也不会替你撤掉它，只有等句柄析构时它才会被卸载。
+在 `load()` 与 `unload()` 之外（如 `Events::DllLoad` 回调或自建后台线程中）创建 Hook 时，**必须显式传入 `Options::owner`**。
 
-详见[开发 Native 插件](/docs/core/plugins/native)。
+否则 Hook 会记在 `CloverCore` 名下，卸载你的插件时框架不会自动挂起与清理它，详见 [Native 插件开发](/docs/core/plugins/native#资源所属关系与自动清理)。
 
-卸载插件时，框架会先把它的 Hook **挂起**，等 `unload()` 跑完，再统一撤销，所以不需要你在 `unload()` 里一个个 `remove()`。
+## 多插件调用链与优先级
 
-## 优先级
+同一个函数可以同时被多个插件（包括直接调用 CloverLoader `Kernel.h` 的 `raw` 插件）安装 Hook。
 
-同一个函数可以同时被好几个插件挂钩，这些 Hook 会串成一条链：调用先进入链头的 detour，每个 detour 里的 `original` 指向的是**链里的下一个**，最后一个的 `original` 才是真正的原函数。
+所有 Hook 由 CloverLoader 统一串成一条调用链：每次调用先进入链头的 detour，每个 detour 中的 `original` 指向链里的下一个 detour，最后一个 detour 的 `original` 才指向真正的原函数。
 
-`priority` 决定谁排在前面：
+排序与移除规则如下：
 
-- 数值小的先执行，也就是在更外层，能决定后面的还要不要被调用
-- 数值相同的，先装的先执行
-- `disable()` 过的 Hook 再 `enable()`，会排到同优先级的最后
+- `priority` **数值小的先执行**（处于更外层，可改写参数或直接跳过后续整条链）；
+- `priority` 数值相同时，先安装的先执行；调用 `disable()` 后再次 `enable()` 的 Hook 会排到同优先级的末尾；
+- 链上的 Hook 可以按任意顺序卸载，剩下的会自动重新连接。
 
 ```cpp
-// 抢在别的 Hook 前面执行，必要时直接短路
+// 设置更小的数值，排在默认优先级（0）的 Hook 前面执行
 auto hook = Memory::Hook::Inline::create<Target>(target, detour, {.priority = -100});
 ```
 
-链的范围：
+## 槽位与并发限制
 
-<TypeTable
-  type={{
-    'Inline Hook': {
-      type: '按目标地址',
-      description: '由 CloverLoader 统一管理。同一个地址上经过 CloverLoader 安装的 Hook 都在一条链里，包括别的插件和直接调用 Kernel API 的 raw 插件',
-    },
-    'Import Hook': {
-      type: '按导入项',
-      description: '同样由 CloverLoader 统一管理。同一个模块里对同一个导入函数的 Hook 在一条链里，包括直接调用 Kernel API 的 raw 插件，导入模块名不区分大小写',
-    },
-  }}
-/>
+- detour 支持传入带状态捕获的 lambda。
+- 每种不同的函数签名 `Sig` 最多同时存在 **64 个** Hook（按签名分别计数，例如 `int(int)` 与 `void(void*)` 各有独立的 64 个槽位），超出上限时 `create` 返回 `NoFreeSlots`。
+- `remove()` 与句柄析构会等待**其他线程**上正在执行的 detour 返回（`disable()` 不做阻塞等待）。不要在 detour 内部操作其他 Hook，以免两个线程互相等待导致死锁。
+- 禁止在 detour 中卸载或重载所属插件本身，详见[插件生命周期](/docs/core/plugins/lifecycle#运行时卸载流程)。
 
-链上的 Hook 可以按任意顺序移除，剩下的会自动重新接好。
-
-所以在 detour 里调 `original` 时，不要假设自己直接面对原函数，中间可能夹着别的插件的 detour。
-
-## 限制
-
-- detour 可以是带捕获的 lambda。
-- 每种签名最多同时存在 **64 个** Hook，装不下时 `create` 返回 `NoFreeSlots`。这个上限是按签名分别算的，`int(int)` 和 `void(void*)` 各有自己的 64 个。
-- `remove()` 和 `Handle` 的析构会等**其他线程**上正在执行的 detour 退出，当前线程自己所在的那一层不算。等待期间，别的线程上的 Hook 和补丁操作都会被挡住，所以在 detour 里操作 Hook 可能让两个线程互相等待，QQ 卡死，尽量不要这么做。`disable()` 不等 detour 退出。
-- 在 detour 里卸载或重载它所属的插件会直接被拒绝，见[插件生命周期](/docs/core/plugins/lifecycle#卸载)。
-
-## 安全须知
+## 安全注意事项
 
 <Callout type="error">
-  Hook 出问题的症状通常是 QQ **直接崩溃，而且崩的位置有时离出错的地方很远**。
-  所以安装之前必须确保：
-
-  - 签名和调用约定与目标函数完全一致
-  - detour 在被挂钩函数所在的线程上执行。目标如果在 UI 线程被调用，detour 里的耗时操作会直接卡住界面
-  - QQ 更新后地址会变，硬编码地址一定会失效，应用特征码或者导出名
-  - 每装一个 Hook，就想好它在什么时候、由谁撤掉
+  - 安装前请仔细核对函数签名、返回类型与调用约定（尤其是成员函数是否包含隐式 `this` 指针）。
+  - detour 在被 Hook 函数原本所在的线程上执行；如果目标函数在 UI 主线程或高频网络线程被调用，不要在 detour 中执行耗时阻塞操作。
+  - 客户端更新后虚拟地址会发生变化，禁止使用硬编码地址偏移，应通过导出符号或特征码动态定位。
 </Callout>
 
-## 问题排查
+## 故障排查
 
 <Accordions>
-  <Accordion title="Hook 装上了，但 detour 没被调用">
+<Accordion title="Hook 安装成功，但 detour 没有被调用">
 
-  推荐在 detour 第一行打一条日志，先确认它到底有没有被走到。
+建议先在 detour 第一行打印一条日志，确认是否真的没有走到。常见原因包括：
 
-  没有的话，常见原因是：
-
-  - 地址不对，特征码命中了别的位置。可用 `findAll` 看命中了几处
-  - 目标函数根本没被执行到
-  - 用的是 Import Hook，但调用发生在模块内部，没走导入表
+- 特征码不够唯一，命中了未执行的其他分支（可用 `Memory::findAll` 检查命中了几处）；
+- 对应的业务代码路径尚未被触发；
+- 使用的是 `Import Hook`，但实际调用发生在目标模块内部，没有经过导入表。
 
 </Accordion>
-  <Accordion title="调用原函数之后崩溃">
+<Accordion title="进入 detour 或调用原函数后崩溃">
 
-  一般是签名或者调用约定写错了。核对参数个数、类型、是否漏了成员函数的 `this`。
+通常是函数签名或调用约定写错了。
 
-</Accordion>
-  <Accordion title="卸载或重载插件之后 QQ 崩溃">
-
-  多半是插件的代码卸下之后，还有东西在调用它：自己开的线程没停，或者有监听器、Hook 没撤掉。
-  在 `load()` / `unload()` 之外创建的 Hook 和监听器，不传所有者就会记在 CloverCore 名下，框架不会替你清理。请显式传所有者，或者在 `unload()` 里自己移除它们。
+请核对参数个数、各参数位宽、大型结构体返回值（SRET）以及是否遗漏了成员函数的 `this` 指针。
 
 </Accordion>
-  <Accordion title="QQ 更新之后失效">
+<Accordion title="卸载或重载插件后宿主崩溃">
 
-  地址变了。
-  如果用的是硬编码地址，换成特征码。
-  如果用的就是特征码，说明目标函数的指令变了，要重新取一份。
+动态库卸下后仍有外部调用落入原插件的代码地址：
+
+- 检查是否在 `Events::DllLoad` 等异步回调中创建了 Hook 却没有显式传入 `Options{.owner = mSelf}`；
+- 检查插件自行启动的线程是否在 `unload()` 返回前已经停止并 `join()`。
 
 </Accordion>
 </Accordions>
 
-## 参考
+## 相关文档
 
 <Cards>
-  <Card title="Memory API 参考" href="/docs/core/api/memory" />
-  <Card title="内存与特征码" href="/docs/core/guides/memory" />
+  <Card title="内存读写与特征码" href="/docs/core/guides/memory" description="查找模块导出符号与编写特征码扫描。" />
+  <Card title="内存与函数 Hook" href="/docs/cpp-api/memory" description="查阅 Hook、Patch、Module 与特征码扫描 C++ API。" />
 </Cards>

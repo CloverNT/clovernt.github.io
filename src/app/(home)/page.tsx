@@ -1,28 +1,44 @@
 import Link from 'next/link';
-import { Cpu, Puzzle } from 'lucide-react';
+import { Braces, Compass, Cpu, Library, MessageSquareCode } from 'lucide-react';
 import { appName, qqGroup, repos, siteDescription } from '@/lib/shared';
 
 const entries = [
   {
     href: '/docs/core',
-    icon: Puzzle,
-    title: 'CloverCore',
-    description:
-      'Native / JavaScript 双端插件开发框架。',
+    icon: Compass,
+    title: '开发指南',
+    description: '桌面模式与无头模式的安装部署、插件开发流程与常见功能用法。',
+  },
+  {
+    href: '/docs/nt-api',
+    icon: MessageSquareCode,
+    title: 'NT 业务 API',
+    description: '消息收发、群组管理、好友关系、富媒体、个性化装扮与业务事件参考。',
+  },
+  {
+    href: '/docs/cpp-api',
+    icon: Library,
+    title: 'C++ API',
+    description: 'CloverCore 公开的 C++ 头文件、类、函数与结构体参考。',
+  },
+  {
+    href: '/docs/js-api',
+    icon: Braces,
+    title: 'JavaScript SDK',
+    description: 'JavaScript 与 TypeScript 插件接口、内建模块与设置界面开发参考。',
   },
   {
     href: '/docs/loader',
     icon: Cpu,
     title: 'CloverLoader SDK',
-    description:
-      '底层加载器对外暴露的 C 接口与预编译库。',
+    description: '底层加载器对外导出的 C 与 C++ 运行时接口参考。',
   },
 ];
 
 export default function HomePage() {
   return (
     <main className="flex flex-1 flex-col items-center justify-center px-4 py-16">
-      <div className="w-full max-w-3xl">
+      <div className="w-full max-w-4xl">
         <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
           {appName}
         </h1>
@@ -30,7 +46,7 @@ export default function HomePage() {
           {siteDescription}
         </p>
 
-        <div className="mt-10 grid gap-4 sm:grid-cols-2">
+        <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {entries.map(({ href, icon: Icon, title, description }) => (
             <Link
               key={href}

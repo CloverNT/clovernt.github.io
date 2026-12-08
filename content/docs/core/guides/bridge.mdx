@@ -1,45 +1,43 @@
 ---
-title: 跨语言与跨进程通信
-description: 混合插件 C++、主进程 JS 与渲染进程前端的高性能数据传输选型
+title: 跨语言通信
+description: C++、主进程 JavaScript 与渲染进程前端之间的数据传输方式与选型
 icon: Waypoints
-status: new
 ---
 
-在开发 `type: "mixed"` 混合插件（例如 C++ 负责底层 Hook、数据库检索与实时分析，JavaScript 负责主进程编排与渲染进程 UI）时，不同场景对**延迟、吞吐量与易用性**的要求截然不同。
+在包含 C++ 原生模块、主进程脚本与渲染进程界面的插件（如 `type: "mixed"` 混合插件）中，不同通信场景对延迟、吞吐量与易用性的要求并不相同。
 
-CloverCore 在统一的生命周期管理下提供了 **5 种互补的数据传输机制**，无需引入第三方序列化库或手写繁琐的 Electron IPC 转发。
+CloverCore 在统一的生命周期管理下提供了以下几种互补的数据传输机制，无需自行引入序列化库或编写繁琐的 Electron IPC 转发代码。
 
-## 传输机制
+## 传输机制选型
 
-| 场景特征 | 推荐机制 | 典型开销与优势 |
+| 适用场景 | 推荐机制 | 特点与优势 |
 | --- | --- | --- |
-| 低频广播、生命周期通知、数据包拦截取消 | [`EventBus`](/docs/core/guides/events) | 一对多优先级分发，支持取消与就地修改载荷 |
-| 主进程 JS 直接读写 C++ 状态或调用复杂业务对象 | `Bridge::expose` + `Reflect::Class<T>` | 活体 `Proxy` 直接操作 C++ `shared_ptr<T>`，无需拷贝整个对象 |
-| 常规点对点 RPC（C++ ↔ 主进程 JS ↔ 渲染进程） | `Bridge::handle` + `call` / `callAsync` | 零宏自动反射聚合体，支持 `ExecutionPolicy::WorkerPool` 后台执行 |
-| 高频 / 大载荷跨进程 RPC（渲染进程 UI ↔ C++） | `Bridge::handle` + `CloverWire`（`callTyped`） | **主进程 V8 零解包透传**：12 字节帧头 + 位图聚合体 + 数值数组 `memcpy`，编译期 64 位 FNV-1a Schema 校验 |
-| 大块二进制 / 浮点数组传递（图像、音频、原始包） | `Reflect::ByteBuffer` / `TypedBuffer<T>` | 直接分配 V8 `BackingStore`，C++ 与 JS 零内存拷贝共享缓冲区 |
-| 持续高频推送（实时日志、进度、遥测状态、波形） | `Bridge::createStream<T>` | 有界 MPSC 队列 + 自动微批合并 + `CoalesceLatest` 状态防积压 |
-| 纳秒级超高频轮询（实时帧计数、共享环形队列） | `Bridge::openSharedMemory` | 共享 `SharedArrayBuffer` 物理页，C++ `std::atomic_ref` 与 JS `Atomics` 无锁同步 |
+| 低频状态广播、生命周期通知、数据包同步拦截 | [`EventBus`](/docs/core/guides/events) | 一对多按优先级分发，支持取消事件与就地修改数据 |
+| 主进程 JS 直接读写 C++ 对象状态或调用成员函数 | `Bridge::expose` + `Reflect::Class<T>` | 通过 C++ 对象代理直接操作 `std::shared_ptr<T>`，无需序列化拷贝整个对象 |
+| 常规点对点 RPC（C++、主进程 JS 与渲染进程之间） | `Bridge::handle` + `call` / `callAsync` | 自动反射聚合结构体，支持 `ExecutionPolicy::WorkerPool` 后台线程池执行 |
+| 高频或大数据量跨进程 RPC（渲染进程与 C++ 之间） | `Bridge::handle` + CloverWire（`callTyped`） | 紧凑二进制帧（12 字节帧头、位图聚合体与数值数组 `memcpy`），附带 64 位 FNV-1a Schema 校验 |
+| 大块二进制或浮点数组传递（图像、音频、原始字节） | `Reflect::ByteBuffer` / `TypedBuffer<T>` | 直接分配 V8 `BackingStore`，C++ 与 JS 零拷贝共享底层缓冲区 |
+| 持续高频推送（实时日志、进度、遥测指标） | `Bridge::createStream<T>` | 有界 MPSC 队列、自动微批合并投递与 `CoalesceLatest` 防积压合并策略 |
+| 超低延迟高频状态同步（实时帧计数、共享环形队列） | `Bridge::openSharedMemory` | 共享 `SharedArrayBuffer` 物理内存页，支持 C++ `std::atomic_ref` 与 JS `Atomics` 无锁同步 |
 
-## 渲染进程与 C++ 零解包直通
+## 渲染进程与 C++ 二进制协议通信
 
-在传统 Electron 架构中，渲染进程调用原生 C++ 模块往往要经历：
-`Renderer 结构化克隆 → Main JS 反序列化出 V8 对象 → Native Addon 遍历 V8 属性转 C++ 结构体`（返回时再原路折返一次），主进程事件循环极易成为瓶颈。
+传统的 Electron 渲染进程调用原生 C++ 模块，通常需要先在渲染进程做结构化克隆，再由主进程 JS 反序列化出 V8 对象，最后由原生模块遍历 V8 属性转成 C++ 结构体，高频调用时容易阻塞主进程事件循环。
 
-在 CloverCore 中，只要 C++ `Bridge::handle` 标记了 `Exposure::Renderer`：
+在 CloverCore 中，只要 C++ 侧的 `Bridge::handle` 设置了 `Exposure::Renderer`：
 
-1. 渲染进程调用 `cloverntRenderer.bridge.plugin('MyPlugin').callTyped(...)`，在前端直接将参数编码为紧凑的 `Uint8Array` **CloverWire** 帧。
-2. Electron 主进程的多路复用网关收到 `Uint8Array` 后**不做任何解包或对象构造**，直接把底层字节跨度交给 C++ `BridgeRuntime`。
-3. 若端点配置了 `ExecutionPolicy::WorkerPool`，该帧立即进入后台工作线程解码并执行 C++ 逻辑，完成后编码为响应帧原路返回渲染进程。
+1. 渲染进程调用 `cloverntRenderer.bridge.plugin('MyPlugin').callTyped(...)`，在前端直接按 Schema 将参数编码为紧凑的 `Uint8Array` CloverWire 二进制帧。
+2. Electron 主进程桥接层收到 `Uint8Array` 后不在主进程构造业务 JS 对象，直接把底层字节跨度转交给 C++ `BridgeRuntime`。
+3. 如果端点配置了 `ExecutionPolicy::WorkerPool`，二进制帧会直接进入后台工作线程解码并执行 C++ 回调，完成后编码为二进制响应帧原路返回给渲染进程。
 
-整个过程中**主进程 JS 零业务对象分配、零阻塞**，同时在帧头自动校验 64 位编译期 Schema 哈希，一旦前后端结构体字段定义不一致会立即精确报错 `SchemaMismatch`。
+请求与响应帧头都会自动校验 64 位编译期 Schema 哈希；当前后端结构体字段定义不一致时，会立即报错 `SchemaMismatch`。
 
-## 示例
+## 完整示例
 
-下面展示一个包含 **C++ 后台工作线程 RPC + 实时遥测流 + 共享内存计数器** 与 **渲染进程 UI** 直接通信的完整模式：
+下面展示混合插件中 C++ 子插件同时使用 **后台工作线程 RPC、实时数据流与共享内存计数器**，并与渲染进程设置界面直接通信的写法：
 
-<Tabs items={['C++ 原生子单元（core）', '渲染进程 UI 子单元（ui）']}>
-  <Tab value="C++ 原生子单元（core）">
+<Tabs items={['C++ 子插件（core）', '渲染进程 UI 子插件（ui）']}>
+  <Tab value="C++ 子插件（core）">
 
 ```cpp title="src/CoreUnit.cpp"
 #include <CloverNT/API/Bridge.hpp>
@@ -49,7 +47,7 @@ CloverCore 在统一的生命周期管理下提供了 **5 种互补的数据传�
 
 using namespace CloverNT;
 
-// 零宏聚合体：自动支持结构化反射与 CloverWire 二进制协议
+// 聚合结构体：同时支持常规结构化反射与 CloverWire 二进制协议
 struct AnalyzeRequest {
     std::string                source;
     Reflect::TypedView<float>  samples; // 只读 Float32Array 视图
@@ -57,9 +55,9 @@ struct AnalyzeRequest {
 };
 
 struct AnalyzeReport {
-    double                peak{};
-    std::uint32_t         exceededCount{};
-    std::string           summary;
+    double        peak{};
+    std::uint32_t exceededCount{};
+    std::string   summary;
 };
 
 struct LiveTick {
@@ -70,12 +68,12 @@ struct LiveTick {
 class SignalMixedCore : public Plugin::PluginBase {
 public:
     bool load() {
-        // 1. 创建命名共享内存（可在主进程 JS 通过 bridge.sharedMemory("stats") 无锁读取）
+        // 1. 创建命名共享内存（主进程 JS 可通过 bridge.sharedMemory("stats") 访问）
         auto shm = Bridge::Bridge::openSharedMemory("stats", 64);
         if (!shm) return false;
         mShm = std::move(*shm);
 
-        // 2. 创建向渲染进程开放的有界流：满载时自动合并为最新快照
+        // 2. 创建向渲染进程开放的有界数据流，队列满时自动合并保留最新项
         auto stream = Bridge::Bridge::createStream<LiveTick>("ticks", Bridge::StreamOptions{
             .exposure     = Bridge::Exposure::Renderer,
             .capacity     = 32,
@@ -85,7 +83,7 @@ public:
         if (!stream) return false;
         mTickStream = std::move(*stream);
 
-        // 3. 注册在后台线程池执行、且直通渲染进程的 RPC
+        // 3. 注册在后台工作池执行并向渲染进程开放的 RPC 端点
         auto rpc = Bridge::Bridge::handle(
             "analyze",
             [this](const AnalyzeRequest& req) -> Expected<AnalyzeReport> {
@@ -100,7 +98,7 @@ public:
                     if (v > limit) ++over;
                 }
 
-                // 原子递增共享内存计数，并推送一条实时状态流
+                // 原子递增共享内存计数器并推送实时流数据
                 auto* counter = reinterpret_cast<std::uint64_t*>(mShm.writableData());
                 const auto seq = std::atomic_ref<std::uint64_t>{counter[0]}
                                      .fetch_add(1, std::memory_order_acq_rel) + 1;
@@ -138,7 +136,7 @@ CloverNT_REGISTER_PLUGIN(SignalMixedCore)
 ```
 
   </Tab>
-  <Tab value="渲染进程 UI 子单元（ui）">
+  <Tab value="渲染进程 UI 子插件（ui）">
 
 ```ts title="src/renderer.ts"
 import { cloverntRenderer, registerSettingsPage, Wire } from '@clovernt/sdk';
@@ -170,7 +168,7 @@ registerSettingsPage({
         btn.textContent = '执行后台分析';
         container.append(btn, status);
 
-        // 订阅来自 C++ 的合并批次流
+        // 订阅来自 C++ 的微批合并流
         const unsubscribe = await bridge.subscribe<LiveTick>('ticks', (batch) => {
             const latest = batch[batch.length - 1]!;
             status.textContent = `批次大小=${batch.length}, 最新序号=${latest.seq}, 峰值=${latest.rms.toFixed(3)}`;
@@ -187,7 +185,6 @@ registerSettingsPage({
             console.log('分析报告:', report);
         };
 
-        // 设置面板关闭时取消流订阅（即使忘记调用，页面卸载时也会自动回收）
         return () => unsubscribe();
     },
 });
@@ -198,10 +195,16 @@ registerSettingsPage({
 
 ## 热卸载与内存安全保障
 
-高性能零拷贝与多线程调度最容易引发插件热卸载时的悬垂指针（一般会导致引发 UAF）。
+零拷贝共享内存与多线程异步调度在插件热卸载时需要防止悬垂指针（Use-After-Free）。`CloverNT::Bridge` 与 `CloverNT::Reflect` 内置了三项保护机制：
 
-`CloverNT::Bridge` 与 `CloverNT::Reflect` 在底层内置了三重防护：
+1. **等待正在执行的回调返回**：每个子插件维护独立的原子活动调用计数。触发卸载时先关闭新调用入口（后续请求直接返回 `PluginUnloading` 或 `ObjectRevoked`），并等待 `WorkerPool` 中正在执行该子插件代码的全部任务返回后，才调用 `unload()` 并卸载动态库。
+2. **外部缓冲区自动剥离**：当 C++ 使用 `wrapExternal` 将自有内存零拷贝包装为 JS `ArrayBuffer` 时，在该插件卸载时，所有尚未销毁的关联 `ArrayBuffer` 会自动执行 V8 `Detach()` 剥离并触发自定义释放函数，防止 JS 继续访问已卸载的动态库地址空间。
+3. **同步借用租约检查**：RPC 或事件回调参数中的 `Borrowed<T>`、`ByteView` 与 `TypedView<T>` 绑定当次同步调用栈的 `BorrowScopeGuard`。同步调用一旦返回，租约立即失效，防止回调把裸内存视图缓存到异步闭包中引发越界读取。
 
-1. **在途调用排空栅栏**：每个子单元拥有独立的原子在途计数器。触发卸载时，先原子关闭新请求入口（新请求立即返回 `PluginUnloading` / `ObjectRevoked`），并等待 `WorkerPool` 中正在执行该子单元代码的全部任务退出后，才调用 `unload()` 并释放 DLL。
-2. **外部缓冲区自动剥离**：若 C++ 用 `wrapExternal` 将插件自有内存零拷贝暴露给 JS `ArrayBuffer`，在该插件卸载瞬间，所有尚未销毁的 JS `ArrayBuffer` 会自动触发 V8 `Detach()` 置零并调用自定义释放器，JS 后续访问只会安全抛错而绝不会碰到已卸载的 DLL 地址空间。
-3. **同步借用租约**：RPC 或事件回调参数中的 `Borrowed<T>`、`ByteView` 与 `TypedView<T>` 绑定当次调用栈的 `BorrowScopeGuard`。一旦同步调用返回，租约立即失效，防止回调把裸视图偷偷缓存到异步闭包中引发越界读取。
+## 相关文档
+
+<Cards>
+  <Card title="跨语言通信 (Bridge)" href="/docs/cpp-api/bridge" description="C++ Bridge::expose、handle、createStream、openSharedMemory 与 CloverWire 接口。" />
+  <Card title="类型反射 (Reflect)" href="/docs/cpp-api/reflect" description="ByteBuffer、TypedView、Class 对象代理与异步类型说明。" />
+  <Card title="跨语言通信 (Bridge)（JS SDK）" href="/docs/js-api/bridge" description="主进程 ctx.bridge、渲染进程 bridge 与 Wire Schema 构建器。" />
+</Cards>

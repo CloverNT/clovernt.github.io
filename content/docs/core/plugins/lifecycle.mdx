@@ -1,235 +1,243 @@
 ---
 title: 插件生命周期
-description: 整个框架和插件的加载与停止
+description: 插件扫描、拓扑排序加载、运行状态、热重载、影子副本与退出流程
 icon: Workflow
 ---
 
-了解框架和你的插件被加载的时序很重要。
-
-## 启动时发生了什么
+## 启动加载流程
 
 <Steps>
 <Step>
 
-### 等 Node 环境就绪
+### 等待 Node.js 环境就绪
 
-CloverLoader 加载 CloverCore 之后，CloverCore 先把自己的基础模块（事件总线、Hook 运行时）准备好，然后**等 QQ 的 Node 环境就绪**，插件运行时在这时才会被启用。
+CloverLoader 加载 CloverCore 之后，CloverCore 先初始化事件总线与 Hook 运行时，然后等待宿主的 Node.js 环境就绪再启动插件管理器。
 
-所以插件不是 QQ 一启动就加载的。JS 插件还要再等 QQ 的主进程第一次加载 `electron` 模块，这时 `app` 不一定已经就绪。
-
-</Step>
-<Step>
-
-### 扫描
-
-CloverCore 会遍历 `plugins/` 下的每个子目录，并读它们的 `clover.json`：
-
-- 清单有问题的会报告错误然后跳过，不影响别的插件
-- `type` 为 `raw` 的跳过
-- 名字重复的跳过
+桌面模式下，JS 插件还需等待主进程第一次加载 `electron` 模块后才开始执行。
 
 </Step>
 <Step>
 
-### 确定加载哪些
+### 扫描插件目录
 
-先把所有**非被动**的插件，连同它们的依赖，放进候选集合。然后反复移除直到集合稳定：
+CloverCore 遍历 `plugins/` 下的每个一级子目录并读取 `clover.json`：
 
-- 平台不符的（包括 `mixed` 插件在过滤子单元 `platform` 后当前系统没有任何激活子单元的），移除
-- 硬依赖缺失或版本不满足的，移除
-- 与已选中的插件冲突的，移除声明了冲突的那一方
-
-移除是级联的：A 被移除了，依赖 A 的 B 也会跟着被移除。
-
-所有被移除的原因会汇总成一条错误日志。
+- 清单缺失或校验失败的目录会记录错误日志并跳过，不影响其他插件；
+- `type` 为 `raw` 的目录直接跳过；
+- 与已扫描插件重名的目录记录错误并跳过。
 
 </Step>
 <Step>
 
-### 排序
+### 筛选待加载集合
 
-按依赖关系做拓扑排序，同一层按名字的字典序。
+先把所有**未包含 `.disabled` 禁用标记**且 `passive` 为 `false` 的非被动插件连同它们的依赖放入候选集合，然后循环移除不满足条件的插件，直到确定最终列表：
 
-**依赖成环的话，所有插件都不会加载**，并会报告 `plugin dependencies contain a cycle`。
+- 插件目录下存在 `.disabled` 标记文件的插件（包括被其他候选插件硬依赖的已禁用插件）；
+- 平台或运行环境不匹配的插件（包括过滤子插件后没有任何激活子插件的 `mixed` 插件）；
+- 硬依赖缺失、已被禁用或版本不满足要求的插件；
+- 与已选中插件存在 `conflicts` 互斥冲突时，声明了 `conflicts` 的一方。
+
+移除具有级联效果：如果插件 A 被移除，硬依赖 A 的插件 B 也会一并被移除，所有原因会汇总输出到错误日志。
+
+</Step>
+<Step>
+
+### 依赖拓扑排序
+
+按 `dependencies`、`optionalDependencies` 与 `loadBefore` 做拓扑排序，同一层级的插件按名称字典序排列。
+
+如果依赖关系存在环路，所有插件都不会加载，并在日志中报告 `plugin dependencies contain a cycle`。
 
 </Step>
 <Step>
 
 ### 逐个加载
 
-按排好的顺序处理。某个插件的硬依赖加载失败了，它自己也会失败，日志是 `a dependency failed to load`。
+按排好的顺序依次处理（如果某个前置硬依赖加载失败，依赖它的下游插件也会标记为失败，日志输出 `a dependency failed to load`）：
 
-- `native`：检查入口路径，使用 `CloverNT::Shim` 绑定动态符号，加载动态库，查找 `clovernt_plugin_load` 并调用
-- `js`：加入 JS 插件的待加载队列，等 QQ 的主进程第一次加载 `electron` 模块之后依次加载
-- `mixed`：按阶段依次处理激活子单元——先同步加载全部 `native` 子单元，再将 `js` 子单元排入 Electron 就绪队列，最后将自定义类型子单元交给对应加载器；任一子单元失败都会将本插件已加载的子单元按逆序完整回滚
-- 其他类型：等所有 native 和 js 阶段处理完，再交给对应的加载器
+- **`native`**：检查入口路径，使用 `CloverNT::Shim` 绑定动态符号，加载动态库（Windows 下加载影子副本），查找并调用 `clovernt_plugin_load`。
+- **`js`**：加入 JS 待加载队列，在桌面 `electron` 模块首次加载（或无头 Node 环境就绪）后依次执行。
+- **`mixed`**：先同步加载全部激活的 `native` 子插件，再将 `js` 子插件排入 JS 队列，最后将自定义类型子插件交给对应加载器；任一子插件失败时按逆序回滚本插件已加载的子插件。
+- **自定义类型**：等 `native` 与 `js` 阶段处理完后，交给已注册的对应外部加载器处理。
 
 </Step>
 <Step>
 
-### 汇总
+### 输出加载汇总
 
-日志里依次是 `Loading plugins...`、每个插件的 `Loaded 名字 v版本`、最后是 `Loaded N plugin(s).`。
-
-失败的插件会各有一行 `Failed to load 名字: 原因`。
+日志依次输出 `Loading plugins...`、每个成功插件的 `Loaded <名称> v<版本>`（或失败插件的 `Failed to load <名称>: <原因>`），最后输出 `Loaded <N> plugin(s).`。
 
 </Step>
 </Steps>
 
 ## Native 插件的加载细节
 
-对于 native 插件，加载时的行为和要求如下：
+加载 `native` 插件（或 `mixed` 中的 `native` 子插件）时按以下步骤执行：
 
-1. `entry` 必须是相对路径，不能指到插件目录之外，且目标必须是存在的普通文件，否则会报告 `invalid entry path`。
-2. 加载动态库。Windows 上加载的是入口 DLL 的一份副本（见下文[影子副本](#影子副本)），和入口放在一起的依赖库会先从原位置加载，插件目录也仍在 DLL 搜索路径里，所以同目录的依赖能被找到；Linux 上原地 `dlopen`，插件自带的依赖库要靠 `RUNPATH`（`$ORIGIN`）来定位
-3. 寻找 `clovernt_plugin_load`，找不到就是 `does not export clovernt_plugin_load`
-4. 把 `CurrentPlugin` 设成这个插件，在异常捕获下调用 `load()`。
+1. 检查 `entry` 是否为指向插件目录内普通文件的相对路径，不合法则报告 `invalid entry path`。
+2. 加载动态库：Windows 上加载的是入口 DLL 的影子副本，同目录下的依赖库仍从原路径加载（插件目录保留在 DLL 搜索路径中）；Linux 上原地调用 `dlopen`，插件自带的依赖库通过 ELF `RUNPATH`（`$ORIGIN`）定位。
+3. 查找导出函数 `clovernt_plugin_load`，未找到时报告 `does not export clovernt_plugin_load`。
+4. 将 `PluginManager::currentPlugin()` 设为当前插件，在异常捕获保护下调用 `load()`：
 
 <TypeTable
   type={{
     'load() 返回 true': {
       type: '加载成功',
-      description: '状态变 Loaded。如果定义了 unload()，插件将会被标记成可卸载',
+      description: '状态变为 Loaded；若同时定义了 bool unload()，该插件会被标记为可热卸载。',
     },
     'load() 返回 false': {
       type: '加载失败',
-      description: '清理掉这个插件已注册的 Hook 和事件监听器，关闭动态库并删掉副本，状态变 Failed，报告 load callback failed',
+      description: '清理该插件已注册的 Hook、补丁、事件监听器与跨语言反射句柄，关闭动态库并删除影子副本，状态变为 Failed，记录 load callback failed。',
     },
-    'load() 抛出异常': {
+    'load() 抛出 C++ 异常': {
       type: '加载失败',
-      description: '处理方式同上条，报告 load callback threw: 异常信息，并且异常不会影响别的插件',
+      description: '清理流程同上，记录 load callback threw: <异常信息>，异常不会影响其他插件。',
     },
-    'load() 里触发硬件异常': {
+    'load() 触发硬件异常': {
       type: '加载失败',
-      description: '访问违例这类异常会被转成 StructuredException，按"抛出异常"处理',
+      description: '访问违例等硬件异常会被转换为 StructuredException 并按抛出异常回滚，避免整个宿主直接崩溃。',
     },
   }}
 />
 
-## 状态
+## 插件状态
 
-每个插件对象都有一个状态：
+每个插件实例都处于以下五种状态之一：
 
 <TypeTable
   type={{
-    Unloaded: { type: '未加载', description: '初始状态，也是卸载成功之后的状态' },
-    Loading: { type: '加载中' },
-    Loaded: { type: '已加载' },
-    Unloading: { type: '卸载中' },
-    Failed: { type: '失败', description: '加载失败，或者卸载过程中清理不完整' },
+    Unloaded: {
+      type: '未加载',
+      description: '初始状态，也是运行时卸载成功之后的状态。',
+    },
+    Loading: {
+      type: '加载中',
+      description: '正在执行入口加载流程。',
+    },
+    Loaded: {
+      type: '已加载',
+      description: '所有激活部分均已加载成功并正常运行。',
+    },
+    Unloading: {
+      type: '卸载中',
+      description: '正在执行卸载回调并清理资源。',
+    },
+    Failed: {
+      type: '失败',
+      description: '加载失败，或卸载阶段资源清理不完整（此时保留动态库不关闭，防止悬垂调用崩溃）。',
+    },
   }}
 />
 
-`CloverCore` 本身是一个内建插件，一直是 `Loaded`，不能被卸载或重载。
+`CloverCore` 自身作为内建核心项始终处于 `Loaded` 状态，不能被卸载或重载。
 
-## 卸载
+## 运行时卸载流程
 
-卸载由 `PluginManager::unloadPlugin` 发起，也可以由退出流程触发。
+通过 `PluginManager::unloadPlugin`（或 JS `clovernt.unloadPlugin`）主动卸载插件时，需要满足以下条件：
 
-卸载插件有如下几个要求：
+- 目标不是 `CloverCore`，且当前状态为 `Loaded` 或 `Failed`；
+- 没有任何已加载的插件依赖它（包括硬依赖与软依赖，否则报告 `<X> cannot be unloaded because <Y> depends on it`）；
+- `native` 插件必须定义了 `bool unload()`（否则报告 `does not support hot unload`）；
+- `native` 插件不能在自己的代码里卸载自己（包括它的事件回调、Hook detour 与自建线程），否则报告 `cannot be unloaded while the calling thread is running its code`。
 
-- `CloverCore` 不能卸载
-- 状态必须是 `Loaded` 或 `Failed`
-- **只要有别的已加载插件依赖它（包括硬依赖和软依赖），就不能卸载**，会报告 `X cannot be unloaded because Y depends on it`
-- native 插件必须定义了 `unload()`，否则会报告 `does not support hot unload`
-- native 插件不能在自己的代码里卸载自己，包括它的事件回调、detour 和它开的线程。动态库一旦关闭，这些代码返回时就会落到已经不存在的内存里，所以 CloverCore 发现调用线程正在执行这个插件的代码时会直接拒绝，报告 `cannot be unloaded while the calling thread is running its code`（退出流程不做这项检查）
-- native 和 js 之外的类型，由对应加载器自己决定
+Native 插件主动卸载的执行顺序如下：
 
-上面这些要求针对 `PluginManager::unloadPlugin`。`unloadAllPlugins` 按加载顺序倒着卸载全部插件，不要求 native 插件定义了 `unload()`；退出流程见下文。
-
-native 插件卸载的过程：
-
-1. 状态更改为 `Unloading`
-2. 先把这个插件的 Hook 全部**挂起**，保证卸载期间不会再有调用进入插件的代码
-3. 在异常捕获下调用 `unload()`
-4. 如果 `unload()` 返回 `false` 或抛异常，并且这是一次主动卸载：**把 Hook 恢复回去，插件继续保持已加载**，返回 `CallbackFailed`
-5. 否则清理资源：撤掉 Hook，移除事件监听器，**等待该插件正在执行的事件监听器与跨语言回调全部退出**，并撤销该插件通过 `CloverNT::Reflect` 导出的所有对象与函数句柄
-6. 最后关闭动态库，并确认它确实从进程里卸下了。如果还有别的引用把它留在进程里，报告 `library stays loaded after being freed`，状态变为 `Failed`；否则删掉副本，状态更改为 `Unloaded`，报告 `名字 unloaded`
-
-清理不完整的时候，动态库不会被关闭，状态变为 `Failed`，避免把还在被引用的代码移除掉。
-
-清理阶段的错误会合成一条返回，形如 `名字 unload cleanup failed: 原因1; 原因2`。
+1. 状态变更为 `Unloading`。
+2. 先将该插件名下的全部 Hook **挂起**，保证卸载期间不再有新调用进入插件代码。
+3. 在异常捕获保护下调用 `unload()`。
+4. 如果 `unload()` 返回 `false` 或抛出异常，框架**把挂起的 Hook 恢复回去**，状态还原为 `Loaded` 并返回 `CallbackFailed`。
+5. 如果 `unload()` 返回 `true`，框架移除该插件的 Hook、内存补丁、事件监听器与 Bridge 端点，等待正在执行的回调全部返回，并撤销该插件通过 `CloverNT::Reflect` 导出的所有对象与函数句柄。
+6. 关闭动态库并确认模块确实已从进程地址空间卸下：若仍有外部引用使模块留在进程内，报告 `library stays loaded after being freed`，状态变为 `Failed`；否则删除影子副本，状态变更为 `Unloaded`。
 
 <Callout type="warn">
-  动态库在清理完成后会被真正关闭，地址空间内不再存在这个插件，
-  所以 `unload()` 返回之后，不能再有任何代码跑在这个库里，所有自己开的线程、没停的定时器、还挂着的回调，都要在 `unload()` 里解决掉，否则后果很严重。
+  动态库在步骤 6 完成后会从进程地址空间彻底卸下。
+
+  插件自己创建的后台线程、系统定时器与异步句柄必须在 `unload()` 返回前全部停止并等待退出（`join`），否则遗留线程唤醒后执行已卸载的内存页会直接引发崩溃。
 </Callout>
 
-## 运行时加载与重载
+## 运行时加载与热重载
 
-| | native | js | mixed | 其他类型 |
+| 操作 | `native` | `js` | `mixed` | 自定义类型 |
 | --- | --- | --- | --- | --- |
-| 启动时加载 | 可以 | 可以 | 可以（分阶段加载并支持回滚） | 可以，由加载器处理 |
-| 运行时加载 | 可以 | 可以 | 可以 | 由加载器处理 |
-| 运行时卸载 | 需要定义 `unload()` | 可以 | 所有激活子单元均可卸载时可以 | 由加载器处理 |
-| 运行时重载 | 需要定义 `unload()` | 可以 | 所有激活子单元均可卸载时可以 | 由加载器处理 |
+| 启动时加载 | 支持 | 支持 | 支持（分阶段加载与失败回滚） | 由加载器处理 |
+| 运行时热加载 | 支持 | 支持 | 支持 | 由加载器处理 |
+| 运行时热卸载 | 需定义 `unload()` | 支持 | 全部激活子插件均可卸载时支持 | 由加载器处理 |
+| 运行时热重载 | 需定义 `unload()` | 支持 | 全部激活子插件均可卸载时支持 | 由加载器处理 |
 
-运行时加载 `native`、`js` 和 `mixed` 插件时，会重新读取 `plugins/<插件名>/` 下最新的 `clover.json`，并执行与启动阶段一致的完整校验：平台匹配（`does not support this platform`）、硬依赖已加载且版本满足约束（`is missing dependency` / `version mismatch`），以及与所有已加载插件的双向 `conflicts` 互斥检查（`conflicts with loaded plugin`）。
+运行时调用 `loadPlugin` 或 `reloadPlugin` 时，框架会重新读取磁盘上最新的 `clover.json`，并完整检查平台兼容性、硬依赖版本以及与所有已加载插件的双向 `conflicts` 冲突。
 
-JS 插件的重载就是"卸载再加载"。如果它带有 `preloadEntry` 或 `rendererEntry`，完成后会重新加载所有窗口。
+JS 插件热重载时，框架会销毁该插件在主进程专属的 `v8::Module` 模块图并清除关联的 CommonJS 缓存，同时递增渲染侧重载代数（`@v<epoch>`）。
 
-如果卸载阶段报错但加载阶段成功的话，只会记一条错误日志，重载仍算成功。
+仅包含 `rendererEntry` 的插件会直接通知已打开窗口热更新，无需刷新窗口；包含 `preloadEntry` 的插件在重载完成后会自动刷新窗口。
 
-### native 插件的重载
+### Native 插件的重载
 
-重载之前先做检查，任何一条不满足都直接失败，插件保持原样：
+重载 Native 插件前会先检查以下前置条件，任一条件不满足都会直接返回失败并保持原运行实例不变：
 
-- 插件处于 `Loaded` 状态，并且定义了 `unload()`，否则报告 `does not support hot reload because it defines no unload()`
-- 没有别的已加载插件依赖它
-- 重新读取的 `clover.json` 有效：`type` 仍然是 `native`，平台符合，硬依赖都已加载且版本满足约束，并且与当前已加载插件不存在双向 `conflicts` 冲突
-- 不是在这个插件自己的代码里发起的
+- 插件处于 `Loaded` 状态且定义了 `bool unload()`；
+- 没有其他已加载插件依赖该插件；
+- 重新读取的 `clover.json` 合法、`type` 仍为 `native`、平台匹配、硬依赖均已加载且不存在双向冲突；
+- 调用线程不在该插件自己的代码调用栈中。
 
-然后按上文的流程卸载。`unload()` 失败的话，插件保持已加载，重载到此结束。
+检查通过后先执行完整卸载流程（若 `unload()` 失败则恢复 Hook 并保持已加载状态）。
 
-卸载成功后，再从磁盘重新加载一次。这是一个全新的动态库实例，全局变量和静态变量都会重新初始化，旧实例的状态一点都不会留下。
+卸载成功后立即从磁盘重新映射新动态库并调用新实例的 `load()`，全局变量与静态变量都会重新初始化。
 
-这一步失败的话，插件就停在未加载的状态，报告 `reload failed and the plugin stays unloaded`。修好之后可以用 `loadPlugin` 再加载。
+如果重新加载失败，插件停留在未加载状态并报告 `reload failed and the plugin stays unloaded`，修复后可通过 `loadPlugin` 再次加载。
+
+### 持久化禁用标记（`.disabled`）
+
+CloverCore 使用插件根目录下的 `.disabled` 空文件（`<plugins>/<插件名>/.disabled`）作为跨进程重启持久化的禁用标记：
+
+- **启动与扫描行为**：插件目录下存在 `.disabled` 文件时，`PluginManager::scan()` 与前端设置界面仍会正常解析并展示该插件的元数据（标记 `disabled = true`），但启动自动加载与 `rescan()` 均不会加载它。
+- **持久化禁用（`disablePlugin`）**：在目标插件目录下创建 `.disabled` 文件。如果插件当前已加载且支持热卸载，会立即同步卸载；如果目标属于不支持热卸载的常驻 Native 插件，`.disabled` 仍会写入成功，插件在当前进程继续保持运行，并在下次重启客户端时跳过加载。
+- **持久化启用（`enablePlugin`）**：删除目标插件目录下的 `.disabled` 文件（若存在），并在插件尚未加载时立即执行 `loadPlugin`。
+- **与临时加载/卸载的区别**：`unloadPlugin` 仅在当前进程生命周期内卸载插件，不会创建 `.disabled`，下次启动客户端时仍会按默认规则自动加载；手动在文件管理器中新建或删除 `.disabled` 文件具有完全相同的效果。
 
 ### 影子副本
 
-Windows 在 DLL 加载期间会锁住文件，重新构建时没法覆盖它。
+Windows 在加载 DLL 期间会锁定磁盘原文件，导致重新编译时无法覆盖。为此，CloverCore 在 Windows 下先把入口 DLL 复制一份影子副本再加载：
 
-所以 CloverCore 不直接加载插件目录里的 DLL，而是先把入口 DLL 复制一份再加载：
+- 副本存放在 `%TEMP%\CloverNT\images\<进程ID>\<插件名>-<序号>\` 下，保持原文件名不变；
+- `plugins/<插件名>/` 下的原始 DLL 始终可写，重新编译覆盖后直接调用热重载即可生效；
+- 主动卸载成功后立即删除副本；进程退出或异常终止留下的旧副本，会在下次加载 Native 插件时自动清理（仍在运行中的进程副本不受影响）；
+- 只有入口 DLL 会复制影子副本，同目录下的其他依赖 DLL 仍从原位置加载并在加载期间被系统锁定，更新依赖 DLL 前需先卸载插件；
+- 调用 `GetModuleFileName` 拿到的是 `%TEMP%` 下的副本路径，读取插件自身目录里的文件请使用 `PluginBase::directory()`。
 
-- 副本放在 `%TEMP%\CloverNT\images\<进程 id>\<插件名>-<序号>\`，文件名不变
-- 插件目录里的 DLL 一直可写，改完代码直接覆盖它，再重载就行
-- 卸载后副本会被删掉。退出 QQ 时动态库会一直留到进程结束，副本也会留下。这些副本和异常退出留下的副本，会在下次加载 native 插件时清理，仍在运行的进程的副本不会动
-- 只复制入口 DLL。和入口放在一起的依赖 DLL 仍从原位置加载，加载期间同样被锁，要更新它们得先卸载插件
-- 模块自己的路径（比如 `GetModuleFileName` 拿到的）指向副本，找插件自己的文件请用 `directory()`
+Linux 的 `dlopen` 不会锁定磁盘文件，因此直接原地加载。替换运行中的 `.so` 时应采用写入新文件后重命名覆盖的方式（链接器默认行为），不要直接原地改写正在被内存映射的文件。
 
-Linux 的 `dlopen` 不锁文件，所以是原地加载。替换 `.so` 时要写一个新文件再改名覆盖（链接器默认就是这么做的），不要直接改写正在被映射的文件。
+## 资源清理职责划分
 
-## 资源清理
-
-**框架会自动清理的：**
+框架在插件卸载时**自动清理**的资源：
 
 <TypeTable
   type={{
-    'Hook 和内存补丁': {
+    '函数 Hook 与内存补丁': {
       type: 'native',
-      description: '按所有者批量撤销。不传所有者时，只有在 load() / unload() 里创建的才记在这个插件名下，见 Native 插件开发一页的「资源归属与自动清理」',
+      description: '按所有者批量撤销。\n在 load() 与 unload() 之外创建的 Hook 或补丁必须显式传入 Options::owner，详见 Native 插件开发文档。',
     },
-    '事件监听器与跨语言反射句柄': {
+    '事件监听器、Bridge 端点与反射句柄': {
       type: 'native / js',
-      description: '按所有者批量移除监听器，等待在途回调排空，并把该插件导出的 CloverReflect 对象与 Callable 标记为已撤销（ObjectRevoked）',
+      description: '按所属插件标识批量移除事件监听器及 Bridge 暴露项、RPC、数据流与共享内存句柄，等待正在执行的回调返回，并将导出的 CloverNT::Reflect 对象与 Callable 标记为已撤销（ObjectRevoked）。',
     },
-    'ctx 上注册的东西': {
+    'CloverContext 与渲染层托管项': {
       type: 'js',
-      description: 'setTimeout、setInterval、app.on、ipcMain.on / handle、onHeadersReceived、events.on，卸载时按注册的相反顺序撤销',
+      description: '主进程的 ctx.ipc、ctx.windows、ctx.setTimeout、ctx.setInterval、ctx.app.on、ctx.ipcMain.on 与 handle、ctx.onHeadersReceived、ctx.events.on、ctx.onUnload、入口返回清理函数（按注册的相反顺序执行），以及 ESM rendererEntry 注册的 page、dom、webpack、stores、vue、chat 钩子与 ui.registerSettingsPage 设置页。',
     },
-    'JS 模块缓存': {
+    'JS 模块图与缓存': {
       type: 'js',
-      description: '该插件加载期间新进入缓存的模块会被清掉，下次加载会重新执行',
+      description: '释放主进程专属 v8::Module 模块图与插件级 CommonJS 缓存，递增渲染层重载代数 @v<epoch>。',
     },
   }}
 />
 
-**你要自己清理的：**
+需要插件作者在 `unload()` 或 `onUnload` 中**自行清理**的资源：
 
-- 自己开的线程
-- 打开的文件、句柄、socket
-- 自己申请的内存
-- 没有经过 `ctx` 注册的东西，比如直接用 `ctx.electron` 创建的窗口
+- 自己创建的线程（如 `std::thread`、`std::jthread`、Node `Worker`）
+- 打开的文件、数据库连接或网络连接（socket）
+- 手动申请的堆内存或系统句柄
+- 未经过 `ctx` 托管、直接调用 `ctx.electron` 原生接口创建的窗口或全局监听器
 
 <Tabs items={['C++', 'JavaScript']}>
   <Tab value="C++">
@@ -237,7 +245,7 @@ Linux 的 `dlopen` 不锁文件，所以是原地加载。替换 `.so` 时要写
 ```cpp
 bool unload() {
     mWorker.request_stop();
-    mWorker.join();     // 线程必须在这里停掉
+    mWorker.join(); // 必须在 unload() 返回前停掉并等待线程退出
     return true;
 }
 ```
@@ -250,8 +258,7 @@ import { definePlugin } from '@clovernt/sdk';
 
 export default definePlugin({
     onLoad(ctx) {
-        const socket = openSomething();
-
+        const socket = openCustomSocket();
         ctx.onUnload(() => socket.close());
     },
 });
@@ -260,33 +267,31 @@ export default definePlugin({
   </Tab>
 </Tabs>
 
-## 退出时
+## 进程退出时的停止流程
 
-QQ 退出时，CloverCore 会在 Electron 的 `quit` 事件里按**加载顺序的相反顺序**停止全部插件，日志是 `Unloading plugins...`。
+宿主退出时，CloverCore 会在退出事件中按**加载顺序的相反顺序**停止全部插件，日志输出 `Unloading plugins...`。
 
-和主动卸载相比，退出流程有这些不同：
+退出流程与运行时主动卸载有以下区别：
 
-- 不可恢复。某个插件的 `unload()` 失败了，也会强制清理，不会回滚，接着处理下一个插件。
-- 没有定义 `unload()` 的 native 插件也会被停止：它的 Hook 被撤掉，监听器被移除。
-- native 插件的动态库不会被关闭，一直留到进程结束，日志是 `名字 stopped (library retained until exit)`。
-- 过程中出的错会合成一条日志 `shutdown plugin unload reported errors: ...`。
-
-JS 插件在退出时，对象式的 `onUnload`、`ctx.onUnload` 和函数式入口返回的清理回调照常执行，但 `ctx` 上注册的定时器、IPC 处理器、`app.on` 监听这些自动清理会被跳过，因为这时整个环境已经在被关闭了。
+- **不会中断或回滚**：某个插件的 `unload()` 返回失败或抛错时，只会汇总记录到 `shutdown plugin unload reported errors: ...`，仍会强制清理其 Hook 与监听器并继续处理下一个插件。
+- **常驻插件同样停止**：未定义 `unload()` 的 Native 插件也会在此时撤掉全部 Hook 并移除事件监听器。
+- **动态库保留至进程结束**：退出阶段不调用 `FreeLibrary` 或 `dlclose` 关闭 Native 动态库，避免宿主残留后台线程在退出尾声访问已卸载代码段，日志记录 `<名称> stopped (library retained until exit)`。
+- **JS 退出处理**：JS 插件的 `onUnload`、`ctx.onUnload` 与函数式入口返回的清理回调照常执行，但跳过定时器、IPC 处理器等随进程销毁即可释放的托管项逐一解绑。
 
 ## 运行时管理插件
 
-C++ 用 `PluginManager`，JavaScript 用 `clovernt` 上的同名方法：
+C++ 可通过 `PluginManager`、JavaScript 可通过 `clovernt` 上的管理方法在运行时查询、加载、卸载与重载插件：
 
 <Cards>
-  <Card title="PluginManager（C++）" href="/docs/core/api/plugin" />
-  <Card title="CloverApi（JS）" href="/docs/core/js-api" />
+  <Card title="插件接口 (Plugin)" href="/docs/cpp-api/plugin" description="C++ PluginManager 与自定义加载器接口。" />
+  <Card title="运行时与插件管理" href="/docs/js-api/runtime" description="JavaScript 主进程插件管理与自定义加载器接口。" />
 </Cards>
 
-插件名可以带类别前缀来指定类型：
+管理接口中的插件名可以带类别前缀以区分类型：
 
-- native 插件是 `clover:名字`
-- js 插件是 `cloverjs:名字`
-- mixed 混合插件是 `clovermixed:名字`
-- 自定义类型是 `加载器 id:名字`。
+- `native` 插件：`clover:<插件名>`
+- `js` 插件：`cloverjs:<插件名>`
+- `mixed` 混合插件：`clovermixed:<插件名>`
+- 自定义加载器插件：`<加载器ID>:<插件名>`
 
-不带前缀时按名字查找。
+省略前缀时按插件名称匹配。

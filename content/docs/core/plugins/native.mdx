@@ -1,16 +1,12 @@
 ---
 title: Native 插件开发
-description: 用 C++ 继承 PluginBase 并通过注册宏接入 CloverCore
+description: 使用 C++23 继承 PluginBase、管理资源所属关系与配置 CMake 构建工程
 icon: FileCode
 ---
 
-[快速开始](/docs/core/getting-started/quick-start)页讲的很快，但是很显然大家都不想局限于此。
-
-本页主要详细讲一些 Native 插件开发的要点和注意事项。
-
 ## 插件类
 
-最小的插件就是一个继承 `PluginBase`、实现了 `bool load()` 的类：
+最小可用的 Native 插件由一个继承 `CloverNT::Plugin::PluginBase`、实现了 `bool load()` 的类，以及文件末尾的 `CloverNT_REGISTER_PLUGIN` 注册宏组成：
 
 ```cpp title="main.cpp"
 #include <CloverNT/API/Plugin/PluginBase.hpp>
@@ -31,176 +27,153 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
   `PluginBase` 不可拷贝也不可移动。
 </Callout>
 
-`load` 和 `unload` **不是虚函数**，是注册宏在编译期用 concept 探测出来的。
+`load` 与 `unload` 不是虚函数，而是由 `CloverNT_REGISTER_PLUGIN` 在编译期通过 C++20 concept 探测出来的：
 
-这会导致两个行为（当然都是预期的）：
-
-- 没写 `bool load()`，编译直接失败，`static_assert` 会告诉你。
-- `unload` 签名写错了（比如返回了 `void`），**不会有任何提示**，只是这个插件变成了"不可卸载"。
+- 如果没有定义签名为 `bool load()` 的公开成员函数，编译会直接失败并触发 `static_assert` 提示。
+- 如果 `unload` 的名称或返回类型与 `bool unload()` 不一致（例如误写成 `void unload()`），编译期不会报错，但该插件会被识别为常驻不可卸载插件。
 
 <TypeTable
   type={{
     'bool load()': {
-      type: '必须定义',
+      type: '必填成员函数',
       required: true,
-      description: '返回 false 表示加载失败。抛异常或者触发硬件异常（比如AV）也都算失败，不会崩掉整个 QQ',
+      description: '插件加载回调。\n返回 false、抛出 C++ 异常或触发硬件异常（如访问违例）均视为加载失败；框架会捕获异常并清理本次注册的 Hook 与监听器，不会让整个宿主崩溃。',
     },
     'bool unload()': {
-      type: '可选',
-      description: '定义了它，插件才可以被热卸载和热重载。运行时会在卸载时调用它，在里面释放 load() 里拿到的东西',
+      type: '可选成员函数',
+      description: '插件卸载回调。\n只有定义了该方法的插件才支持运行时热卸载与热重载，用于停止后台线程、关闭句柄与释放自行申请的资源。',
     },
   }}
 />
 
-加载失败时，框架会把这个插件已经注册的 Hook 和事件监听器清掉，Free 掉动态库，把它标记成 `Failed`。
+加载失败时，框架会清理该插件已经注册的 Hook 与事件监听器，卸载动态库并将插件状态标记为 `Failed`，同时输出 `load callback failed` 或 `load callback threw: ...` 错误日志。
 
-此时日志里写 `load callback failed` 或 `load callback threw: ...`。
+## `PluginBase` 提供的上下文成员函数
 
-## PluginBase 提供的上下文
-
-由于插件类继承了 `PluginBase`，所以以下这些 protected 成员都可被使用：
+继承 `PluginBase` 后，可在插件类的成员函数中直接调用以下 `protected` 成员函数：
 
 <TypeTable
   type={{
     'logger()': {
       type: 'Logger&',
-      description: '标题是插件名的日志器，同名的日志器全局共享一个',
+      description: '获取以当前插件名为分类标签的日志器（同名日志器全局共享同一个实例）。',
     },
     'name()': {
       type: 'std::string_view',
-      description: 'clover.json 里的 name',
+      description: '返回 clover.json 中的插件名称。',
     },
     'type()': {
       type: 'std::string_view',
-      description: 'clover.json 里的 type',
+      description: '返回 clover.json 中的插件类型标识。',
     },
     'manifest()': {
       type: 'Manifest const&',
-      description: '完整的清单。自定义配置可以放在 extraInfo 里取',
+      description: '返回完整的清单结构体，可通过 manifest().extraInfo 读取自定义扩展字段。',
     },
     'directory()': {
       type: 'std::filesystem::path const&',
-      description: '插件自己所在的目录（plugins/<name>）',
+      description: '返回插件自身所在的目录（plugins/<name>）。',
     },
     'dataDir()': {
       type: 'std::filesystem::path',
-      description: '统一数据目录 Host::pluginDataDirectory(name())，即 <data_dir>/<name>',
+      description: '返回插件数据目录 Host::pluginDataDirectory(name())，即 <data_dir>/<name>。',
     },
     'configDir()': {
       type: 'std::filesystem::path',
-      description: '统一配置目录 Host::pluginConfigDirectory(name())，即 <config_dir>/<name>',
+      description: '返回插件配置目录 Host::pluginConfigDirectory(name())，即 <config_dir>/<name>。',
     },
     'env()': {
       type: 'Host::EnvironmentInfo',
-      description: '当前宿主运行环境信息（mode 为 "desktop" 或 "headless"，hasUI 表示是否存在图形渲染层，以及版本与目录路径）',
+      description: '返回当前宿主运行环境信息（包含 mode、hasUI、版本号与各目录路径）。',
     },
     'storage()': {
       type: 'Storage::PluginStorage&',
-      description: '绑定到本插件名下的键值持久化存储（JSON 文件位于 <data_dir>/<name>/storage.json）',
+      description: '返回绑定到本插件名下的键值持久化存储（JSON 文件位于 <data_dir>/<name>/storage.json）。',
     },
     'config<T>(defaults = {})': {
       type: 'Storage::PluginConfig<T>',
-      description: '反射配置包装器（配置文件位于 <config_dir>/<name>/config.json，自动补齐默认值）',
+      description: '返回基于编译期反射的配置对象（配置文件位于 <config_dir>/<name>/config.json，缺失字段自动补齐默认值）。',
     },
     'nt()': {
       type: 'Nt::NtClient&',
-      description: 'QQNT 业务客户端（消息、群组、好友、富媒体、票据等），桌面与无头模式通用',
+      description: '返回 QQNT 业务客户端实例（消息、群组、好友、富媒体、票据等），桌面模式与无头模式通用。',
     },
     'events() / bridge()': {
       type: 'ScopedEventsFacade / ScopedBridgeFacade',
-      description: '自动绑定当前插件（或混合插件子单元）归属键的事件总线与 Bridge，即使在后台线程或回调中调用也会正确记在当前插件名下',
+      description: '返回预绑定当前插件（或混合插件子插件）所属插件标识（ownerKey）的事件总线与 Bridge 接口对象，在后台线程或异步回调中调用也会记在当前插件名下。',
     },
     'self()': {
       type: 'NativePlugin&',
-      description: '框架侧的插件对象。需要它的接口时再用，绑定之前调用会抛出 InvalidStateException',
+      description: '返回框架侧的插件对象引用；绑定上下文之前调用会抛出 InvalidStateException。',
     },
   }}
 />
 
 <Callout type="warn">
-  **不要在构造函数里调 `logger()`、`name()` 等函数。**
+  不要在插件类的构造函数中调用 `logger()`、`name()`、`directory()` 等函数。
 
-  因为插件对象是在 `clovernt_plugin_load` 里先构造、再绑定上下文的，构造函数跑的时候还没绑定，所以调用会抛出 `InvalidStateException`。
+  插件实例是在 `clovernt_plugin_load` 中先完成构造、再执行 `bindSelf` 绑定上下文的。
 
-  请把需要初始化的东西放到 `load()` 里。
+  构造函数执行时还未完成绑定，调用这些函数会抛出 `InvalidStateException`，请将初始化逻辑放在 `load()` 中。
 </Callout>
 
 ## 插件注册宏
 
-让插件作者自己导出函数并处理还是太脑残了，所以我们提供了宏 `CloverNT_REGISTER_PLUGIN(T)` 用来方便的完成这一切。
-
-`CloverNT_REGISTER_PLUGIN(T)` 展开后导出一个 `extern "C"` 函数：
+`CloverNT_REGISTER_PLUGIN(T)` 展开后向动态库导出如下 `extern "C"` 入口函数：
 
 ```cpp
 extern "C" bool clovernt_plugin_load(CloverNT::Plugin::NativePlugin& self);
 ```
 
-CloverCore 加载动态库之后会寻找 `clovernt_plugin_load` 并加载此插件。
+CloverCore 加载动态库后查找并调用 `clovernt_plugin_load`（未找到该导出符号时记录 `does not export clovernt_plugin_load`），函数内部按顺序执行以下步骤：
 
-这个函数内会按顺序做这些事：
+1. 用 `static_assert` 检查 `T` 是否定义了 `bool load()`。
+2. 获取函数局部 `static` 的 `T` 实例（首次调用时构造）。
+3. 如果 `T` 继承了 `PluginBase`，调用 `bindSelf` 绑定插件上下文。
+4. 调用 `load()`；若抛出异常或返回 `false`，先解绑上下文再向上传递失败结果。
+5. 如果 `T` 定义了 `bool unload()`，向框架注册卸载回调。
 
-1. 用 `static_assert` 检查 `T` 有没有 `bool load()`。
-2. 取一个函数内 `static` 的 `T` 实例，第一次调用时构造。
-3. 如果 `T` 继承了 `PluginBase`，调用 `bindSelf` 绑定上下文。
-4. 调用 `load()`。抛异常的话先解绑，再把异常重新抛出去。
-5. `load()` 返回 `false` 的话，解绑并返回 `false`。
-6. 如果 `T` 定义了 `unload()`，注册卸载回调。
+不继承 `PluginBase`、只实现 `bool load()` 的独立类也可以用该宏注册为插件，只是无法直接使用 `PluginBase` 提供的上下文成员函数。
 
-所以你会发现，**不继承 `PluginBase` 也能做插件**，因为最小的插件只要求有 `bool load()`。
+## 资源所属关系与自动清理
 
-当然代价是拿不到上面那些便捷成员。
+函数 Hook、内存补丁、事件监听器、Bridge 端点，以及通过 `CloverNT::Reflect` 导出到跨语言边界的 C++ 对象与函数，都会记录在某个插件名下，称为资源的**所有者（Owner）**。
 
-CloverCore 找不到这个符号时，日志是 `does not export clovernt_plugin_load`。
+插件卸载或加载失败时，框架会按所有者自动移除这些资源，并将已导出的跨语言对象与回调句柄标记为已撤销（后续调用安全返回 `ObjectRevoked`，不会引发悬垂指针崩溃）。
 
-## 资源归属与自动清理
+不同模块获取默认所有者的方式有所区别：
 
-如果你仔细思考过此类框架的设计，你会发现如果插件卸载时如果自己不采取措施，那么 Hook，内存补丁等会无人管理，产生泄露，甚至是 AV 等灾难性故障。
-
-所以我们设计了资源记账制度，最大程度保障插件被卸载时所归属的资源被释放。
-
-Hook、内存补丁、事件监听器，以及通过 `CloverNT::Reflect` 导出到跨语言边界的对象与可调用体，都会记在某个插件名下，叫作它的**所有者 (Owner)**。卸载插件（或者加载失败）时，框架会按所有者把这些资源全部清掉，并撤销已导出的跨语言对象与回调句柄（后续调用安全返回 `ObjectRevoked`，不会悬垂崩溃）。
-
-两类基础设施获取默认所有者的方式略有区别：
-
-- **Hook 与内存补丁（`Memory::Hook` / `Memory::Patch`）**：`owner` 参数类型是 `std::weak_ptr<Plugin::Plugin>`，默认取 `PluginManager::currentPlugin()`。**只有在框架调用这个插件的 `load()` 和 `unload()` 期间，`currentPlugin()` 才是它自己**。
-- **事件总线与跨语言反射（`EventBus` / `CloverNT::Reflect`）**：默认取 `Reflect::currentOwnerPluginName()`。除了 `load()` / `unload()` 期间外，**在归属你插件的事件回调和跨语言 `Callable` 回调执行期间**，框架也会自动把当前所有者切换为你的插件（通过 `Reflect::ScopedOwnerPlugin`），因此在事件回调里继续调用 `EventBus::on` 依然会自动记在你的插件名下。
+- **函数 Hook 与内存补丁（`Memory::Hook` 与 `Memory::Patch`）**：`Options::owner` 参数类型为 `std::weak_ptr<Plugin::Plugin>`，默认取 `PluginManager::currentPlugin()`。**只有在框架同步调用该插件的 `load()` 与 `unload()` 期间，`currentPlugin()` 才指向当前插件**。
+- **事件总线、Bridge 与类型反射（`EventBus`、`Bridge`、`Reflect`）**：默认读取线程局部栈 `Reflect::currentOwnerPluginName()`。除了 `load()` 与 `unload()` 期间外，**在归属当前插件的事件回调与跨语言 `Callable` 回调执行期间**也会自动压入 `Reflect::ScopedOwnerPlugin`，但插件自己创建的后台线程不会自动继承该上下文。
 
 <Callout type="error">
-  **在 `load()` / `unload()` 之外装 Hook，或者在自己开的后台线程里注册资源时，必须显式绑定所有者！**
+  在 `load()` 与 `unload()` 之外安装 Hook（例如在 `Events::DllLoad` 回调里等目标模块加载后再安装 Hook），或在自建后台线程中注册资源时，必须显式指定所有者：
 
-  比如最常见的写法：在 `Events::DllLoad` 的回调里等目标模块加载完再装 Hook。此时回调不在 `load()` 里，`PluginManager::currentPlugin()` 返回的是 `CloverCore`——如果不显式传 `owner`，这个 Hook 就会记在 CloverCore 名下，卸载你的插件时框架既不会先挂起它，也不会替你撤掉它。同理，在你自己开的 `std::jthread` 里订阅事件时，也要传 `ownerOverride`（如 `name()`）或在作用域内放一个 `Reflect::ScopedOwnerPlugin guard{name()};`。
-
-  装 Hook 的惯用做法是在 `load()` 里用 `PluginManager::currentPlugin()` 取到插件并存成 `std::weak_ptr<Plugin::Plugin>`，之后在 `Events::DllLoad` 回调里作为 `Options{.owner = mSelfPlugin}` 传进去。
-
-  并且注意 `load()` 期间不能用 `getPlugin(name())` 取自己：插件要等 `load()` 成功返回，才会进入已加载列表。
+  - **延迟安装 Hook 或补丁**：在 `load()` 中通过 `mSelf = Plugin::PluginManager::instance().currentPlugin()` 保存 `std::weak_ptr<Plugin::Plugin>`，随后在回调中传入 `Memory::Hook::Options{.owner = mSelf}`。注意 `load()` 返回前插件尚未进入已加载列表，不能在 `load()` 内调用 `getPlugin(name())` 获取自身。
+  - **自建线程中注册事件或 Bridge**：优先通过 `PluginBase` 的 `this->events()` 与 `this->bridge()` 调用，或在线程作用域内声明 `Reflect::ScopedOwnerPlugin guard{name()};`。
 </Callout>
 
-框架管不到的东西还得你自己收拾：自己开的线程、打开的文件、申请的内存。这些应该放到 `unload()` 里。
-
-如果你认为 `unload()` 无法有效的清理你的资源，那你最好就不要声明 `unload()`，也就是声明此插件无法被热卸载和热重载。
+框架无法接管插件自行申请的系统资源（如自建线程、打开的文件、套接字、手动分配的内存）。这些资源必须在 `unload()` 中主动释放；如果无法保证在卸载时清理干净，建议不定义 `unload()`，让插件保持常驻。
 
 ## 热重载
 
-定义了 `unload()` 的插件可以在运行时重载，改完代码不用重启 QQ：
+定义了 `bool unload()` 的 Native 插件支持运行时热重载，修改代码后无需重启客户端：
 
-1. 重新构建插件。
-2. 把新的 DLL 直接覆盖到 `plugins/<插件名>/` 下。Windows 上 CloverCore 加载的是副本，原文件没有被锁。
-3. 调用重载，比如 JS 里用 `clovernt.reloadPlugin('MyPlugin')`，或者在别的 native 插件里用 `PluginManager::reloadPlugin`。
+1. 重新编译生成新的动态库文件。
+2. 将新 DLL 直接覆盖到 `plugins/<插件名>/` 下（Windows 平台运行时加载的是临时影子副本，原文件未被锁定）。
+3. 在设置界面点击「热重载」，或在代码中调用 JS `clovernt.reloadPlugin('MyPlugin')`、C++ `PluginManager::reloadPlugin`。
 
-重载就是卸载之后再从磁盘加载一次，所以要注意：
+热重载注意事项：
 
-- 新加载的是一个全新的动态库，全局变量和静态变量都会重新初始化。想跨重载保留的状态，要自己存起来。
-- 不能在插件自己的代码里重载自己，它的事件回调、detour、它开的线程都不行，会直接返回错误。需要"自我重载"的话，交给插件之外的代码去调用。
-- 被别的插件依赖时不能重载，要先卸载依赖它的插件。
-- 模块路径指向的是副本，找插件自己的文件请用 `directory()`，不要用 `GetModuleFileName`。
-
-细节见[插件生命周期](/docs/core/plugins/lifecycle#native-插件的重载)。
+- 热重载会先卸载旧实例再从磁盘映射全新的动态库，全局变量与静态变量都会重新初始化；需要跨重载保留的状态应存入 `storage()` 或外部文件。
+- 不能在插件自身的代码调用栈（包括它的事件回调、Hook detour 与自建线程）内卸载或重载自己，框架检测到重入时会直接返回错误。
+- 被其他已加载插件依赖时不能重载，需先卸载依赖它的下游插件。
+- Windows 下动态库实际映射路径指向临时副本目录，查找插件目录内的文件请使用 `directory()`，不要使用 `GetModuleFileName`。详见[插件生命周期](/docs/core/plugins/lifecycle#native-插件的重载)。
 
 ## 构建配置
 
-如果是新建项目，我们推荐使用[快速开始](/docs/core/getting-started/quick-start)内引用的模板，它把下面这些都已经配好了。
+新建项目推荐直接使用[快速开始](/docs/core/getting-started/quick-start)中的官方模板。如果需要将 CloverCore 接入已有的 CMake 工程，请按以下步骤配置：
 
-要把 CloverNT 接进已有的 CMake 工程，需要做如下事项：
 <Steps>
 <Step>
 
@@ -208,7 +181,7 @@ Hook、内存补丁、事件监听器，以及通过 `CloverNT::Reflect` 导出�
 
 ```cmake title="CMakeLists.txt"
 include(FetchContent)
-set(CLOVERNT_GENERATE_DTS OFF CACHE BOOL "" FORCE) # trash
+set(CLOVERNT_GENERATE_DTS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(CloverCore
         GIT_REPOSITORY https://github.com/CloverNT/CloverCore.git
         GIT_TAG main
@@ -217,11 +190,8 @@ FetchContent_Declare(CloverCore
 FetchContent_MakeAvailable(CloverCore)
 ```
 
-`GIT_TAG main` 只适合自己折腾。插件编译时用的头文件，原则上和运行时部署的 CloverCore 需要是同一个版本，所以发布的插件请固定到具体的 tag。
-
-CloverCore 顶层声明了 `cmake_minimum_required(VERSION 4.0)`，所以你的工程实际也需要 CMake 4.0 以上。
-
-CloverCore 的依赖里还有 C 代码 (例如 Capstone)，所以工程要同时开启 C 和 C++，并且两个编译器都用 Clang：
+- 本地开发测试可使用 `main` 分支；对外发布的插件请将 `GIT_TAG` 固定到与运行时一致的具体版本 tag。
+- CloverCore 要求 CMake 4.0+，且底层依赖（如 Capstone）包含 C 代码，工程顶层需要同时开启 `C` 与 `CXX` 语言并统一使用 Clang：
 
 ```cmake
 project(my-plugin LANGUAGES C CXX)
@@ -230,7 +200,7 @@ project(my-plugin LANGUAGES C CXX)
 </Step>
 <Step>
 
-### 链接
+### 配置平台链接选项
 
 ```cmake title="CMakeLists.txt"
 if (WIN32)
@@ -240,19 +210,17 @@ else ()
 endif ()
 ```
 
-因为 Windows 和 Linux 在链接上不一样：
-
 <Tabs items={['Windows', 'Linux']}>
   <Tab value="Windows">
 
-链接 CloverCore 的导入库，符号在加载时由已经在进程里的 `CloverCore.dll` 提供。
-
-链接它意味着第一次构建时会把 `CloverCore.dll` 本身也编一遍，我们要的是它的导入库，所以首次构建比较慢。
+Windows 下需要链接 `CloverCore` 的导入库（`.lib`），符号在加载时由已在进程中的 `CloverCore.dll` 提供。
 
   </Tab>
   <Tab value="Linux">
 
-无需显式链接。符号在 `dlopen` 时，从进程里已经加载的 `CloverCore.so` 里解析，CloverLoader 加载它的时候用了全局符号作用域。
+Linux 下无需显式链接 `CloverCore.so`，插件在 `dlopen` 时直接从进程全局符号表解析 `CloverCore.so` 导出的符号。
+
+`--exclude-libs,ALL` 用于避免重导出静态库内部符号。
 
   </Tab>
 </Tabs>
@@ -260,7 +228,7 @@ endif ()
 </Step>
 <Step>
 
-### 用同一套 libc++
+### 使用统一的 `libc++ (__Cr)` 与符号兼容层
 
 ```cmake title="CMakeLists.txt"
 set(LIBCXX_GITHUB_REPO "CloverNT/libcxx-build")
@@ -268,25 +236,21 @@ set(LIBCXX_ABI_NAMESPACE "__Cr")
 include("${clovercore_SOURCE_DIR}/cmake/Libc++.cmake")
 target_use_libcxx(my-plugin)
 
-# 如果插件直接调用了 QQNT 导出的 Node.js / V8 C++ 符号，建议开启 Shim 延迟绑定：
+# 如果插件直接调用了宿主导出的 Node.js 或 V8 C++ 符号，建议开启 Shim 延迟绑定：
 include("${clovercore_SOURCE_DIR}/cmake/Shim.cmake")
 clovernt_target_enable_shim(my-plugin)
 ```
 
-这个模块和 CloverCore 共用同一个用户级缓存（Windows 上是 `%LOCALAPPDATA%\libcxx-build`），所以不会再下载一遍。若开启了 `clovernt_target_enable_shim`，CloverCore 会在加载插件时自动通过 [`CloverNT::Shim`](/docs/core/api/shim) 解析并适配不同 QQ 版本间的 V8 / Node 符号差异。
+`Libc++.cmake` 与 CloverCore 共用同一个用户级预构建缓存（详见[编译工具链](/docs/core/getting-started/toolchain)）。
 
-为什么必须这样、缓存位置怎么改等问题请参见[工具链要求](/docs/core/getting-started/toolchain)。
+开启 `clovernt_target_enable_shim` 后，框架在加载插件时会自动通过 [`CloverNT::Shim`](/docs/cpp-api/shim) 解析并生成跨版本 V8 与 Node.js 符号的中转函数（Thunk）。
 
 </Step>
 <Step>
 
-### 生成清单，拼出产物目录
+### 生成清单并拼装产物目录
 
-模板不在仓库里直接放 `clover.json`，而是放一份 `clover.json.in`。
-
-项目名会从里面读，平台相关的字段由 CMake 填。
-
-构建完成在 `build/dist/<插件名>/` 可以得到一个可以直接复制走的插件目录。
+通过 `clover.json.in` 与构建后拷贝命令，在 `build/dist/<插件名>/` 生成可直接复制部署的插件目录：
 
 ```json title="clover.json.in"
 {
@@ -306,7 +270,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CLOVER_MANIFES
 
 project(${PLUGIN_NAME} LANGUAGES C CXX)
 
-# ... 定义目标、链接 CloverCore ...
+# ... 定义共享库目标并配置链接 ...
 set_target_properties(${PROJECT_NAME} PROPERTIES PREFIX "")
 
 set(PLUGIN_DIST "${CMAKE_BINARY_DIR}/dist/${PROJECT_NAME}")
@@ -324,12 +288,10 @@ set(PLUGIN_ENTRY "${PROJECT_NAME}${CMAKE_SHARED_LIBRARY_SUFFIX}")
 configure_file("${CLOVER_MANIFEST_IN}" "${PLUGIN_DIST}/clover.json" @ONLY)
 ```
 
-一些注意事项：
+配置要点：
 
-- 项目名、动态库名和清单里的 `name` 都来自同一处，改名字只改 `clover.json.in` 即可。
-- `@PLUGIN_ENTRY@` 由 `CMAKE_SHARED_LIBRARY_SUFFIX` 拼出来，Windows 得到 `MyPlugin.dll`，Linux 则得到 `MyPlugin.so`。
-- Linux 上必须给目标设 `PREFIX ""`，否则产物叫 `libMyPlugin.so`，和填进清单的 `entry` 对不上。CloverCore 自己也是这么处理的。
-- 模板里用的是 `CMAKE_BINARY_DIR`，因为插件一般是顶层工程。如果你的项目会被别人用 FetchContent 当子项目拉进去，请换成 `CMAKE_CURRENT_BINARY_DIR`。
+- Linux 下必须给目标设置 `PROPERTIES PREFIX ""`，否则编译产物名为 `libMyPlugin.so`，与填进清单的 `MyPlugin.so` 对不上。
+- 如果工程可能作为子项目被其他仓库通过 `FetchContent` 或 `add_subdirectory` 引入，请将 `CMAKE_BINARY_DIR` 替换为 `CMAKE_CURRENT_BINARY_DIR`。
 
 </Step>
 <Step>
@@ -337,23 +299,19 @@ configure_file("${CLOVER_MANIFEST_IN}" "${PLUGIN_DIST}/clover.json" @ONLY)
 ### 指定构建类型
 
 <Callout type="warn">
-  **最好让插件的构建类型和运行时的 CloverCore 一致，发布版是 Release。**
+  插件的构建类型应与运行时的 CloverCore 保持一致（正式发布版均为 `Release`）。
 
-  Debug 版插件会链接调试用的运行库（`ucrtbased.dll`、`MSVCP140D.dll` 这类带 D 的），和 Release 的 `CloverCore.dll` 混用有崩溃的风险，并且在没装 Visual Studio 的机器上这些 DLL 通常不存在，加载直接失败。
+  `Debug` 版插件会链接调试版运行库（`ucrtbased.dll`、`MSVCP140D.dll`），在未安装 Visual Studio 的机器上无法加载，且与 `Release` 版 `CloverCore.dll` 混用存在崩溃风险。
 
-  clang-cl 下，不指定的话 CMake 会把 `CMAKE_BUILD_TYPE` 默认成 `Debug`，你得到的就是 Debug 版。
+  `clang-cl` 下如果不显式指定，CMake 默认就是 `Debug`。
 </Callout>
 
-有两种方法指定：
-
-- 配置时显式传 `-D CMAKE_BUILD_TYPE=Release`。
-
-- 在自己的工程里，在 `project()` **之前**设好默认值。
+可以通过命令行显式传入 `-D CMAKE_BUILD_TYPE=Release`，也可以在工程顶层 `CMakeLists.txt` 的 `project()` 之前设置默认构建类型：
 
 ```cmake title="CMakeLists.txt"
 get_property(IS_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 if (NOT IS_MULTI_CONFIG AND NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE Release CACHE STRING "构建类型" FORCE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif ()
 
 project(my-plugin LANGUAGES C CXX)
@@ -362,11 +320,11 @@ project(my-plugin LANGUAGES C CXX)
 </Step>
 </Steps>
 
-## 另请参阅
+## 相关文档
 
 <Cards>
-  <Card title="监听事件" href="/docs/core/guides/events" description="内建事件和自定义事件。" />
-  <Card title="挂钩函数" href="/docs/core/guides/hooking" description="Inline Hook 和 Import Hook。" />
-  <Card title="内存与特征码" href="/docs/core/guides/memory" description="找地址、读写内存、改页保护。" />
-  <Card title="C++ API 参考" href="/docs/core/api/plugin" />
+  <Card title="事件系统" href="/docs/core/guides/events" description="订阅内建事件与发布自定义事件。" />
+  <Card title="函数 Hook" href="/docs/core/guides/hooking" description="使用类型安全的 Inline Hook 与 Import Hook。" />
+  <Card title="内存读写与特征码" href="/docs/core/guides/memory" description="模块查询、特征码扫描、内存读写与指令补丁。" />
+  <Card title="插件接口 (Plugin)" href="/docs/cpp-api/plugin" description="查阅 PluginBase、PluginManager 与自定义加载器 C++ API。" />
 </Cards>

@@ -1,14 +1,14 @@
 ---
 title: Kernel.hpp
-description: CloverNT::Runtime::Kernel 命名空间
+description: CloverNT::Runtime::Kernel 命名空间 C++ RAII 封装参考
 icon: Braces
 ---
 
 <PrivateNotice />
 
-`Kernel.hpp` 是 `Kernel.h` 之上的一层薄 C++ 封装，全部是头文件里的 inline 实现，不额外引入运行时依赖。
+`Kernel.hpp` 在 [`Kernel.h`](/docs/loader/reference/kernel-c) 之上提供纯头文件（header-only）的 C++ RAII 句柄、支持带捕获状态可调用对象的 `Detour` 跳板池以及 `std::string_view` 辅助函数，全部位于 `CloverNT::Runtime::Kernel` 命名空间下。
 
-```cpp title="引入"
+```cpp
 #include <CloverNT/Runtime/Kernel.hpp>
 
 using namespace CloverNT::Runtime::Kernel;
@@ -19,283 +19,371 @@ using namespace CloverNT::Runtime::Kernel;
 <TypeTable
   type={{
     moduleBase: {
-      type: 'std::uintptr_t moduleBase(const char* module) noexcept',
-      description: 'CloverModuleBase 的薄封装，找不到返回 0',
+      type: '[[nodiscard]] std::uintptr_t moduleBase(const char* module) noexcept',
+      description: '查询已加载模块的基址（封装 CloverModuleBase）。',
+      parameters: [
+        { name: 'module', description: '模块名称字符串。' },
+      ],
+      returns: '返回模块起始地址；未找到或 module 为 nullptr 时返回 0。',
     },
     moduleSize: {
-      type: 'std::size_t moduleSize(const char* module) noexcept',
-      description: 'CloverModuleSize 的薄封装，找不到返回 0',
+      type: '[[nodiscard]] std::size_t moduleSize(const char* module) noexcept',
+      description: '查询已加载模块的映像字节大小（封装 CloverModuleSize）。',
+      parameters: [
+        { name: 'module', description: '模块名称字符串。' },
+      ],
+      returns: '返回模块映像字节数；未找到或 module 为 nullptr 时返回 0。',
     },
   }}
 />
 
-## InlineHook
+## `InlineHook<Sig>` 与 `hookInline`
 
-模板参数 `Sig` 是被挂钩函数的签名，形如 `int(int, const char*)`。
+封装 `CloverHookInline` 的零堆分配 Inline Hook RAII 类模板，`Sig` 为目标函数签名（如 `int(int, const char*)`），析构时自动调用 `reset()` 卸载 Hook。
 
-内核会一直往这个对象里的原函数槽写链里的下一个函数，所以它**不能复制，也不能移动**，装在哪里就得一直待在哪里。析构时自动卸载。
+<Callout type="warn">
+  - `detour` 参数必须是无捕获的普通函数指针 `Sig*`；如需传入带状态捕获的 lambda，请改用下方的 `Detour<Sig>`。
+  - 外部调用方安装 Hook 时，`CloverHookInline` 会把下一跳函数指针持续写入安装时传入的成员槽位地址 `&mOriginal`。尽管 `InlineHook` 定义了移动构造与移动赋值运算符以兼容工厂函数返回，安装后的对象应固定存放在静态变量、类成员或 `std::optional<InlineHook<Sig>>`（通过 `emplace` 原地构造）中，不要在生效期间移动对象内存位置。
+</Callout>
 
 <TypeTable
   type={{
-    'InlineHook<Sig>(target, detour, priority)': {
+    'InlineHook()': {
+      type: 'InlineHook() = default',
+      description: '默认构造空句柄（valid() 为 false）。',
+    },
+    'InlineHook(target, detour, priority)': {
       type: 'InlineHook(std::uintptr_t target, Sig* detour, std::int32_t priority = 0) noexcept',
-      description: '在目标地址安装 hook，原地构造',
+      description: '在指定虚拟地址安装 Inline Hook。禁止拷贝构造与拷贝赋值。',
       parameters: [
-        { name: 'target', description: '被挂钩函数的地址' },
-        { name: 'detour', description: '替换函数，必须是普通函数指针' },
-        { name: 'priority', description: '在链里的先后，数值小的先执行，规则同 CloverHookInline' },
+        { name: 'target', description: '被 Hook 函数的入口虚拟地址。' },
+        { name: 'detour', description: '无捕获替换函数指针。' },
+        { name: 'priority', description: '调用链优先级，默认 0（数值越小的越先执行）。' },
       ],
-      returns: '失败时 valid() 为 false，不会抛异常',
+      returns: '构造完成后可通过 valid() 或 operator bool() 检查是否安装成功。',
     },
-    'InlineHook<Sig>::install': {
-      type: 'static InlineHook install(std::uintptr_t target, Sig* detour, std::int32_t priority = 0) noexcept',
-      description: '等价于构造函数。返回的是纯右值，可以直接用来初始化变量',
+    'InlineHook::install': {
+      type: '[[nodiscard]] static InlineHook install(std::uintptr_t target, Sig* detour, std::int32_t priority = 0) noexcept',
+      description: '静态工厂方法，安装 Inline Hook 并返回纯右值句柄，可直接初始化目标变量。',
+      parameters: [
+        { name: 'target', description: '被 Hook 函数的入口虚拟地址。' },
+        { name: 'detour', description: '无捕获替换函数指针。' },
+        { name: 'priority', description: '调用链优先级，默认 0。' },
+      ],
+      returns: '返回 InlineHook<Sig> 实例。',
     },
-    'InlineHook<Sig>::original': {
-      type: 'template <typename... Args> auto original(Args&&... args) const',
-      description: '调用链里的下一个函数，没有别的 hook 时就是原函数',
-    },
-    'InlineHook<Sig>::originalFn': {
-      type: 'Sig* originalFn() const noexcept',
-      description: '取下一个函数的指针。链会变，所以用的时候再取，不要缓存',
-    },
-    'InlineHook<Sig>::reset': {
+    'InlineHook::reset': {
       type: 'void reset() noexcept',
-      description: '提前卸载，析构时也会调用，重复调用是安全的',
+      description: '提前卸载当前持有的 Hook 并清空槽位（析构时自动调用，重复调用安全）。',
+      returns: '无返回值（void）。',
     },
-    'InlineHook<Sig>::valid': {
-      type: 'bool valid() const noexcept',
-      description: '也可以直接写 if (hook)，它有 explicit operator bool',
+    'InlineHook::valid / operator bool': {
+      type: '[[nodiscard]] bool valid() const noexcept / explicit operator bool() const noexcept',
+      description: '判断当前 Hook 句柄是否安装成功且仍处于有效状态。',
+      returns: '有效返回 true，否则返回 false。',
+    },
+    'InlineHook::original': {
+      type: 'template <typename... Args> auto original(Args&&... args) const -> std::invoke_result_t<Sig*, Args...>',
+      description: '转发参数并调用链中的下一个函数（没有其他 Hook 时就是原函数）。',
+      parameters: [
+        { name: 'args...', description: '转发给目标函数的参数列表。' },
+      ],
+      returns: '返回下一跳函数的返回值。',
+    },
+    'InlineHook::originalFn': {
+      type: '[[nodiscard]] Sig* originalFn() const noexcept',
+      description: '获取调用链中下一个函数的裸指针。\n链上节点可能动态变化，请在每次调用时实时获取，不要长期缓存该指针。',
+      returns: '返回 Sig* 函数指针；未安装时返回 nullptr。',
+    },
+    hookInline: {
+      type: 'template <typename Sig> [[nodiscard]] InlineHook<Sig> hookInline(std::uintptr_t target, Sig* detour, std::int32_t priority = 0) noexcept',
+      description: '等价于 InlineHook<Sig>::install 的自由函数写法。',
+      parameters: [
+        { name: 'target', description: '被 Hook 函数的入口虚拟地址。' },
+        { name: 'detour', description: '无捕获替换函数指针。' },
+        { name: 'priority', description: '调用链优先级，默认 0。' },
+      ],
+      returns: '返回 InlineHook<Sig> 实例。',
     },
   }}
 />
 
-```cpp title="示例"
+```cpp title="InlineHook 原地构造示例"
 using Target = int(int);
 
-// detour 必须是普通函数，不能捕获状态
 std::optional<InlineHook<Target>> gHook;
 
 int myDetour(int value) {
     if (value < 0) {
-        return 0;               // 直接短路，不调用原函数
+        return 0;
     }
     return gHook->original(value);
 }
 
 void install() {
-    gHook.emplace(moduleBase("QQNT.dll") + 0x1234, myDetour);
+    gHook.emplace(moduleBase("QQNT.dll") + 0x1234, &myDetour);
     if (!*gHook) {
-        logError("demo", "install failed");
+        logError("demo", "inline hook install failed");
     }
 }
 ```
 
-要晚一点再装，就像上面这样用 `std::optional` 的 `emplace` 原地构造。
+## `ImportHook<Sig>` 与 `hookImport`
 
-`auto hook = hookInline(target, myDetour);` 这样直接初始化也可以，但 `gHook = hookInline(...)` 这种赋值编译不过，因为它要把 hook 挪到别处。
-
-<Callout type="warn">
-  `detour` 必须是普通函数指针，带捕获的 lambda 转不过去。
-  需要捕获状态请用下面的 `Detour`。
-</Callout>
-
-## ImportHook
-
-`CloverHookImport` 的封装，改写的是导入表项而不是函数入口。其余和 `InlineHook` 一样：不能复制也不能移动，析构时自动卸载，`detour` 必须是普通函数指针。
+封装 `CloverHookImport` 的导入表 Hook RAII 类模板，不可拷贝也不可移动，析构时自动卸载 Hook。
 
 <TypeTable
   type={{
-    'ImportHook<Sig>(module, importModule, symbol, detour, priority)': {
+    'ImportHook()': {
+      type: 'ImportHook() = default',
+      description: '默认构造空句柄（valid() 为 false）。',
+    },
+    'ImportHook(module, importModule, symbol, detour, priority)': {
       type: 'ImportHook(const char* module, const char* importModule, const char* symbol, Sig* detour, std::int32_t priority = 0) noexcept',
-      description: '改写 module 导入表里来自 importModule 的 symbol，参数含义同 CloverHookImport',
-      returns: '失败时 valid() 为 false',
+      description: '改写指定模块导入表中的目标符号并原地构造句柄。禁止拷贝与移动。',
+      parameters: [
+        { name: 'module', description: '待改写导入表的调用方模块名（nullptr 或空字符串表示主程序）。' },
+        { name: 'importModule', description: 'Windows IAT 中的来源模块名；Linux 下不使用。' },
+        { name: 'symbol', description: '导入的函数名称。' },
+        { name: 'detour', description: '无捕获替换函数指针。' },
+        { name: 'priority', description: '调用链优先级，默认 0。' },
+      ],
+      returns: '构造完成后通过 valid() 检查安装结果。',
     },
-    'ImportHook<Sig>::install': {
-      type: 'static ImportHook install(const char* module, const char* importModule, const char* symbol, Sig* detour, std::int32_t priority = 0) noexcept',
-      description: '等价于构造函数，返回纯右值',
+    'ImportHook::install': {
+      type: '[[nodiscard]] static ImportHook install(const char* module, const char* importModule, const char* symbol, Sig* detour, std::int32_t priority = 0) noexcept',
+      description: '静态工厂方法，返回纯右值用于直接初始化目标变量。',
+      parameters: [
+        { name: 'module', description: '调用方模块名。' },
+        { name: 'importModule', description: '来源模块名。' },
+        { name: 'symbol', description: '导入的函数名称。' },
+        { name: 'detour', description: '无捕获替换函数指针。' },
+        { name: 'priority', description: '调用链优先级，默认 0。' },
+      ],
+      returns: '返回 ImportHook<Sig> 纯右值。',
     },
-    'original / originalFn / reset / valid': {
-      type: '同 InlineHook',
-      description: '调用或取链里的下一个函数、提前卸载、判断是否安装成功',
+    'reset / valid / operator bool / original / originalFn': {
+      type: '与 InlineHook<Sig> 相同',
+      description: '分别用于提前卸载 Hook、检查句柄有效性、调用链中下一个函数及读取下一跳裸函数指针。',
+    },
+    hookImport: {
+      type: 'template <typename Sig> [[nodiscard]] ImportHook<Sig> hookImport(const char* module, const char* importModule, const char* symbol, Sig* detour, std::int32_t priority = 0) noexcept',
+      description: '等价于 ImportHook<Sig>::install 的自由函数写法。',
+      parameters: [
+        { name: 'module', description: '调用方模块名。' },
+        { name: 'importModule', description: '来源模块名。' },
+        { name: 'symbol', description: '导入的函数名称。' },
+        { name: 'detour', description: '无捕获替换函数指针。' },
+        { name: 'priority', description: '调用链优先级，默认 0。' },
+      ],
+      returns: '返回 ImportHook<Sig> 纯右值。',
     },
   }}
 />
 
-```cpp title="示例"
-std::optional<ImportHook<int(int)>> gHook;
+## `Detour<Sig>`、`Original<Sig>` 与 `hookDetour`
 
-int myDetour(int value) {
-    return gHook->original(value);
-}
+`Detour<Sig>` 接受任意可调用对象（包括带状态捕获的 lambda）。它的原函数槽位存放在堆上的状态对象中，因此 `Detour<Sig>` 本身可以自由移动。
 
-void install() {
-    // 改 QQNT.dll 的导入表，拦它对 other.dll!SomeExport 的调用
-    gHook.emplace("QQNT.dll", "other.dll", "SomeExport", myDetour);
-}
-```
+内部按每种函数签名 `Sig` 维护一个 64 槽位的静态跳板池，`install` 时分配一个槽位，`reset`（或析构）时等待正在执行的调用返回后归还槽位。
 
-## Detour
+### `Original<R(Args...)>`
 
-`Detour` 接受任意可调用对象，包括带捕获的 lambda。它的原函数槽在堆上的状态对象里，所以 `Detour` 本身可以随意移动。
-
-代价是它需要一个静态的跳板入口。内部为每个签名类型维护一个 64 槽的跳板池，`install` 时分配一个，`reset` 时归还。
-
-detour 的调用签名和 `InlineHook` 不同，第一个参数是原函数的代理：
-
-```cpp
-// 对于 Sig = int(int)，detour 的签名是：
-//   int (Original<int(int)>& original, int value)
-```
+作为第一个参数传给 `Detour` 回调函数的原函数调用代理类。
 
 <TypeTable
   type={{
-    'Detour<Sig>::install': {
-      type: 'template <typename D> static Detour install(std::uintptr_t target, D&& detour, std::int32_t priority = 0)',
-      description: '安装一个带状态的 hook',
+    Pointer: {
+      type: 'using Pointer = R (*)(Args...)',
+      description: '目标函数裸指针类型别名。',
+    },
+    'Original(slot)': {
+      type: 'explicit Original(void** slot) noexcept',
+      description: '使用底层原函数槽位地址构造调用代理对象。',
       parameters: [
-        { name: 'target', description: '被挂钩函数的地址，传 0 直接返回无效对象' },
-        { name: 'detour', description: '任意可调用对象，签名为 R(Original&, Args...)' },
-        { name: 'priority', description: '同 InlineHook' },
+        { name: 'slot', description: '指向下一跳函数指针的槽位地址。' },
       ],
-      returns: '槽位耗尽或底层安装失败时返回的对象 valid() 为 false',
     },
-    'Detour<Sig>::reset': {
+    'operator()': {
+      type: 'auto operator()(Args... args) const -> R',
+      description: '调用链中的下一个函数；若底层槽位指针为空，安全返回 void 或 R{} 默认值。',
+      parameters: [
+        { name: 'args...', description: '转发给下一跳函数的参数。' },
+      ],
+      returns: '返回下一跳函数的执行结果 R。',
+    },
+    get: {
+      type: '[[nodiscard]] Pointer get() const noexcept',
+      description: '获取当前槽位中保存的下一跳裸函数指针。',
+      returns: '返回 R (*)(Args...) 函数指针。',
+    },
+  }}
+/>
+
+### `Detour<Sig>` 与辅助函数
+
+<TypeTable
+  type={{
+    'Detour()': {
+      type: 'Detour() = default',
+      description: '默认构造空句柄（valid() 为 false）。支持移动构造与移动赋值，禁止拷贝。',
+    },
+    'Detour::install': {
+      type: 'template <typename D> [[nodiscard]] static Detour install(std::uintptr_t target, D&& detour, std::int32_t priority = 0)',
+      description: '从当前签名的 64 槽跳板池分配槽位，并在 target 地址安装带状态的 Inline Hook。',
+      parameters: [
+        { name: 'target', description: '被 Hook 函数的虚拟地址；传 0 时直接返回无效句柄。' },
+        { name: 'detour', description: '任意可调用对象，调用签名为 R(Original<Sig>&, Args...)。' },
+        { name: 'priority', description: '调用链优先级，默认 0。' },
+      ],
+      returns: '返回可移动的 Detour<Sig> 句柄；同签名 64 槽耗尽或底层安装失败时 valid() 为 false。',
+    },
+    'Detour::reset': {
       type: 'void reset() noexcept',
-      description: '卸载并归还槽位。它会先等所有在途调用退出再归还，所以不能在 detour 自己里面调用',
+      description: '卸载底层 Hook、停用跳板槽位，并等待所有正在执行的 detour 调用返回后归还槽位。\n不能在 detour 自身内部调用 reset()，否则会造成死锁。',
+      returns: '无返回值（void）。',
     },
-    'Detour<Sig>::valid': {
-      type: 'bool valid() const noexcept',
-      description: '同样有 explicit operator bool',
+    'Detour::valid / operator bool': {
+      type: '[[nodiscard]] bool valid() const noexcept / explicit operator bool() const noexcept',
+      description: '判断当前 Detour 句柄是否有效。',
+      returns: '有效返回 true，否则返回 false。',
     },
     hookDetour: {
-      type: 'template <typename Sig, typename D> Detour<Sig> hookDetour(std::uintptr_t target, D&& detour, std::int32_t priority = 0)',
-      description: 'Detour::install 的自由函数写法',
+      type: 'template <typename Sig, typename D> [[nodiscard]] Detour<Sig> hookDetour(std::uintptr_t target, D&& detour, std::int32_t priority = 0)',
+      description: 'Detour<Sig>::install 的自由函数写法。',
+      parameters: [
+        { name: 'target', description: '被 Hook 函数的虚拟地址。' },
+        { name: 'detour', description: '签名为 R(Original<Sig>&, Args...) 的可调用对象。' },
+        { name: 'priority', description: '调用链优先级，默认 0。' },
+      ],
+      returns: '返回 Detour<Sig> 句柄。',
+    },
+    bypassAllDetoursForExit: {
+      type: 'void bypassAllDetoursForExit() noexcept',
+      description: '开启当前模块级的全局绕过标志，使当前模块通过 Detour<Sig> 安装的所有跳板直接转发给原函数，不再进入自定义回调（用于进程退出尾声快速绕过全部带状态 Hook）。',
+      returns: '无返回值（void）。',
     },
   }}
 />
 
-```cpp title="示例"
+```cpp title="带捕获状态的 hookDetour 示例"
 auto counter = std::make_shared<int>(0);
 
-auto hook = hookDetour<int(int)>(target, [counter](auto& original, int value) {
-    ++*counter;
+auto hook = hookDetour<int(int)>(target, [counter](Original<int(int)>& original, int value) {
+    ++(*counter);
     return original(value);
 });
 ```
 
-跳板池是按签名类型分的，`int(int)` 和 `void(void*)` 各有自己的 64 个槽位。
+## 日志辅助函数
 
-同一个签名装到第 65 个才会失败，所以正常用不会碰到上限。
+日志函数接收 `std::string_view`，内部补齐 `NUL` 结尾后转交给 `CloverLogWrite`。
 
-<Callout type="info">
-  真能让一个函数挂 64 个以上的 hook，那我建议你还是别写代码了。
-</Callout>
-
-## Original
-
-`Detour` 的 detour 收到的第一个参数。
-
-<TypeTable
-  type={{
-    'Original<R(Args...)>::operator()': {
-      type: 'auto operator()(Args... args) const -> R',
-      description: '调用链里的下一个函数，没有别的 hook 时就是原函数',
-    },
-    'Original<R(Args...)>::get': {
-      type: 'Pointer get() const noexcept',
-      description: '取裸函数指针',
-    },
-  }}
-/>
-
-## 便捷构造函数
-
-<TypeTable
-  type={{
-    hookInline: {
-      type: 'template <typename Sig> InlineHook<Sig> hookInline(std::uintptr_t target, Sig* detour, std::int32_t priority = 0) noexcept',
-      description: '等价于 InlineHook<Sig>::install',
-    },
-    hookImport: {
-      type: 'template <typename Sig> ImportHook<Sig> hookImport(const char* module, const char* importModule, const char* symbol, Sig* detour, std::int32_t priority = 0) noexcept',
-      description: '等价于 ImportHook<Sig>::install',
-    },
-  }}
-/>
-
-## 日志
+这一层不做格式化处理；需要 `std::format` 格式化或写入日志文件时，可使用 CloverCore 的 [`Logger`](/docs/cpp-api/core)。
 
 <TypeTable
   type={{
     log: {
       type: 'void log(CloverLogLevel level, std::string_view category, std::string_view message) noexcept',
-      description: '写一条日志。参数是 string_view，内部会补上 NUL 结尾再转交给 C 接口',
+      description: '按指定级别与分类写入一条日志。',
+      parameters: [
+        { name: 'level', description: '日志级别（CloverLogLevel）。' },
+        { name: 'category', description: '日志分类名称。' },
+        { name: 'message', description: '已拼接好的日志正文。' },
+      ],
+      returns: '无返回值（void）。',
     },
     'logTrace / logDebug / logInfo / logWarn / logError / logFatal': {
       type: 'void logXxx(std::string_view cat, std::string_view msg) noexcept',
-      description: '六个级别各自的快捷写法',
+      description: '六个日志级别各自的快捷输出函数。',
+      parameters: [
+        { name: 'cat', description: '日志分类名称。' },
+        { name: 'msg', description: '已拼接好的日志正文。' },
+      ],
+      returns: '无返回值（void）。',
     },
   }}
 />
 
-这层不做格式化。要拼字符串请自己用 `std::format`，或者改用 CloverCore 的 [`Logger`](/docs/core/api/core)。
+## `Subscription` 与事件订阅
 
-## Subscription
-
-订阅句柄的 RAII 封装，析构时自动退订。
-
-它内部存了对应的退订函数指针，所以 DLL 加载订阅和事件订阅都能用同一个类型装。
+封装 `CloverSubscription` 与取消订阅函数指针的仅可移动 RAII 类，同时兼容模块加载通知与底层事件订阅，析构时自动取消订阅。
 
 <TypeTable
   type={{
+    'Subscription::Off': {
+      type: 'using Off = void (CloverNT_KERNEL_CALL*)(CloverSubscription)',
+      description: '底层取消订阅函数指针类型别名。',
+    },
+    'Subscription() / Subscription(sub, off)': {
+      type: 'Subscription() = default / Subscription(CloverSubscription sub, Off off) noexcept',
+      description: '构造空订阅句柄，或绑定已有订阅句柄与对应的取消订阅函数。支持移动，禁止拷贝。',
+      parameters: [
+        { name: 'sub', description: '底层订阅句柄（CloverSubscription）。' },
+        { name: 'off', description: '对应的取消订阅函数指针（如 &CloverDllLoadUnsubscribe）。' },
+      ],
+    },
     'Subscription::reset': {
       type: 'void reset() noexcept',
-      description: '提前退订',
+      description: '立即调用绑定的取消订阅函数并清空句柄（析构时自动调用）。',
+      returns: '无返回值（void）。',
     },
     'Subscription::valid': {
-      type: 'bool valid() const noexcept',
-      description: '句柄是否有效',
+      type: '[[nodiscard]] bool valid() const noexcept',
+      description: '判断当前订阅句柄是否有效（底层句柄非 0）。',
+      returns: '有效返回 true，否则返回 false。',
     },
     onDllLoad: {
-      type: 'Subscription onDllLoad(CloverDllLoadCallback cb, void* user = nullptr) noexcept',
-      description: '订阅模块加载通知',
+      type: '[[nodiscard]] Subscription onDllLoad(CloverDllLoadCallback cb, void* user = nullptr) noexcept',
+      description: '订阅模块加载通知并返回 RAII 订阅句柄。',
+      parameters: [
+        { name: 'cb', description: '模块加载回调函数指针。' },
+        { name: 'user', description: '可选用户数据指针，默认 nullptr。' },
+      ],
+      returns: '返回绑定了 CloverDllLoadUnsubscribe 的 Subscription 对象。',
     },
     onEvent: {
-      type: 'Subscription onEvent(const char* name, CloverEventCallback cb, void* user = nullptr) noexcept',
-      description: '按事件名订阅',
+      type: '[[nodiscard]] Subscription onEvent(const char* name, CloverEventCallback cb, void* user = nullptr) noexcept',
+      description: '按事件名订阅底层事件总线并返回 RAII 订阅句柄。',
+      parameters: [
+        { name: 'name', description: '以 NUL 结尾的事件名称。' },
+        { name: 'cb', description: '事件回调函数指针。' },
+        { name: 'user', description: '可选用户数据指针，默认 nullptr。' },
+      ],
+      returns: '返回绑定了 CloverEventUnsubscribe 的 Subscription 对象。',
     },
   }}
 />
 
 <Callout type="error">
-  返回值必须接住。
+  必须用持久变量保存 `onDllLoad` 与 `onEvent` 的返回值：
 
   ```cpp
-  onEvent("packet::sso::send", myCallback);             // 临时对象立刻析构，订阅失效
-  auto sub = onEvent("packet::sso::send", myCallback);  // 正确
+  onEvent("packet::sso::send", myCallback);             // 错误：临时对象立即析构，订阅随即失效
+  auto sub = onEvent("packet::sso::send", myCallback);  // 正确：保存句柄
   ```
-
-  这两个函数都标了 `nodiscard`，编译器会给警告。
 </Callout>
 
-## 元信息
+## 运行时元信息
+
+以下三个函数返回的 `std::string_view` 均指向运行时静态持有的字符串；底层返回空指针时安全返回空 `std::string_view{}`。
 
 <TypeTable
   type={{
     pluginsDir: {
-      type: 'std::string_view pluginsDir() noexcept',
-      description: '插件目录。底层返回空指针时给出空 view，不会抛也不会是悬空指针',
+      type: '[[nodiscard]] std::string_view pluginsDir() noexcept',
+      description: '获取插件目录路径（封装 CloverPluginsDirectory）。',
+      returns: '返回插件目录路径字符串视图。',
     },
     qqVersion: {
-      type: 'std::string_view qqVersion() noexcept',
-      description: '宿主 QQ 版本号',
+      type: '[[nodiscard]] std::string_view qqVersion() noexcept',
+      description: '获取当前宿主 QQNT 版本号（封装 CloverQQVersion）。',
+      returns: '返回宿主版本号字符串视图。',
     },
     selfVersion: {
-      type: 'std::string_view selfVersion() noexcept',
-      description: 'CloverLoader 自身版本号',
+      type: '[[nodiscard]] std::string_view selfVersion() noexcept',
+      description: '获取 CloverLoader 自身版本号（封装 CloverSelfVersion）。',
+      returns: '返回 CloverLoader 版本号字符串视图。',
     },
   }}
 />
-
-三个函数返回的 view 都指向运行时持有的静态字符串，可以安全地跨函数传递，但不要假设它在模块卸载后还有效。

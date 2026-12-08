@@ -1,0 +1,24 @@
+{
+  "root": true,
+  "title": "JavaScript SDK",
+  "description": "JS 插件开发接口参考",
+  "icon": "Braces",
+  "pages": [
+    "index",
+    "---主进程与通用---",
+    "context",
+    "ipc-windows",
+    "storage",
+    "events",
+    "bridge",
+    "packet",
+    "---渲染进程与行为修改---",
+    "page-dom",
+    "hooks",
+    "---界面与设置---",
+    "settings",
+    "runtime",
+    "fonts",
+    "theming"
+  ]
+}

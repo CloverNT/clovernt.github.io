@@ -1,0 +1,541 @@
+---
+title: 运行环境与配置存储
+description: HostEnv 宿主环境查询、PluginConfig 强类型配置、PluginStorage 键值存储与 Async 异步结果
+icon: HardDrive
+---
+
+```cpp title="引入"
+#include <CloverNT/API/HostEnv.hpp>
+#include <CloverNT/API/Storage/PluginConfig.hpp>
+#include <CloverNT/API/Storage/PluginStorage.hpp>
+#include <CloverNT/API/Future.hpp>
+```
+
+## 宿主环境（`HostEnv.hpp`）
+
+`CloverNT::Host` 命名空间提供桌面模式（Desktop）与无头模式（Headless）通用的宿主环境信息、能力标志与标准目录查询函数。
+
+### `RuntimeMode` 与 `EnvironmentInfo`
+
+`RuntimeMode` 标识当前宿主的运行模式。
+
+`EnvironmentInfo` 表示当前宿主的完整运行环境信息。
+
+<TypeTable
+  type={{
+    'RuntimeMode::Desktop': {
+      type: '0 (std::uint8_t)',
+      description: '桌面完整 Electron 宿主模式。',
+    },
+    'RuntimeMode::Headless': {
+      type: '1 (std::uint8_t)',
+      description: '无图形界面的纯后端无头宿主模式。',
+    },
+    'EnvironmentInfo::mode': {
+      type: 'std::string',
+      description: '运行模式名称："desktop" 或 "headless"。',
+    },
+    'EnvironmentInfo::hasUI': {
+      type: 'bool',
+      default: 'false',
+      description: '宿主是否提供图形界面与渲染进程支持（桌面模式下为 true）。',
+    },
+    'EnvironmentInfo::platform': {
+      type: 'std::string',
+      description: '操作系统标识："windows" 或 "linux"。',
+    },
+    'EnvironmentInfo::arch': {
+      type: 'std::string',
+      description: '处理器指令集架构："x64" 或 "arm64"。',
+    },
+    'EnvironmentInfo::qqVersion': {
+      type: 'std::string',
+      description: '当前运行的 QQNT 客户端版本号。',
+    },
+    'EnvironmentInfo::buildId': {
+      type: 'std::string',
+      description: '当前运行的 QQNT 构建编号（Build ID）。',
+    },
+    'EnvironmentInfo::appId': {
+      type: 'std::string',
+      description: '宿主当前使用的 QQNT 客户端 AppID 字符串。',
+    },
+    'EnvironmentInfo::qua': {
+      type: 'std::string',
+      description: '宿主当前使用的客户端 QUA 标识串。',
+    },
+    'EnvironmentInfo::coreDir': {
+      type: 'std::string',
+      description: 'CloverCore 动态库所在目录路径。',
+    },
+    'EnvironmentInfo::pluginsDir': {
+      type: 'std::string',
+      description: '插件根目录路径（<root>/plugins）。',
+    },
+    'EnvironmentInfo::configDir': {
+      type: 'std::string',
+      description: '全局配置根目录路径（<root>/config）。',
+    },
+    'EnvironmentInfo::dataDir': {
+      type: 'std::string',
+      description: '全局持久化数据根目录路径（<root>/data）。',
+    },
+    'EnvironmentInfo::logsDir': {
+      type: 'std::string',
+      description: '全局日志根目录路径（<root>/logs）。',
+    },
+    'EnvironmentInfo::appDir': {
+      type: 'std::string',
+      description: 'QQNT 应用资源目录路径。',
+    },
+    'EnvironmentInfo::nodeVersion': {
+      type: 'std::string',
+      description: '宿主内置的 Node.js 运行时版本字符串。',
+    },
+    'EnvironmentInfo::uvVersion': {
+      type: 'std::string',
+      description: '宿主内置的 libuv 版本字符串。',
+    },
+  }}
+/>
+
+### `Host` 查询与控制函数
+
+<TypeTable
+  type={{
+    resolveHostSymbol: {
+      type: 'void* resolveHostSymbol(const char* name) noexcept',
+      description: '从底层加载器（CloverLoader）或宿主主程序导出符号表中按名称查找 C 符号地址。',
+      parameters: [
+        { name: 'name', description: '以空字符结尾的导出符号名；为空指针或空串时直接返回 nullptr。' },
+      ],
+      returns: '符号地址指针；未找到时返回 nullptr。',
+    },
+    runtimeMode: {
+      type: 'RuntimeMode runtimeMode() noexcept',
+      description: '获取当前宿主的运行模式枚举值。',
+      returns: 'RuntimeMode::Desktop 或 RuntimeMode::Headless。',
+    },
+    runtimeModeName: {
+      type: 'std::string_view runtimeModeName() noexcept',
+      description: '获取当前宿主运行模式的小写名称字符串。',
+      returns: '"desktop" 或 "headless"。',
+    },
+    isHeadless: {
+      type: 'bool isHeadless() noexcept',
+      description: '判断当前宿主是否运行在无头（Headless）模式。',
+      returns: '无头模式下返回 true，桌面模式下返回 false。',
+    },
+    hasUI: {
+      type: 'bool hasUI() noexcept',
+      description: '判断当前宿主是否支持 Electron 渲染进程与图形界面（检查 CLOVER_HOST_CAP_UI 能力位）。',
+      returns: '具备图形界面时返回 true。',
+    },
+    capabilities: {
+      type: 'std::uint32_t capabilities() noexcept',
+      description: '查询宿主提供的底层能力位掩码（CloverHostCapability 组合值，详见 CloverLoader 的 Host.h）。',
+      returns: '32 位无符号能力位掩码。',
+    },
+    eventLogEnabled: {
+      type: 'bool eventLogEnabled() noexcept',
+      description: '查询宿主配置文件中是否开启了运行时事件详细日志（runtime.event_log）。',
+      returns: '开启时返回 true。',
+    },
+    'phase / setPhase': {
+      type: 'std::string phase() / void setPhase(std::string_view newPhase) noexcept',
+      description: '读取或更新宿主当前的启动与运行阶段标识字符串。\n底层未提供该符号时，phase() 默认返回 "ready"。',
+      parameters: [
+        { name: 'newPhase', description: '要设置的新阶段标识名（仅 setPhase 使用）。' },
+      ],
+      returns: 'phase() 返回当前阶段名称字符串。',
+    },
+    'appId / qua': {
+      type: 'std::string appId() / std::string qua()',
+      description: '读取宿主报告的 QQNT 客户端 AppID 与 QUA 字符串。',
+      returns: '对应的标识字符串；宿主未提供时返回空字符串。',
+    },
+    'configDirectory / dataDirectory / logsDirectory / pluginsDirectory': {
+      type: 'std::filesystem::path <fn>()',
+      description: '分别返回工作区全局配置根目录（<root>/config）、数据根目录（<root>/data）、日志根目录（<root>/logs）与插件根目录（<root>/plugins）。',
+      returns: '对应根目录的 std::filesystem::path。',
+    },
+    pluginConfigDirectory: {
+      type: 'std::filesystem::path pluginConfigDirectory(std::string_view pluginName)',
+      description: '获取指定插件专属的配置子目录路径。\n内部会去除混合插件的子插件后缀并过滤非法路径字符，映射到 <config_dir>/<sanitizedName>。',
+      parameters: [
+        { name: 'pluginName', description: '插件名或 ownerKey。' },
+      ],
+      returns: '插件专属配置目录路径。',
+    },
+    pluginDataDirectory: {
+      type: 'std::filesystem::path pluginDataDirectory(std::string_view pluginName)',
+      description: '获取指定插件专属的持久化数据子目录路径（<data_dir>/<sanitizedName>）。\n如果名称与系统保留目录（nt、env、downloads、temp_media、plugins）重名，会自动加上 "plugin_" 前缀。',
+      parameters: [
+        { name: 'pluginName', description: '插件名或 ownerKey。' },
+      ],
+      returns: '插件专属数据目录路径。',
+    },
+    environment: {
+      type: 'EnvironmentInfo environment(std::string_view coreDirOverride = {})',
+      description: '获取包含运行模式、平台架构、版本号与全部标准目录路径的宿主环境信息。',
+      parameters: [
+        { name: 'coreDirOverride', description: '可选的 CloverCore 目录覆盖路径；默认为空，自动取 CloverCore 模块自身所在目录。' },
+      ],
+      returns: '填充完成的 EnvironmentInfo 结构体。',
+    },
+  }}
+/>
+
+## 强类型插件配置（`Storage/PluginConfig.hpp`）
+
+`CloverNT::Storage` 命名空间提供基于 [`CloverNT::Reflect`](/docs/cpp-api/reflect) 反射序列化的配置文件读写接口，底层文件位于 `<config_dir>/<pluginName>/config.json`。
+
+### `PluginConfig<T>`
+
+面向聚合结构体的强类型配置对象。
+
+继承 `PluginBase` 的插件可直接调用 `this->config<T>(defaults)` 构造。
+
+<TypeTable
+  type={{
+    'PluginConfig(pluginName, defaults)': {
+      type: 'explicit PluginConfig(std::string_view pluginName, T defaults = {})',
+      description: '绑定指定插件的共享配置文件。\n首次构造时会自动把 defaults 中磁盘缺失的字段补齐写入文件，并完成初次反序列化加载。',
+      parameters: [
+        { name: 'pluginName', description: '目标插件名称。' },
+        { name: 'defaults', description: '结构体默认值实例。' },
+      ],
+    },
+    'get / operator* / operator->': {
+      type: 'const T& get() const / const T& operator*() const noexcept / const T* operator->() const noexcept',
+      description: '只读访问当前保存在内存中的配置结构体实例。',
+      returns: '当前配置值 T 的常量引用或常量指针。',
+    },
+    reload: {
+      type: 'Expected<void> reload()',
+      description: '从磁盘重新读取 JSON 文件，与 defaults 合并后反序列化更新内存缓存。\n字段反序列化失败时会回退为 defaults。',
+      returns: '成功返回空 Expected<void>；底层文件读取失败时返回 Filesystem 错误。',
+    },
+    save: {
+      type: 'Expected<void> save(const T& nextValue)',
+      description: '将新结构体序列化合并写入磁盘 JSON 文件，并同步更新内存缓存值。',
+      parameters: [
+        { name: 'nextValue', description: '待保存的新配置结构体。' },
+      ],
+      returns: '成功返回空 Expected<void>。',
+    },
+    update: {
+      type: 'template <class Mutator> Expected<void> update(Mutator&& fn)',
+      description: '复制当前配置副本交由 fn(T&) 修改，随后调用 save() 写入磁盘并更新内存缓存。',
+      parameters: [
+        { name: 'fn', description: '接收 T& 引用的修改函数或 Lambda。' },
+      ],
+      returns: 'save() 的保存结果。',
+    },
+    filePath: {
+      type: 'std::filesystem::path filePath() const',
+      description: '获取底层绑定的 JSON 配置文件路径。',
+      returns: '配置文件完整路径。',
+    },
+  }}
+/>
+
+```cpp title="使用强类型配置"
+struct PluginSettings {
+    std::int64_t adminUin{10000};
+    std::string  prefix{"/"};
+    bool         enableAutoReply{true};
+};
+
+class MyPlugin : public CloverNT::Plugin::PluginBase {
+public:
+    bool load() {
+        auto cfg = config<PluginSettings>();
+        logger().info("命令前缀: {}, 管理员: {}", cfg->prefix, cfg->adminUin);
+
+        auto saved = cfg.update([](PluginSettings& s) {
+            s.enableAutoReply = false;
+        });
+        if (!saved) {
+            logger().warn("保存配置失败: {}", saved.error().message);
+        }
+        return true;
+    }
+};
+```
+
+### `RawPluginConfig`
+
+动态无模式的底层配置读写类，供 `PluginConfig<T>` 与 JS 配置接口共享同一份文件状态，不可复制。
+
+<TypeTable
+  type={{
+    'RawPluginConfig(pluginName, filePath)': {
+      type: 'explicit RawPluginConfig(std::string pluginName, std::filesystem::path filePath = {})',
+      description: '按插件名和可选文件路径构造配置实例。\n跨组件共享配置时应优先调用 RawPluginConfig::forPlugin。',
+      parameters: [
+        { name: 'pluginName', description: '插件名称。' },
+        { name: 'filePath', description: '自定义 JSON 文件路径，为空时使用默认路径 <config_dir>/<pluginName>/config.json。' },
+      ],
+    },
+    'RawPluginConfig::forPlugin': {
+      type: 'static std::shared_ptr<RawPluginConfig> forPlugin(std::string_view pluginName)',
+      description: '获取或创建指定插件在进程内全局共享的 RawPluginConfig 实例。',
+      parameters: [
+        { name: 'pluginName', description: '插件名称。' },
+      ],
+      returns: '共享的 RawPluginConfig 指针。',
+    },
+    'pluginName / filePath': {
+      type: 'std::string_view pluginName() const noexcept / const std::filesystem::path& filePath() const noexcept',
+      description: '读取关联的插件名称与底层 JSON 文件路径。',
+    },
+    getAll: {
+      type: 'Reflect::BridgeValue getAll(const Reflect::BridgeValue* defaults = nullptr) const',
+      description: '获取完整配置对象树。\n传入非空 defaults 时会将其作为缺失键的回退默认值合并返回。',
+      parameters: [
+        { name: 'defaults', description: '可选的默认 BridgeObject 指针。' },
+      ],
+      returns: '合并后的 BridgeValue 对象。',
+    },
+    getField: {
+      type: 'std::optional<Reflect::BridgeValue> getField(std::string_view key, const Reflect::BridgeValue* defaults = nullptr) const',
+      description: '按顶层键名读取单个配置字段值。',
+      parameters: [
+        { name: 'key', description: '字段键名。' },
+        { name: 'defaults', description: '可选的默认配置对象指针。' },
+      ],
+      returns: '存在时返回对应 BridgeValue，否则返回 std::nullopt。',
+    },
+    setField: {
+      type: 'Expected<void> setField(std::string_view key, const Reflect::BridgeValue& value)',
+      description: '更新单个顶层字段值并保存到本地文件。',
+      parameters: [
+        { name: 'key', description: '字段键名。' },
+        { name: 'value', description: '新的字段值。' },
+      ],
+      returns: '成功返回空 Expected<void>。',
+    },
+    patch: {
+      type: 'Expected<void> patch(const Reflect::BridgeValue& partialObject)',
+      description: '将传入对象的顶层字段合并到当前配置并保存到本地文件。\n未出现在 partialObject 中的其他已有字段会保持不变。',
+      parameters: [
+        { name: 'partialObject', description: '包含待更新键值对的 BridgeObject。' },
+      ],
+      returns: '成功返回空 Expected<void>。',
+    },
+    ensureDefaults: {
+      type: 'Expected<void> ensureDefaults(const Reflect::BridgeValue& defaults)',
+      description: '检查当前配置并补齐 defaults 中存在但当前缺失的字段，有改动时自动保存到本地文件。',
+      parameters: [
+        { name: 'defaults', description: '默认配置 BridgeObject。' },
+      ],
+      returns: '成功返回空 Expected<void>。',
+    },
+    'reload / save': {
+      type: 'Expected<void> reload() / Expected<void> save()',
+      description: '强制从磁盘重新解析配置文件，或将当前内存配置完整写入磁盘。',
+    },
+  }}
+/>
+
+## 键值持久化存储（`Storage/PluginStorage.hpp`）
+
+`Storage::PluginStorage` 用于持久化保存插件的运行期状态与任意可反射类型的数据，默认文件路径为 `<data_dir>/<pluginName>/storage.json`。
+
+调用 `PluginBase::storage()` 可直接获取当前插件的存储实例引用。
+
+<TypeTable
+  type={{
+    'PluginStorage(pluginName, filePath)': {
+      type: 'explicit PluginStorage(std::string pluginName, std::filesystem::path filePath = {})',
+      description: '按插件名和可选文件路径构造键值存储实例（不可复制）。',
+      parameters: [
+        { name: 'pluginName', description: '插件名称。' },
+        { name: 'filePath', description: '自定义存储文件路径，为空时使用默认路径 <data_dir>/<pluginName>/storage.json。' },
+      ],
+    },
+    'PluginStorage::forPlugin': {
+      type: 'static std::shared_ptr<PluginStorage> forPlugin(std::string_view pluginName)',
+      description: '获取或创建指定插件在进程内共享的 PluginStorage 实例。',
+      parameters: [
+        { name: 'pluginName', description: '插件名称。' },
+      ],
+      returns: '共享的 PluginStorage 指针。',
+    },
+    'pluginName / filePath': {
+      type: 'std::string_view pluginName() const noexcept / const std::filesystem::path& filePath() const noexcept',
+      description: '读取关联的插件名称与底层存储文件路径。',
+    },
+    has: {
+      type: 'bool has(std::string_view key) const',
+      description: '检查指定键名是否存在。',
+      parameters: [
+        { name: 'key', description: '目标键名。' },
+      ],
+      returns: '键存在时返回 true。',
+    },
+    keys: {
+      type: 'std::vector<std::string> keys() const',
+      description: '列出当前存储中的全部键名。',
+      returns: '键名字符串列表。',
+    },
+    'get<T>': {
+      type: 'template <class T> std::optional<T> get(std::string_view key) const',
+      description: '读取指定键并反序列化为类型 T。\n键不存在或类型转换失败时返回 std::nullopt。',
+      parameters: [
+        { name: 'key', description: '目标键名。' },
+      ],
+      returns: '成功返回 T，否则返回 std::nullopt。',
+    },
+    'getOr<T>': {
+      type: 'template <class T> T getOr(std::string_view key, T fallback) const',
+      description: '读取指定键并反序列化为类型 T。\n键不存在或类型转换失败时返回 fallback。',
+      parameters: [
+        { name: 'key', description: '目标键名。' },
+        { name: 'fallback', description: '回退默认值。' },
+      ],
+      returns: '存储值或 fallback。',
+    },
+    'set<T>': {
+      type: 'template <class T> Expected<void> set(std::string_view key, const T& value)',
+      description: '将任意支持 Reflect::toBridge 的类型值序列化写入指定键并保存到本地文件。',
+      parameters: [
+        { name: 'key', description: '目标键名。' },
+        { name: 'value', description: '待写入的强类型值。' },
+      ],
+      returns: '成功返回空 Expected<void>。',
+    },
+    'getRaw / setRaw': {
+      type: 'std::optional<Reflect::BridgeValue> getRaw(std::string_view key) const / Expected<void> setRaw(std::string_view key, const Reflect::BridgeValue& value)',
+      description: '直接以动态 Reflect::BridgeValue 形式读取或写入键值。',
+    },
+    remove: {
+      type: 'bool remove(std::string_view key)',
+      description: '删除指定键并更新存储文件。',
+      parameters: [
+        { name: 'key', description: '待删除的键名。' },
+      ],
+      returns: '键原本存在且被移除时返回 true。',
+    },
+    'clear / reload / flush': {
+      type: 'Expected<void> clear() / Expected<void> reload() / Expected<void> flush()',
+      description: '分别用于清空全部键值、从磁盘重新读取数据、将当前内存数据立即写入本地文件。',
+    },
+  }}
+/>
+
+## 异步结果与协程（`Future.hpp`）
+
+`CloverNT::Async` 命名空间定义了异步返回值 `Future<T>` 与结果设置器 `Promise<T>`。
+
+`NtClient` 的全部异步业务接口均返回 `Async::Future<T>`。
+
+### `Async::Future<T>`
+
+`Async::Future<T>`（默认模板参数 `T = void`）是 [`Reflect::Async<T>`](/docs/cpp-api/reflect) 的类型别名，支持 `.then(...)` 回调、C++20 `co_await` 协程以及工作线程阻塞等待。
+
+<TypeTable
+  type={{
+    'Future<T>::resolved': {
+      type: 'static Future<T> resolved(const T& value) / static Future<void> resolved()',
+      description: '直接创建一个已完成并持有成功结果的 Future。',
+      parameters: [
+        { name: 'value', description: '已完成的值（T 非 void 时）。' },
+      ],
+      returns: '处于完成状态的 Future<T>。',
+    },
+    'Future<T>::rejected': {
+      type: 'static Future<T> rejected(Error error)',
+      description: '直接创建一个已失败并持有 Error 的 Future。',
+      parameters: [
+        { name: 'error', description: '失败错误对象。' },
+      ],
+      returns: '处于失败状态的 Future<T>。',
+    },
+    'valid / ready': {
+      type: 'bool valid() const noexcept / bool ready() const',
+      description: '判断底层共享状态指针是否非空（valid），或异步操作是否已完成（ready）。',
+    },
+    then: {
+      type: 'template <class Fn> void then(Fn&& callback) const',
+      description: '注册完成回调，签名为 void(Expected<T>)。\n如果当前已完成则立即调用，否则在完成该任务的线程上异步触发。',
+      parameters: [
+        { name: 'callback', description: '接收 Expected<T> 的可调用对象。' },
+      ],
+    },
+    get: {
+      type: 'Expected<T> get() const',
+      description: '阻塞当前线程直至异步结果就绪并返回 Expected<T>。',
+      returns: '异步操作的最终 Expected<T> 结果。',
+    },
+    'operator co_await': {
+      type: 'Awaiter operator co_await() const noexcept',
+      description: '在返回 Async::Future<R>（或其他协程类型）的 C++20 协程中挂起等待结果，恢复后直接返回 Expected<T>。',
+      returns: '返回 Expected<T> 的协程等待对象。',
+    },
+    rawState: {
+      type: 'const Reflect::BridgeAsync& rawState() const noexcept',
+      description: '获取底层跨语言共享异步状态句柄。',
+    },
+  }}
+/>
+
+<Callout type="warn">
+  不要在 Node.js 与 V8 主事件循环线程上调用阻塞式的 `Future::get()`；如果该异步任务依赖主线程回调（如 IPC 响应或 JS Promise 完成），会导致死锁。
+
+  在主线程或事件回调中请使用 `.then(...)` 或 C++20 `co_await` 协程；如果需要在后台阻塞等待，可将 RPC 端点配置为 `Bridge::ExecutionPolicy::WorkerPool`。
+</Callout>
+
+### `Async::Promise<T>`
+
+`Promise<T>`（默认模板参数 `T = void`）用于手动创建并完成关联的 `Future<T>`。
+
+<TypeTable
+  type={{
+    'Promise() / Promise(state)': {
+      type: 'Promise() / explicit Promise(Reflect::BridgeAsync state) noexcept',
+      description: '默认构造创建新的异步共享状态，或包装已有的 BridgeAsync 状态句柄。',
+    },
+    'future / getFuture': {
+      type: 'Future<T> future() const noexcept / Future<T> getFuture() const noexcept',
+      description: '获取与此 Promise 共享底层状态的 Future<T> 对象（两个方法等价）。',
+      returns: '关联的 Future<T> 实例。',
+    },
+    resolve: {
+      type: 'void resolve(U&& value) const / void resolve() const',
+      description: '写入成功结果并完成异步状态（T 为 void 时使用无参重载；如果值转换到 BridgeValue 失败则自动转为 reject）。\n仅首次调用生效，后续重复调用会被忽略。',
+      parameters: [
+        { name: 'value', description: '成功产出的结果值（T 非 void 时）。' },
+      ],
+    },
+    reject: {
+      type: 'void reject(Error error) const',
+      description: '写入失败 Error 并完成异步状态。',
+      parameters: [
+        { name: 'error', description: '失败错误对象。' },
+      ],
+    },
+    settle: {
+      type: 'void settle(Expected<T> outcome) const',
+      description: '根据 Expected<T> 是否成功，自动调用 resolve 或 reject 完成异步状态。',
+      parameters: [
+        { name: 'outcome', description: '操作结果 Expected<T>。' },
+      ],
+    },
+    rawState: {
+      type: 'const Reflect::BridgeAsync& rawState() const noexcept',
+      description: '获取底层 Reflect::BridgeAsync 共享状态引用。',
+    },
+  }}
+/>
+
+```cpp title="C++20 协程示例"
+CloverNT::Async::Future<std::string> fetchGreeting(CloverNT::Nt::NtClient& nt) {
+    auto info = co_await nt.auth.getSelfInfo();
+    if (!info) {
+        co_return CloverNT::unexpected(info.error());
+    }
+    co_return "Hello, " + info->nick;
+}
+```

@@ -1,0 +1,836 @@
+---
+title: 群组管理
+description: GroupService 群资料与成员查询、群管操作、公告、精华消息、群荣誉、签到与入群审批接口
+icon: Users
+---
+
+`GroupService`（`nt().group()` / `nt.group`）提供已加入群列表与群详情查询、群成员查询与搜索、移出群成员、单人禁言与全员禁言、管理员任命、群主转让、群名片与群专属头衔设置接口。
+
+同时还提供群公告读写、精华消息管理、群荣誉榜单查询、每日群签到以及加群与邀请请求审批接口。
+
+<Tabs items={['C++', 'JavaScript / TypeScript']}>
+  <Tab value="C++">
+
+```cpp
+#include <CloverNT/API/Nt/Services/GroupAndFriendService.hpp>
+#include <CloverNT/API/Nt/Types/GroupTypes.hpp>
+#include <CloverNT/API/Nt/Types/FriendAndUserTypes.hpp>
+```
+
+  </Tab>
+  <Tab value="JavaScript / TypeScript">
+
+```ts
+import { group } from 'clover:nt';
+import type {
+    GroupAnnouncementInfo,
+    GroupAtAllRemainInfo,
+    GroupEssenceMessage,
+    GroupHonorInfo,
+    GroupHonorMember,
+    GroupInfo,
+    GroupMemberInfo,
+    GroupRequestInfo,
+} from '@clovernt/sdk';
+```
+
+  </Tab>
+</Tabs>
+
+## 群与群成员查询
+
+<TypeTable
+  id="group-query-methods"
+  type={{
+    'getList(forceRefresh?)': {
+      type: 'Future<std::vector<GroupInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<GroupInfo>>\nTS:  Promise<GroupInfo[]>',
+      description: '获取当前账号已加入的全部 QQ 群列表。',
+      parameters: [
+        { name: 'forceRefresh', description: '是否忽略本地缓存并向服务端重新拉取（bool，可选），默认为 false。' },
+      ],
+      default: 'forceRefresh = false',
+      returns: '已加入群聊数组 GroupInfo[]。',
+    },
+    'getInfo(groupId, forceRefresh?)': {
+      type: 'Future<std::optional<GroupInfo>>',
+      typeDescription: 'C++: Async::Future<std::optional<GroupInfo>>\nTS:  Promise<GroupInfo>',
+      description: '获取指定 QQ 群的详细资料（包含群主、成员人数与容量上限、群等级、全员禁言状态、建群时间与群简介）。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'forceRefresh', description: '是否强制向服务端刷新群详情（bool，可选），默认为 false。' },
+      ],
+      default: 'forceRefresh = false',
+      returns: '群资料 GroupInfo；未找到目标群时 C++ 返回 std::nullopt，JS 返回错误。',
+    },
+    'getMemberList(groupId, forceRefresh?)': {
+      type: 'Future<std::vector<GroupMemberInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<GroupMemberInfo>>\nTS:  Promise<GroupMemberInfo[]>',
+      description: '获取指定 QQ 群的完整群成员列表。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'forceRefresh', description: '是否绕过本地缓存强制从服务端全量拉取（bool，可选），默认为 false。' },
+      ],
+      default: 'forceRefresh = false',
+      returns: '群成员资料数组 GroupMemberInfo[]。',
+    },
+    'getMemberInfo(groupId, userUin, forceRefresh?)': {
+      type: 'Future<std::optional<GroupMemberInfo>>',
+      typeDescription: 'C++: Async::Future<std::optional<GroupMemberInfo>>\nTS:  Promise<GroupMemberInfo>',
+      description: '查询指定群成员在该群内的详细资料。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'userUin', description: '目标群成员 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'forceRefresh', description: '是否强制向服务端刷新该成员资料（bool，可选），默认为 false。' },
+      ],
+      default: 'forceRefresh = false',
+      returns: '群成员资料 GroupMemberInfo；目标用户不在该群时 C++ 返回 std::nullopt，JS 返回错误。',
+    },
+    'searchMembers(groupId, keyword)': {
+      type: 'Future<std::vector<GroupMemberInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<GroupMemberInfo>>\nTS:  Promise<GroupMemberInfo[]>',
+      description: '在指定群内按昵称、群名片、拼音或 QQ 号关键词搜索匹配的群成员。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'keyword', description: '搜索关键词（string）。' },
+      ],
+      returns: '匹配的群成员数组 GroupMemberInfo[]。',
+    },
+    'getShutUpMemberList(groupId)': {
+      type: 'Future<std::vector<GroupMemberInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<GroupMemberInfo>>\nTS:  Promise<GroupMemberInfo[]>',
+      description: '获取指定群当前正处于单人禁言状态的全部群成员列表。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '当前被禁言的群成员数组 GroupMemberInfo[]。',
+    },
+    'getRemainAtAllCount(groupId)': {
+      type: 'Future<GroupAtAllRemainInfo>',
+      typeDescription: 'C++: Async::Future<GroupAtAllRemainInfo>\nTS:  Promise<GroupAtAllRemainInfo>',
+      description: '查询当前账号在指定群内是否可发送 @全体成员，以及全群与本人当日剩余可用次数。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '包含 @全体成员权限与当日剩余次数的 GroupAtAllRemainInfo。',
+    },
+  }}
+/>
+
+## 成员管理、权限、头衔与群设置
+
+<TypeTable
+  id="group-admin-methods"
+  type={{
+    'kickMember(groupId, userUin, rejectAddAgain?, reason?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将指定成员移出群聊。\n移出普通成员需要管理员或群主权限，移出管理员需要群主权限。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'userUin', description: '要移出的群成员 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'rejectAddAgain', description: '是否将该用户加入本群黑名单并拒绝再次申请入群（bool，可选），默认为 false。' },
+        { name: 'reason', description: '移出备注原因（string，可选），默认为空字符串 ""。' },
+      ],
+      default: 'rejectAddAgain = false, reason = ""',
+      returns: '移出完成时 resolve，无返回值。',
+    },
+    'muteMember(groupId, userUin, durationSeconds)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '对单个群成员设置禁言或解除禁言。\n需要管理员或群主权限，且管理员不能禁言其他管理员或群主。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'userUin', description: '目标群成员 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'durationSeconds', description: '禁言持续时长，单位为秒（int32_t / number）；传 0 表示解除禁言，单人禁言上限为 2592000 秒（30 天）。' },
+      ],
+      returns: '操作完成时 resolve，无返回值。',
+    },
+    'muteAll(groupId, enable)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '开启或关闭群全员禁言。\n需要管理员或群主权限。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'enable', description: '为 true 时开启全员禁言，为 false 时关闭全员禁言（bool）。' },
+      ],
+      returns: '操作完成时 resolve，无返回值。',
+    },
+    'setAdmin(groupId, userUin, enable)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '任命或撤销群成员的管理员身份。\n仅群主可调用。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'userUin', description: '目标群成员 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'enable', description: '为 true 时设为管理员，为 false 时撤销管理员身份（bool）。' },
+      ],
+      returns: '操作完成时 resolve，无返回值。',
+    },
+    'transferGroup(groupId, targetUin)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将群主身份转让给群内另一位成员。\n仅当前群主可调用。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'targetUin', description: '接收群主身份的成员 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '转让完成时 resolve，无返回值。',
+    },
+    'setCard(groupId, userUin, card)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '修改群成员的群名片（群昵称）。\n普通成员只能修改自己的群名片，管理员与群主可以修改任意成员的群名片。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'userUin', description: '目标成员 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'card', description: '新的群名片（string，上限约 60 字节 UTF-8）；传空字符串 "" 清空群名片并恢复显示个人昵称。' },
+      ],
+      returns: '修改完成时 resolve，无返回值。',
+    },
+    'setSpecialTitle(groupId, userUin, specialTitle, durationSeconds?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '设置或清除群成员的自定义群专属头衔。\n仅群主可调用；桌面模式下需要先解锁 Packet 接口族，无头模式下默认可用。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'userUin', description: '目标群成员 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'specialTitle', description: '专属头衔文本（string，上限 18 字节 UTF-8，即最多 6 个汉字）；传空字符串 "" 清除专属头衔。' },
+        { name: 'durationSeconds', description: '头衔有效时长，单位为秒（C++ 为 int64_t，JS 可传 number 或 bigint，可选）；传 -1（默认）表示永久有效。' },
+      ],
+      default: 'durationSeconds = -1',
+      returns: '设置完成时 resolve，无返回值。',
+    },
+    'setIdentityTitleInfo(groupId, userUin, titleId, titleText?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '设置群成员互动身份标识或活跃等级头衔展示样式。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'userUin', description: '目标群成员 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'titleId', description: '身份头衔模板 ID（int32_t / number）。' },
+        { name: 'titleText', description: '附加头衔文本（string，可选），默认为空字符串 ""。' },
+      ],
+      default: 'titleText = ""',
+      returns: '设置完成时 resolve，无返回值。',
+    },
+    'setName(groupId, groupName)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '修改群名称。\n普通群聊需要管理员或群主权限。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'groupName', description: '新的群名称（string）。' },
+      ],
+      returns: '修改完成时 resolve，无返回值。',
+    },
+    'setRemark(groupId, remark)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '修改仅当前账号自己可见的本地群聊备注名称。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'remark', description: '群备注名（string）；传空字符串 "" 清空群备注。' },
+      ],
+      returns: '修改完成时 resolve，无返回值。',
+    },
+    'setMsgMask(groupId, maskType)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '设置指定群聊的消息接收与提醒屏蔽策略。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'maskType', description: '消息提醒策略枚举值（int32_t / number）：1 为接收消息并提醒，2 为收进群助手且不提醒，3 为完全屏蔽群消息，4 为接收消息但不提醒。' },
+      ],
+      returns: '设置完成时 resolve，无返回值。',
+    },
+    'setTop(groupId, isTop)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将指定群聊在会话列表中置顶或取消置顶。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'isTop', description: '为 true 时置顶，为 false 时取消置顶（bool）。' },
+      ],
+      returns: '设置完成时 resolve，无返回值。',
+    },
+    'setAvatar(groupId, imageFile)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '上传并更换群头像。\n需要管理员或群主权限。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'imageFile', description: '图片本地路径、file:// URI、HTTP(S) 链接或 base64:// 数据（string）。' },
+      ],
+      returns: '更换完成时 resolve，无返回值。',
+    },
+    'quit(groupId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '主动退出指定 QQ 群。\n仅非群主成员可调用；如果当前账号是群主，需要先转让群主或调用 dismiss 解散群聊。',
+      parameters: [
+        { name: 'groupId', description: '待退出的群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '退群完成时 resolve，无返回值。',
+    },
+    'dismiss(groupId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '解散指定 QQ 群。\n仅群主可调用。',
+      parameters: [
+        { name: 'groupId', description: '待解散的群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '解散完成时 resolve，无返回值。',
+    },
+  }}
+/>
+
+## 群公告、精华消息、群荣誉、签到与入群审批
+
+<TypeTable
+  id="group-content-and-request-methods"
+  type={{
+    'getAnnouncements(groupId)': {
+      type: 'Future<std::vector<GroupAnnouncementInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<GroupAnnouncementInfo>>\nTS:  Promise<GroupAnnouncementInfo[]>',
+      description: '获取指定群的全部群公告列表。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '群公告数组 GroupAnnouncementInfo[]。',
+    },
+    'sendAnnouncement(groupId, content, imageFile?, pinned?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '发布一条新群公告（支持附带单张配图与置顶标志）。\n需要管理员或群主权限。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'content', description: '群公告正文文本（string）。' },
+        { name: 'imageFile', description: '可选的公告配图本地路径、file:// URI、HTTP(S) 链接或 base64:// 数据（string），默认为空字符串 ""。' },
+        { name: 'pinned', description: '是否置顶该公告（bool，可选），默认为 false。' },
+      ],
+      default: 'imageFile = "", pinned = false',
+      returns: '新发布的群公告 ID（noticeId，string）。',
+    },
+    'deleteAnnouncement(groupId, noticeId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '删除指定的群公告。\n需要管理员或群主权限。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'noticeId', description: '群公告 ID（string，取自 getAnnouncements 或 sendAnnouncement）。' },
+      ],
+      returns: '删除完成时 resolve，无返回值。',
+    },
+    'getEssenceMessages(groupId)': {
+      type: 'Future<std::vector<GroupEssenceMessage>>',
+      typeDescription: 'C++: Async::Future<std::vector<GroupEssenceMessage>>\nTS:  Promise<GroupEssenceMessage[]>',
+      description: '获取指定群的全部精华消息列表。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '群精华消息数组 GroupEssenceMessage[]。',
+    },
+    'addEssenceMessage(groupId, messageId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将群内指定消息设为精华消息。\n需要管理员或群主权限，且目标消息需要存在于当前运行期的消息索引中。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'messageId', description: '目标消息的 32 位短 messageId（int32_t / number）。' },
+      ],
+      returns: '设置完成时 resolve，无返回值。',
+    },
+    'removeEssenceMessage(groupId, messageId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将指定消息移出群精华消息列表。\n需要管理员或群主权限。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'messageId', description: '目标消息的 32 位短 messageId（int32_t / number）。' },
+      ],
+      returns: '移除完成时 resolve，无返回值。',
+    },
+    'getHonorInfo(groupId, type?)': {
+      type: 'Future<GroupHonorInfo>',
+      typeDescription: 'C++: Async::Future<GroupHonorInfo>\nTS:  Promise<GroupHonorInfo>',
+      description: '获取指定群的群荣誉榜单（龙王、群聊之火、群聊炽焰、冒尖小春笋与快乐源泉）。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'type', description: '筛选类别（string，可选）："all"（全部，默认）、"talkative"（龙王）、"performer"（群聊之火）、"legend"（群聊炽焰）、"strong_newbie"（冒尖小春笋）或 "emotion"（快乐源泉）。' },
+      ],
+      default: 'type = "all"',
+      returns: '群荣誉榜单信息 GroupHonorInfo。',
+    },
+    'signIn(groupId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '在指定 QQ 群执行每日群签到打卡。\n桌面模式下需要先解锁 Packet 接口族，无头模式下默认可用。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '签到完成时 resolve，无返回值。',
+    },
+    'requestJoinGroup(groupId, comment?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '向指定 QQ 群发送入群申请。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'comment', description: '入群验证留言（string，可选），默认为空字符串 ""。' },
+      ],
+      default: 'comment = ""',
+      returns: '申请发送完成时 resolve，无返回值。',
+    },
+    'getShareCardArkJson(groupId)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '生成指定 QQ 群带官方签名的推荐群聊名片 Ark JSON 字符串（可直接传给 MessageBuilder::json 或 seg.json 发送）。',
+      parameters: [
+        { name: 'groupId', description: '要生成分享名片的群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '带官方签名的推荐群聊名片 Ark JSON 字符串（string）。',
+    },
+    'getPendingRequests()': {
+      type: 'Future<std::vector<GroupRequestInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<GroupRequestInfo>>\nTS:  Promise<GroupRequestInfo[]>',
+      description: '获取当前账号收到的加群申请与受邀进群系统通知列表。',
+      returns: '群请求通知数组 GroupRequestInfo[]。',
+    },
+    'handleRequest(flag, approve, reason?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '审批同意或拒绝一条加群申请或群邀请请求。',
+      parameters: [
+        { name: 'flag', description: '由 clovernt:group-request 事件或 getPendingRequests() 返回的请求标识（string）。' },
+        { name: 'approve', description: '为 true 时同意请求，为 false 时拒绝请求（bool）。' },
+        { name: 'reason', description: '拒绝时展示给申请人的理由文本（string，可选），默认为空字符串 ""。' },
+      ],
+      default: 'reason = ""',
+      returns: '审批完成时 resolve，无返回值。',
+    },
+  }}
+/>
+
+## 数据结构
+
+### `GroupInfo`
+
+<StructTable
+  id="struct-group-info"
+  name="GroupInfo"
+  kind="struct"
+  summary={"QQ 群概要与详细资料。"}
+  fields={{
+    'groupId': {
+      type: 'int64_t（JS: bigint）',
+      description: 'QQ 群号。',
+    },
+    'groupCode': {
+      type: 'string',
+      description: '十进制群号字符串。',
+    },
+    'groupName': {
+      type: 'string',
+      description: '群名称。',
+    },
+    'memberCount': {
+      type: 'int32_t（JS: number）',
+      description: '当前群成员人数。',
+    },
+    'maxMemberCount': {
+      type: 'int32_t（JS: number）',
+      description: '群最大成员容量上限（例如 200、500、1000、2000、3000）。',
+    },
+    'groupLevel': {
+      type: 'int32_t（JS: number）',
+      description: '群活跃等级。',
+    },
+    'ownerUin': {
+      type: 'int64_t（JS: bigint）',
+      description: '群主 QQ 号。',
+    },
+    'ownerUid': {
+      type: 'string',
+      description: '群主 NT UID。',
+    },
+    'isAdmin': {
+      type: 'bool',
+      description: '当前登录账号在该群是否拥有管理权限（身为管理员或群主时均为 true）。',
+    },
+    'isOwner': {
+      type: 'bool',
+      description: '当前登录账号是否为该群群主。',
+    },
+    'wholeMuted': {
+      type: 'bool',
+      description: '该群当前是否开启了全员禁言。',
+    },
+    'remark': {
+      type: 'string',
+      description: '当前账号为该群设置的本地备注名（未设置时为空字符串）。',
+    },
+    'avatarUrl': {
+      type: 'string',
+      description: '群头像下载直链 URL。',
+    },
+    'createTime': {
+      type: 'int64_t（JS: bigint）',
+      description: '建群时间 Unix 时间戳（单位：秒）。',
+    },
+    'description': {
+      type: 'string',
+      description: '群简介文本。',
+    },
+  }}
+/>
+
+### `GroupMemberInfo`
+
+<StructTable
+  id="struct-group-member-info"
+  name="GroupMemberInfo"
+  kind="struct"
+  summary={"群成员详细资料。"}
+  fields={{
+    'groupId': {
+      type: 'int64_t（JS: bigint）',
+      description: '所属群号。',
+    },
+    'uin': {
+      type: 'int64_t（JS: bigint）',
+      description: '群成员 QQ 号。',
+    },
+    'uid': {
+      type: 'string',
+      description: '群成员 NT UID。',
+    },
+    'nickname': {
+      type: 'string',
+      description: '群成员个人 QQ 昵称。',
+    },
+    'card': {
+      type: 'string',
+      description: '群名片（未设置群名片时为空字符串）。',
+    },
+    'role': {
+      type: 'string',
+      description: '群内身份角色："owner"（群主）、"admin"（管理员）或 "member"（普通成员）。',
+    },
+    'specialTitle': {
+      type: 'string',
+      description: '群主授予的自定义专属头衔（无头衔时为空字符串）。',
+    },
+    'specialTitleExpireTime': {
+      type: 'int64_t（JS: bigint）',
+      description: '专属头衔过期 Unix 时间戳（单位：秒；-1 或 0 表示永久有效）。',
+    },
+    'joinTime': {
+      type: 'int64_t（JS: bigint）',
+      description: '入群时间 Unix 时间戳（单位：秒）。',
+    },
+    'lastSpeakTime': {
+      type: 'int64_t（JS: bigint）',
+      description: '最后一次群内发言 Unix 时间戳（单位：秒）。',
+    },
+    'shutUpTimestamp': {
+      type: 'int64_t（JS: bigint）',
+      description: '单人禁言解除 Unix 时间戳（单位：秒；大于当前时间表示正处于禁言中，0 表示未禁言）。',
+    },
+    'level': {
+      type: 'int32_t（JS: number）',
+      description: '群成员活跃等级数值。',
+    },
+    'sex': {
+      type: 'int32_t（JS: number）',
+      description: '性别（0 为未知，1 为男，2 为女）。',
+    },
+    'age': {
+      type: 'int32_t（JS: number）',
+      description: '年龄。',
+    },
+    'area': {
+      type: 'string',
+      description: '所在地描述。',
+    },
+    'unfriendly': {
+      type: 'bool',
+      description: '是否存在不良记录标记。',
+    },
+    'cardChangeable': {
+      type: 'bool',
+      description: '是否允许该成员自行修改群名片。',
+    },
+    'avatarUrl': {
+      type: 'string',
+      description: '成员头像下载直链 URL。',
+    },
+  }}
+/>
+
+### `GroupAtAllRemainInfo`
+
+<StructTable
+  id="struct-group-at-all-remain-info"
+  name="GroupAtAllRemainInfo"
+  kind="struct"
+  summary={"群内 @全体成员 权限与当日剩余次数信息。"}
+  fields={{
+    'canAtAll': {
+      type: 'bool',
+      description: '当前登录账号此时是否可在该群发送 @全体成员。',
+    },
+    'remainAtAllCountForGroup': {
+      type: 'int32_t（JS: number）',
+      description: '该群今日全体管理员与群主合计剩余可 @全体成员 次数。',
+    },
+    'remainAtAllCountForUin': {
+      type: 'int32_t（JS: number）',
+      description: '当前登录账号今日在该群剩余可 @全体成员 次数。',
+    },
+  }}
+/>
+
+### `GroupHonorMember`
+
+<StructTable
+  id="struct-group-honor-member"
+  name="GroupHonorMember"
+  kind="struct"
+  summary={"群荣誉榜单中的单个成员条目。"}
+  fields={{
+    'uin': {
+      type: 'int64_t（JS: bigint）',
+      description: '上榜成员 QQ 号。',
+    },
+    'nickname': {
+      type: 'string',
+      description: '上榜成员显示名称。',
+    },
+    'avatarUrl': {
+      type: 'string',
+      description: '上榜成员头像 URL。',
+    },
+    'description': {
+      type: 'string',
+      description: '荣誉描述文案（例如连续获得天数说明）。',
+    },
+    'dayCount': {
+      type: 'int32_t（JS: number）',
+      description: '累计或连续获得该荣誉的天数。',
+    },
+  }}
+/>
+
+### `GroupHonorInfo`
+
+<StructTable
+  id="struct-group-honor-info"
+  name="GroupHonorInfo"
+  kind="struct"
+  summary={"群荣誉榜单汇总信息。"}
+  fields={{
+    'groupId': {
+      type: 'int64_t（JS: bigint）',
+      description: '所属群号。',
+    },
+    'currentTalkative': {
+      type: 'std::optional<GroupHonorMember>',
+      required: false,
+      description: '当前在任「龙王」成员（本群暂无龙王时 C++ 为 std::nullopt，JS 为 undefined）。',
+    },
+    'talkativeList': {
+      type: 'GroupHonorMember[]',
+      description: '历史「龙王」榜单成员列表。',
+    },
+    'performerList': {
+      type: 'GroupHonorMember[]',
+      description: '「群聊之火」榜单成员列表。',
+    },
+    'legendList': {
+      type: 'GroupHonorMember[]',
+      description: '「群聊炽焰」榜单成员列表。',
+    },
+    'strongNewbieList': {
+      type: 'GroupHonorMember[]',
+      description: '「冒尖小春笋」榜单成员列表。',
+    },
+    'emotionList': {
+      type: 'GroupHonorMember[]',
+      description: '「快乐源泉」榜单成员列表。',
+    },
+  }}
+/>
+
+### `GroupAnnouncementInfo`
+
+<StructTable
+  id="struct-group-announcement-info"
+  name="GroupAnnouncementInfo"
+  kind="struct"
+  summary={"群公告条目。"}
+  fields={{
+    'noticeId': {
+      type: 'string',
+      description: '群公告唯一 ID。',
+    },
+    'senderUin': {
+      type: 'int64_t（JS: bigint）',
+      description: '公告发布者 QQ 号。',
+    },
+    'publishTime': {
+      type: 'int64_t（JS: bigint）',
+      description: '公告发布 Unix 时间戳（单位：秒）。',
+    },
+    'content': {
+      type: 'string',
+      description: '群公告正文内容。',
+    },
+    'imageId': {
+      type: 'string',
+      description: '公告配图 ID（无配图时为空字符串）。',
+    },
+    'imageWidth': {
+      type: 'int32_t（JS: number）',
+      description: '公告配图像素宽度（无配图时为 0）。',
+    },
+    'imageHeight': {
+      type: 'int32_t（JS: number）',
+      description: '公告配图像素高度（无配图时为 0）。',
+    },
+    'pinned': {
+      type: 'bool',
+      description: '该公告是否处于置顶状态。',
+    },
+    'confirmedCount': {
+      type: 'int32_t（JS: number）',
+      description: '已确认阅读该公告的成员人数。',
+    },
+  }}
+/>
+
+### `GroupEssenceMessage`
+
+<StructTable
+  id="struct-group-essence-message"
+  name="GroupEssenceMessage"
+  kind="struct"
+  summary={"群精华消息条目。"}
+  fields={{
+    'groupId': {
+      type: 'int64_t（JS: bigint）',
+      description: '所属群号。',
+    },
+    'messageId': {
+      type: 'int32_t（JS: number）',
+      description: '该消息在当前进程内的 32 位短消息 ID（未命中当前运行期缓存时为 0）。',
+    },
+    'msgId': {
+      type: 'string',
+      description: '该消息的原始长 msgId（未命中本地记录时为空字符串）。',
+    },
+    'msgSeq': {
+      type: 'int64_t（JS: bigint）',
+      description: '原消息在群内的消息序列号（可传给 msg.getSingleMessageBySeq 拉取完整消息内容）。',
+    },
+    'msgRandom': {
+      type: 'int64_t（JS: bigint）',
+      description: '原消息随机数。',
+    },
+    'senderUin': {
+      type: 'int64_t（JS: bigint）',
+      description: '原消息发送者 QQ 号。',
+    },
+    'senderName': {
+      type: 'string',
+      description: '原消息发送者显示名称。',
+    },
+    'operatorUin': {
+      type: 'int64_t（JS: bigint）',
+      description: '将其设为精华消息的管理员或群主 QQ 号。',
+    },
+    'operatorName': {
+      type: 'string',
+      description: '设精操作者显示名称。',
+    },
+    'addTime': {
+      type: 'int64_t（JS: bigint）',
+      description: '设为精华消息的 Unix 时间戳（单位：秒）。',
+    },
+    'contentSummary': {
+      type: 'string',
+      description: '精华消息内容的纯文本摘要。',
+    },
+  }}
+/>
+
+### `GroupRequestInfo`
+
+<StructTable
+  id="struct-group-request-info"
+  name="GroupRequestInfo"
+  kind="struct"
+  summary={"加群申请或受邀进群系统通知（同时也是 [clovernt:group-request](/docs/nt-api/events) 事件的数据结构）。"}
+  fields={{
+    'flag': {
+      type: 'string',
+      description: '唯一请求审批标识，用于传给 group.handleRequest(flag, approve, reason?)。',
+    },
+    'seq': {
+      type: 'string',
+      description: '系统通知原始序列号字符串。',
+    },
+    'groupId': {
+      type: 'int64_t（JS: bigint）',
+      description: '目标群号。',
+    },
+    'groupName': {
+      type: 'string',
+      description: '目标群名称。',
+    },
+    'subType': {
+      type: 'string',
+      description: '请求子类型："add" 表示用户主动申请入群，"invite" 表示群成员邀请他人或邀请当前账号入群。',
+    },
+    'initiatorUid': {
+      type: 'string',
+      description: '申请入群用户的 NT UID。',
+    },
+    'initiatorUin': {
+      type: 'int64_t（JS: bigint）',
+      description: '申请入群用户的 QQ 号。',
+    },
+    'initiatorName': {
+      type: 'string',
+      description: '申请入群用户的昵称。',
+    },
+    'invitorUid': {
+      type: 'string',
+      description: '邀请人的 NT UID（普通主动申请入群时为空字符串）。',
+    },
+    'invitorUin': {
+      type: 'int64_t（JS: bigint）',
+      description: '邀请人的 QQ 号（普通主动申请入群时为 0）。',
+    },
+    'invitorName': {
+      type: 'string',
+      description: '邀请人的昵称（普通主动申请入群时为空字符串）。',
+    },
+    'actorUin': {
+      type: 'int64_t（JS: bigint）',
+      description: '已处理该请求的管理员或群主 QQ 号（尚未处理时为 0）。',
+    },
+    'comment': {
+      type: 'string',
+      description: '入群申请填写的验证留言。',
+    },
+    'timestamp': {
+      type: 'int64_t（JS: bigint）',
+      description: '请求产生 Unix 时间戳（单位：秒）。',
+    },
+    'state': {
+      type: 'int32_t（JS: number）',
+      description: '请求处理状态：1 为未处理待审批，2 为已同意，3 为已拒绝。',
+    },
+  }}
+/>

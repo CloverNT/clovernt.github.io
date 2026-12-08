@@ -1,0 +1,311 @@
+---
+title: 底层网络包
+description: SSO 网络包收发、登录凭据读取与安全锁状态查询参考
+icon: Send
+---
+
+`ctx.packet`（以及 `clovernt.packet`、`clover:packet`）提供在主进程与无头宿主中主动发送 SSO 网络包、等待响应包、读取已捕获登录凭据以及查询安全锁（ApiGuard 与 PatchGuard）状态的接口。
+
+该模块仅在主进程与无头宿主中可用，渲染进程和 `preload` 中不提供。
+
+它与 [事件总线](/docs/js-api/events) 中的 `clovernt:packet-*`、`clovernt:o3-*` 和 `clovernt:credential` 共用同一套 `Packet`、`O3Packet`、`Credential` 与 `Encryption` 类型定义。
+
+网络通道行为与注意事项见 [网络包收发与拦截](/docs/core/guides/packets) 与 C++ [底层网络包 (Packet)](/docs/cpp-api/packet)。
+
+```ts title="引入"
+import { clovernt, definePlugin } from '@clovernt/sdk';
+import { packet, packetLocked, ready, send } from 'clover:packet';
+import type { Credential, Encryption, O3Packet, Packet, PacketApi } from '@clovernt/sdk';
+```
+
+<Callout type="warn" title="默认锁定规则">
+  桌面模式下，网络包收发属于 `Packet` 族，凭据读取属于 `Credential` 族。
+
+  两族默认都处于锁定状态，只有用户在 [设置界面](/docs/core/getting-started/settings-ui) 的「开发者选项」中手动解锁并确认后才能使用。
+
+  处于锁定状态时：
+
+  - `send`、`call`、`receive`、`receiveSeq` 会立即返回 `undefined`，不发出任何网络包
+  - `credential()` 返回 `undefined`
+  - `clovernt:packet-*`、`clovernt:o3-*` 与 `clovernt:credential` 事件均不触发
+
+  `ready()`、`guardAvailable()`、`lockedFamilies()`、`packetLocked()`、`credentialLocked()` 和四个 `patchGuard*` 查询方法不受锁定影响。
+
+  底层位掩码定义见 [Nt.h](/docs/loader/reference/nt)。
+</Callout>
+
+## `PacketApi` 方法
+
+`ctx.packet`、`clovernt.packet` 与 `clover:packet` 提供的全部方法如下。
+
+<TypeTable
+  type={{
+    'ready()': {
+      type: '() => boolean',
+      description: '查询底层 SSO 发包通道是否已就绪。',
+      returns: '账号登录完成且捕获到底层发包上下文后返回 true，否则返回 false。',
+    },
+    'guardAvailable()': {
+      type: '() => boolean',
+      description: '查询当前宿主加载器是否支持 ApiGuard 与 PatchGuard 安全锁查询接口。',
+      returns: '宿主提供安全锁状态接口时返回 true，否则返回 false。',
+    },
+    'lockedFamilies()': {
+      type: '() => number',
+      description: '读取宿主安全锁的原始 32 位无符号状态位掩码。',
+      returns: '位掩码整数：bit 0（0x01）表示 Packet 族已锁定，bit 1（0x02）表示 Credential 族已锁定，bit 2（0x04）表示当前进程 PatchGuard 已生效，bit 3（0x08）表示下次启动启用 PatchGuard。',
+    },
+    'packetLocked()': {
+      type: '() => boolean',
+      description: '查询 Packet 族当前是否处于锁定状态。',
+      returns: '已锁定返回 true，已解锁返回 false。',
+    },
+    'credentialLocked()': {
+      type: '() => boolean',
+      description: '查询 Credential 族当前是否处于锁定状态。',
+      returns: '已锁定返回 true，已解锁返回 false。',
+    },
+    'patchGuardState()': {
+      type: '() => number',
+      description: '读取 PatchGuard 的两位状态值（等价于 (lockedFamilies() >>> 2) & 0x03）。',
+      returns: '2 位整数：bit 0（0x01）表示当前进程已生效，bit 1（0x02）表示下次启动启用。',
+    },
+    'patchGuardActive()': {
+      type: '() => boolean',
+      description: '查询 PatchGuard 在当前进程内是否已生效。',
+      returns: '当前已生效返回 true，否则返回 false。',
+    },
+    'patchGuardEnabledNext()': {
+      type: '() => boolean',
+      description: '查询下次启动宿主进程时是否启用 PatchGuard。',
+      returns: '下次启动启用返回 true，否则返回 false。',
+    },
+    'patchGuardRestartPending()': {
+      type: '() => boolean',
+      description: '查询 PatchGuard 的当前生效状态与下次启动设置是否不一致。',
+      returns: '存在需要重启宿主才能生效的变更时返回 true，否则返回 false。',
+    },
+    'credential()': {
+      type: '() => Credential | undefined',
+      description: '读取最近一次捕获到的账号登录会话凭据。',
+      returns: '已登录且 Credential 族未锁定时返回 Credential 对象；未登录或处于锁定状态时返回 undefined。',
+    },
+    'send(command, body)': {
+      type: '(command: string, body: ArrayBuffer | ArrayBufferView) => number | undefined',
+      description: '异步发送一个 SSO 网络包，不阻塞当前线程也不等待响应。',
+      parameters: [
+        { name: 'command', description: 'SSO 命令名字符串。' },
+        { name: 'body', description: '明文包体字节（支持 Uint8Array、Buffer、DataView 或 ArrayBuffer）。' },
+      ],
+      returns: '成功发出且拿到序列号时返回正整数 seq；已入队发送但未能立即拿到序列号时返回 0；通道未就绪、Packet 族已锁定、包体过大或宿主拒绝发送时返回 undefined。',
+    },
+    'call(command, body, timeoutMs)': {
+      type: '(command: string, body: ArrayBuffer | ArrayBufferView, timeoutMs: number) => Packet | undefined',
+      description: '发送 SSO 请求包并同步阻塞当前线程等待匹配的响应包。\n即使底层发送时未能拿到序列号，也能识别对应的响应包。',
+      parameters: [
+        { name: 'command', description: 'SSO 命令名字符串。' },
+        { name: 'body', description: '明文包体字节。' },
+        { name: 'timeoutMs', description: '最大等待毫秒数；传入 <= 0 时使用默认超时 5000 毫秒。' },
+      ],
+      returns: '收到匹配响应时返回 Packet；未发出去、超时或 Packet 族被锁定时返回 undefined。',
+    },
+    'receive(command, timeoutMs)': {
+      type: '(command: string, timeoutMs: number) => Packet | undefined',
+      description: '按命令名同步阻塞等待调用之后新收到的下一条 SSO 网络包。',
+      parameters: [
+        { name: 'command', description: '要匹配的 SSO 命令名字符串。' },
+        { name: 'timeoutMs', description: '最大等待毫秒数；传入 <= 0 时使用默认超时 5000 毫秒。' },
+      ],
+      returns: '匹配到的接收 Packet；超时或 Packet 族锁定时返回 undefined。',
+    },
+    'receiveSeq(seq, timeoutMs)': {
+      type: '(seq: number, timeoutMs: number) => Packet | undefined',
+      description: '按序列号同步阻塞等待对应的响应包（刚收到不久的响应也能取到）。\n通常配合返回正整数序号的 send 使用；如果 send 返回了 0，则没有可用序号，应改用 call 或事件监听。',
+      parameters: [
+        { name: 'seq', description: '目标请求序列号（正整数）。' },
+        { name: 'timeoutMs', description: '最大等待毫秒数；传入 <= 0 时使用默认超时 5000 毫秒。' },
+      ],
+      returns: '匹配到的响应 Packet；超时或 Packet 族锁定时返回 undefined。',
+    },
+  }}
+/>
+
+<Callout type="error">
+  `call`、`receive` 与 `receiveSeq` 是同步阻塞调用，最长会卡住 JS 主线程 `timeoutMs` 毫秒（默认 5 秒），等待期间所有窗口渲染、定时器和 IPC 处理都会暂停。
+
+  常规逻辑不要在 JS 主线程上直接调用它们，应使用非阻塞的 `send` 搭配 `ctx.events.on('clovernt:packet-recv', ...)` 异步等待响应。
+</Callout>
+
+## 数据类型
+
+### `Packet`
+
+<StructTable
+  name="Packet"
+  kind="interface"
+  summary={"解码后的 SSO 网络包结构。"}
+  fields={{
+    seq: {
+      type: 'number',
+      description: 'SSO 包序列号（无符号 32 位整数）。',
+    },
+    command: {
+      type: 'string',
+      description: 'SSO 命令名字符串。',
+    },
+    uin: {
+      type: 'string',
+      description: '关联的数字 QQ 号字符串。',
+    },
+    uid: {
+      type: 'string',
+      description: '关联的 QQNT 账号 UID 字符串（形如 "u_..."）。',
+    },
+    encryption: {
+      type: 'Encryption',
+      description: '传输加密方式枚举：None（0）、D2Key（1）或 ZeroKey（2）。',
+    },
+    body: {
+      type: 'Uint8Array',
+      description: '解密后的明文包体字节。',
+    },
+    injected: {
+      type: 'boolean',
+      description: '是否由插件通过主动发包接口发出，或属于该主动请求对应的响应包。',
+    },
+  }}
+/>
+
+### `O3Packet`
+
+<StructTable
+  name="O3Packet"
+  kind="interface"
+  summary={"O3 安全通道明文数据包结构，用于 clovernt:o3-send 与 clovernt:o3-recv 事件。"}
+  fields={{
+    command: {
+      type: 'string',
+      description: 'O3 通道命令名称。',
+    },
+    body: {
+      type: 'Uint8Array',
+      description: '明文包体字节。',
+    },
+  }}
+/>
+
+### `Credential`
+
+<StructTable
+  name="Credential"
+  kind="interface"
+  summary={"已捕获的账号登录会话凭据结构。"}
+  fields={{
+    uin: {
+      type: 'readonly string',
+      description: '数字 QQ 号字符串。',
+    },
+    uid: {
+      type: 'readonly string',
+      description: 'QQNT 账号 UID 字符串。',
+    },
+    a2: {
+      type: 'readonly Uint8Array',
+      description: 'A2 长期登录凭据字节。',
+    },
+    d2: {
+      type: 'readonly Uint8Array',
+      description: 'D2 会话凭据字节。',
+    },
+    d2Key: {
+      type: 'readonly Uint8Array',
+      description: '16 字节 D2 会话对称密钥。',
+    },
+  }}
+/>
+
+### `Encryption`
+
+<StructTable
+  name="Encryption"
+  kind="enum"
+  summary={"SSO 网络包加密方式数值枚举。"}
+  fields={{
+    'Encryption.None': {
+      type: '0',
+      description: '不加密，明文传输。',
+    },
+    'Encryption.D2Key': {
+      type: '1',
+      description: '使用会话密钥 D2Key 加密。',
+    },
+    'Encryption.ZeroKey': {
+      type: '2',
+      description: '使用全零密钥加密（常见于登录握手阶段）。',
+    },
+  }}
+/>
+
+## 示例
+
+### 被动监听收到的包
+
+```ts title="src/main.ts"
+import { definePlugin } from '@clovernt/sdk';
+
+export default definePlugin({
+    onLoad(ctx) {
+        if (ctx.packet.packetLocked()) {
+            ctx.logger.warn('Packet family is locked in Developer Options');
+        }
+
+        ctx.events.on('clovernt:packet-recv', (pkt) => {
+            ctx.logger.debug(`recv cmd=${pkt.command} seq=${pkt.seq} len=${pkt.body.byteLength}`);
+        });
+    },
+});
+```
+
+### 非阻塞发包与异步匹配响应
+
+先注册 `clovernt:packet-recv` 监听器再调用 `send`，不阻塞 JS 主线程即可异步拿到响应：
+
+```ts title="src/request.ts"
+import type { CloverContext, Packet } from '@clovernt/sdk';
+
+export function sendPacketAsync(
+    ctx: CloverContext,
+    command: string,
+    body: Uint8Array,
+    timeoutMs = 3000,
+): Promise<Packet | undefined> {
+    if (!ctx.packet.ready() || ctx.packet.packetLocked()) {
+        return Promise.resolve(undefined);
+    }
+
+    return new Promise((resolve) => {
+        let seq: number | undefined;
+        let settled = false;
+
+        const finish = (response?: Packet) => {
+            if (settled) return;
+            settled = true;
+            ctx.events.off(subId);
+            clearTimeout(timer);
+            resolve(response);
+        };
+
+        const subId = ctx.events.on('clovernt:packet-recv', (pkt) => {
+            if (pkt.injected && pkt.command === command && (seq === 0 || pkt.seq === seq)) {
+                finish(pkt);
+            }
+        });
+
+        const timer = ctx.setTimeout(() => finish(undefined), timeoutMs);
+        seq = ctx.packet.send(command, body);
+        if (seq === undefined) {
+            finish(undefined);
+        }
+    });
+}
+```

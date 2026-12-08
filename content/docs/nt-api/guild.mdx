@@ -1,0 +1,188 @@
+---
+title: 频道与机器人
+description: QQ 频道资料、子频道列表、频道头像挂件及官方机器人接口
+icon: Bot
+---
+
+```cpp title="C++ 引入"
+#include <CloverNT/API/Nt/Services/NtClient.hpp>
+#include <CloverNT/API/Nt/Services/ExtendedServices.hpp>
+#include <CloverNT/API/Nt/Types/ExtendedTypes.hpp>
+```
+
+```ts title="JavaScript / TypeScript 引入"
+import { guild, robot } from 'clover:nt';
+```
+
+---
+
+## `GuildService`（`nt.guild`）
+
+通过 C++ 的 `CloverNT::Nt::client().guild()` 或 JS 的 `nt.guild` 查询 QQ 频道个人资料、已加入频道列表、子频道列表以及频道成员的头像挂件图片直链。
+
+在 QQ 频道体系内，用户不使用常规 QQ 号或 `u_` 前缀的 UID，而是通过独立的 64 位十进制字符串 `tinyId` 标识身份。
+
+<TypeTable
+  id="nt-guild-api"
+  type={{
+    'getSelfProfile()': {
+      type: 'Future<GuildSelfProfile>',
+      typeDescription: 'C++: Async::Future<GuildSelfProfile>\nTS:  Promise<GuildSelfProfile>',
+      description: '获取当前登录账号在 QQ 频道体系内的个人资料，包含自身 tinyId、频道昵称与完整头像直链。',
+      returns: '当前账号的频道个人资料 GuildSelfProfile。',
+    },
+    'getGuildList(forceRefresh?)': {
+      type: 'Future<std::vector<GuildSummaryInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<GuildSummaryInfo>>\nTS:  Promise<GuildSummaryInfo[]>',
+      description: '获取当前账号已加入的全部 QQ 频道概要列表。',
+      parameters: [
+        { name: 'forceRefresh', description: '是否强制重新加载频道列表（bool，默认 false）。' },
+      ],
+      default: 'forceRefresh = false',
+      returns: '已加入频道的概要数组 GuildSummaryInfo[]。',
+    },
+    'getChannelList(guildId, forceRefresh?)': {
+      type: 'Future<std::vector<GuildChannelInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<GuildChannelInfo>>\nTS:  Promise<GuildChannelInfo[]>',
+      description: '获取指定 QQ 频道下的全部子频道列表及所属子频道分组信息。',
+      parameters: [
+        { name: 'guildId', description: '目标频道 ID 字符串（string）。' },
+        { name: 'forceRefresh', description: '是否强制向服务端刷新子频道列表（bool，默认 false）。' },
+      ],
+      default: 'forceRefresh = false',
+      returns: '子频道信息数组 GuildChannelInfo[]。',
+    },
+    'getUserAvatarPendantUrl(tinyId)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '按 tinyId 查询单个频道用户当前佩戴的频道头像挂件完整 HTTPS 图片直链。\n频道内成员挂件发生批量更新时还会触发 clovernt:guild-pendant-update 事件。',
+      parameters: [
+        { name: 'tinyId', description: '频道用户的 64 位十进制 tinyId 字符串（string）。' },
+      ],
+      returns: '频道头像挂件 HTTPS 图片直链；未佩戴挂件时返回空字符串 ""。',
+    },
+    'getBatchUserAvatarPendantUrls(tinyIds)': {
+      type: 'Future<std::map<std::string, std::string>>',
+      typeDescription: 'C++: Async::Future<std::map<std::string, std::string>>\nTS:  Promise<Record<string, string>>',
+      description: '批量查询多个频道用户的频道头像挂件完整 HTTPS 图片直链映射表。',
+      parameters: [
+        { name: 'tinyIds', description: '频道用户 tinyId 字符串数组（string[]）。' },
+      ],
+      returns: '键为 tinyId、值为对应挂件 HTTPS 直链的键值映射表。',
+    },
+    'getFullAvatarPendantUrl(avatarPendant)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '将频道成员资料中原始的短挂件标识字符串转换为完整的 CDN HTTPS 图片直链。',
+      parameters: [
+        { name: 'avatarPendant', description: '原始频道挂件短标识字符串（string，若已是完整 http(s):// 链接则原样返回）。' },
+      ],
+      returns: '完整的 HTTPS 频道头像挂件图片直链；输入为空时返回空字符串 ""。',
+    },
+  }}
+/>
+
+---
+
+## `RobotService`（`nt.robot`）
+
+通过 C++ 的 `CloverNT::Nt::client().robot()` 或 JS 的 `nt.robot` 查询已添加的官方 QQ 机器人与智能体好友、读取功能指令菜单，以及重置多轮对话上下文。
+
+<TypeTable
+  id="nt-robot-api"
+  type={{
+    'getAllRobots()': {
+      type: 'Future<std::vector<RobotFriendInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<RobotFriendInfo>>\nTS:  Promise<RobotFriendInfo[]>',
+      description: '获取当前账号已添加的全部官方 QQ 机器人与智能体好友列表。',
+      returns: '机器人好友信息数组 RobotFriendInfo[]。',
+    },
+    'getRobotFunctions(peer, robotUin)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '查询指定官方机器人在特定群聊或私聊会话中支持的斜杠指令面板与功能菜单定义。',
+      parameters: [
+        { name: 'peer', description: '目标群聊或私聊会话标识（Peer）。' },
+        { name: 'robotUin', description: '目标官方机器人的数字号码（int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '序列化后的机器人功能与指令菜单 JSON 字符串。',
+    },
+    'resetConversation(robotUin)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '重置当前账号与指定智能体机器人的多轮对话上下文。',
+      parameters: [
+        { name: 'robotUin', description: '目标智能体机器人的数字号码（int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '无返回值，重置完成时异步结束。',
+    },
+  }}
+/>
+
+---
+
+## 数据结构（`ExtendedTypes.hpp`）
+
+### `GuildSelfProfile`
+
+<StructTable
+  id="struct-guild-self-profile"
+  name="GuildSelfProfile"
+  kind="struct"
+  summary={"当前登录账号在 QQ 频道体系内的个人资料。"}
+  fields={{
+    tinyId: { type: 'string', description: '当前账号在频道内的 64 位十进制 tinyId 字符串。' },
+    nickname: { type: 'string', description: '频道内个人显示昵称。' },
+    avatarUrl: { type: 'string', description: '频道个人头像完整 HTTPS 直链。' },
+  }}
+/>
+
+### `GuildSummaryInfo`
+
+<StructTable
+  id="struct-guild-summary-info"
+  name="GuildSummaryInfo"
+  kind="struct"
+  summary={"已加入的 QQ 频道概要元数据。"}
+  fields={{
+    guildId: { type: 'string', description: '频道唯一标识 ID 字符串。' },
+    guildName: { type: 'string', description: '频道名称。' },
+    guildNumber: { type: 'string', description: '公开展示的频道号字符串。' },
+    avatarUrl: { type: 'string', description: '频道头像 HTTPS 直链。' },
+    memberCount: { type: 'int64_t（JS: bigint）', description: '频道当前成员总人数。' },
+    joinTime: { type: 'int64_t（JS: bigint）', description: '当前账号加入该频道的时间（秒级 Unix 时间戳）。' },
+  }}
+/>
+
+### `GuildChannelInfo`
+
+<StructTable
+  id="struct-guild-channel-info"
+  name="GuildChannelInfo"
+  kind="struct"
+  summary={"QQ 频道内的子频道条目信息。"}
+  fields={{
+    guildId: { type: 'string', description: '所属父频道 ID 字符串。' },
+    channelId: { type: 'string', description: '子频道唯一标识 ID 字符串。' },
+    channelName: { type: 'string', description: '子频道名称。' },
+    channelType: { type: 'int32_t（JS: number）', description: '子频道类型码（例如 1 为文字子频道，2 为语音子频道，5 为直播子频道，7 为帖子子频道）。' },
+    categoryId: { type: 'string', description: '所属子频道分组 ID 字符串。' },
+    categoryName: { type: 'string', description: '所属子频道分组名称。' },
+  }}
+/>
+
+### `RobotFriendInfo`
+
+<StructTable
+  id="struct-robot-friend-info"
+  name="RobotFriendInfo"
+  kind="struct"
+  summary={"已添加的官方 QQ 机器人与智能体好友概要信息。"}
+  fields={{
+    uid: { type: 'string', description: '机器人内部 UID 字符串。' },
+    uin: { type: 'int64_t（JS: bigint）', description: '机器人数字 QQ 号。' },
+    name: { type: 'string', description: '机器人显示名称。' },
+    desc: { type: 'string', description: '机器人功能简介说明。' },
+    avatarUrl: { type: 'string', description: '机器人头像 HTTPS 直链。' },
+  }}
+/>

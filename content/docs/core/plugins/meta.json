@@ -1,5 +1,10 @@
 {
-  "title": "插件开发",
-  "icon": "Blocks",
-  "pages": ["index", "manifest", "native", "javascript", "mixed", "lifecycle"]
+  "pages": [
+    "index",
+    "manifest",
+    "native",
+    "javascript",
+    "mixed",
+    "lifecycle"
+  ]
 }

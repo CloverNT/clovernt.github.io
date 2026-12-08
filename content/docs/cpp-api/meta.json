@@ -1,0 +1,22 @@
+{
+  "root": true,
+  "title": "C++ API",
+  "description": "C++ 插件接口参考",
+  "icon": "Library",
+  "pages": [
+    "index",
+    "---基础与插件---",
+    "core",
+    "plugin",
+    "host-storage",
+    "utils",
+    "---通信与反射---",
+    "events",
+    "bridge",
+    "reflect",
+    "---底层接口---",
+    "memory",
+    "shim",
+    "packet"
+  ]
+}

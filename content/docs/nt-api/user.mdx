@@ -1,0 +1,785 @@
+---
+title: 好友与用户资料
+description: 好友与分组管理、用户资料查询、UID 与 UIN 转换、在线状态及头像接口
+icon: UserCheck
+---
+
+```cpp title="C++ 引入"
+#include <CloverNT/API/Nt/Services/NtClient.hpp>
+#include <CloverNT/API/Nt/Services/GroupAndFriendService.hpp>
+#include <CloverNT/API/Nt/Services/FileAndUserServices.hpp>
+#include <CloverNT/API/Nt/Types/FriendAndUserTypes.hpp>
+```
+
+```ts title="JavaScript / TypeScript 引入"
+import { avatar, friend, onlineStatus, user } from 'clover:nt';
+```
+
+---
+
+## `FriendService`（C++ `friends()` / JS `nt.friend`）
+
+通过 C++ 的 `CloverNT::Nt::client().friends()` 或 JS 的 `nt.friend`（`clover:nt` 导出 `friend`）管理好友列表、好友分组、备注、黑名单、资料卡点赞与加好友申请。
+
+### 好友与分组管理
+
+<TypeTable
+  id="nt-friend-manage"
+  type={{
+    'getList(forceRefresh?)': {
+      type: 'Future<std::vector<FriendInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<FriendInfo>>\nTS:  Promise<FriendInfo[]>',
+      description: '获取当前账号的全部好友列表。\n返回结果平铺包含所有分组下的好友，并附带每名好友所属的分组 ID 与分组名称。',
+      parameters: [
+        { name: 'forceRefresh', description: '是否强制向服务端刷新好友列表（bool，默认 false）。' },
+      ],
+      default: 'forceRefresh = false',
+      returns: '好友信息数组 FriendInfo[]。',
+    },
+    'getCategories()': {
+      type: 'Future<std::vector<FriendCategoryInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<FriendCategoryInfo>>\nTS:  Promise<FriendCategoryInfo[]>',
+      description: '获取全部好友分组列表，包含分组 ID、分组名称、组内好友人数与排序序号。',
+      returns: '好友分组信息数组 FriendCategoryInfo[]。',
+    },
+    'getByUin(userUin)': {
+      type: 'Future<std::optional<FriendInfo>>',
+      typeDescription: 'C++: Async::Future<std::optional<FriendInfo>>\nTS:  Promise<FriendInfo | undefined>',
+      description: '按 QQ 号查找单个好友信息。',
+      parameters: [
+        { name: 'userUin', description: '目标用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '匹配的好友信息；目标不是当前账号好友时返回 std::nullopt（JS 为 undefined）。',
+    },
+    'isBuddy(userUin)': {
+      type: 'Future<bool>',
+      typeDescription: 'C++: Async::Future<bool>\nTS:  Promise<boolean>',
+      description: '判断指定 QQ 号是否为当前账号的双向好友。',
+      parameters: [
+        { name: 'userUin', description: '待判断用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '属于双向好友时返回 true；非好友或无法解析用户标识时返回 false。',
+    },
+    'setRemark(userUin, remark)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '修改指定好友的备注名。\n传入空字符串 "" 可清空备注并恢复显示对方原昵称。',
+      parameters: [
+        { name: 'userUin', description: '目标好友的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'remark', description: '新备注名（string），传 "" 清空备注。' },
+      ],
+      returns: '无返回值，修改完成时异步结束。',
+    },
+    'setCategory(userUin, categoryId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将指定好友移动到目标好友分组。\n默认分组「我的好友」的 categoryId 通常为 0。',
+      parameters: [
+        { name: 'userUin', description: '目标好友的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'categoryId', description: '目标分组 ID（int32_t），可通过 getCategories() 查询。' },
+      ],
+      returns: '无返回值，移动完成时异步结束。',
+    },
+    'addCategory(name)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '新建一个好友分组。',
+      parameters: [
+        { name: 'name', description: '新分组名称（string）。' },
+      ],
+      returns: '无返回值，创建完成时异步结束。',
+    },
+    'renameCategory(categoryId, newName)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '重命名已有的好友分组。',
+      parameters: [
+        { name: 'categoryId', description: '目标分组 ID（int32_t）。' },
+        { name: 'newName', description: '新分组名称（string）。' },
+      ],
+      returns: '无返回值，重命名完成时异步结束。',
+    },
+    'deleteCategory(categoryId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '删除指定的非默认好友分组。\n组内原有好友会自动移回默认分组 0，不会解除好友关系。',
+      parameters: [
+        { name: 'categoryId', description: '待删除的非默认分组 ID（int32_t）。' },
+      ],
+      returns: '无返回值，删除完成时异步结束。',
+    },
+    'setTop(userUin, isTop)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '置顶或取消置顶与指定好友的私聊会话。',
+      parameters: [
+        { name: 'userUin', description: '目标好友的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'isTop', description: 'true 为置顶，false 为取消置顶（bool）。' },
+      ],
+      returns: '无返回值，设置完成时异步结束。',
+    },
+    'setSpecialCare(userUin, enable)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将指定好友设为特别关心，或移出特别关心列表。',
+      parameters: [
+        { name: 'userUin', description: '目标好友的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'enable', description: 'true 为设为特别关心，false 为取消特别关心（bool）。' },
+      ],
+      returns: '无返回值，设置完成时异步结束。',
+    },
+    'setMsgNotify(userUin, enable)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '设置是否接收指定好友的新消息通知提醒。\n传 false 即开启该好友私聊的消息免打扰。',
+      parameters: [
+        { name: 'userUin', description: '目标好友的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'enable', description: 'true 为正常提醒，false 为消息免打扰（bool）。' },
+      ],
+      returns: '无返回值，设置完成时异步结束。',
+    },
+  }}
+/>
+
+### 关系管理、互动与加好友审批
+
+<TypeTable
+  id="nt-friend-interact-req"
+  type={{
+    'deleteFriend(userUin, block?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '删除指定好友并双向解除好友关系，可选同时将其加入黑名单。',
+      parameters: [
+        { name: 'userUin', description: '待删除好友的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'block', description: '删除时是否同时拉黑对方（bool，默认 false）。' },
+      ],
+      default: 'block = false',
+      returns: '无返回值，删除完成时异步结束。',
+    },
+    'sendLike(userUin, times?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '给指定用户的个人资料卡点赞，支持好友与非好友。\n普通用户每天对同一目标最多可赞 10 次，超级会员每天最多可赞 20 次；超出当日额度或触发风控时会返回错误（C++ 返回失败的 Future，JS 返回 rejected Promise）。',
+      parameters: [
+        { name: 'userUin', description: '被点赞用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'times', description: '单次连续点赞次数（int32_t，默认 1，有效范围 1 到 20，越界时自动限制到边界值）。' },
+      ],
+      default: 'times = 1',
+      returns: '无返回值，点赞完成时异步结束。',
+    },
+    'sendPoke(userUin)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '在私聊会话中向指定好友发送戳一戳互动，功能等同于 msg.sendFriendPoke(userUin)。',
+      parameters: [
+        { name: 'userUin', description: '目标好友的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '无返回值，发送完成时异步结束。',
+    },
+    'isBlacklisted(userUin)': {
+      type: 'Future<bool>',
+      typeDescription: 'C++: Async::Future<bool>\nTS:  Promise<boolean>',
+      description: '查询指定用户是否位于当前账号的黑名单中。',
+      parameters: [
+        { name: 'userUin', description: '目标用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '位于黑名单中时返回 true，否则返回 false。',
+    },
+    'setBlock(userUin, block)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将指定用户移入或移出当前账号的黑名单。',
+      parameters: [
+        { name: 'userUin', description: '目标用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'block', description: 'true 为加入黑名单，false 为移出黑名单（bool）。' },
+      ],
+      returns: '无返回值，设置完成时异步结束。',
+    },
+    'requestAddFriend(userUin, message?, remark?, categoryId?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '向指定 QQ 号发送添加好友申请，并可预设对方通过后的备注名与好友分组。\n如果对方将加好友权限设为拒绝任何人添加，调用会返回错误（C++ 返回失败的 Future，JS 返回 rejected Promise）。',
+      parameters: [
+        { name: 'userUin', description: '目标用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'message', description: '加好友验证留言（string，默认 ""）。' },
+        { name: 'remark', description: '对方同意后自动设置的备注名（string，默认 ""）。' },
+        { name: 'categoryId', description: '对方同意后归入的好友分组 ID（int32_t，默认 0）。' },
+      ],
+      default: 'message = "", remark = "", categoryId = 0',
+      returns: '无返回值，申请提交完成时异步结束。',
+    },
+    'getPendingRequests()': {
+      type: 'Future<std::vector<FriendRequestInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<FriendRequestInfo>>\nTS:  Promise<FriendRequestInfo[]>',
+      description: '获取常规待处理的好友申请列表。\n被服务端风控折叠的过滤申请不包含在此列表中，需调用 getDoubtPendingRequests 查询。',
+      returns: '待处理的常规好友申请数组 FriendRequestInfo[]。',
+    },
+    'handleRequest(flag, approve, remark?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '同意或拒绝一条常规好友申请。\n同意且传入非空 remark 时，会自动为新好友设置备注名。',
+      parameters: [
+        { name: 'flag', description: '申请审批令牌（string），来自 clovernt:friend-request 事件或 getPendingRequests() 返回项。' },
+        { name: 'approve', description: 'true 为同意申请，false 为拒绝申请（bool）。' },
+        { name: 'remark', description: '同意后设置的好友备注名（string，默认 ""）。' },
+      ],
+      default: 'remark = ""',
+      returns: '无返回值，审批完成时异步结束。',
+    },
+    'getDoubtPendingRequests(count?)': {
+      type: 'Future<std::vector<FriendRequestInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<FriendRequestInfo>>\nTS:  Promise<FriendRequestInfo[]>',
+      description: '获取被服务端折叠到「被过滤的好友通知」列表中的待处理疑虑好友申请。\n返回条目的 flag 字段带有 "doubt:" 前缀。',
+      parameters: [
+        { name: 'count', description: '最大获取条数（int32_t，默认 50）。' },
+      ],
+      default: 'count = 50',
+      returns: '疑虑好友申请数组 FriendRequestInfo[]。',
+    },
+    'approveDoubtRequest(flagOrUid, remark?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '同意一条被折叠的疑虑好友申请。',
+      parameters: [
+        { name: 'flagOrUid', description: 'getDoubtPendingRequests() 返回的 flag 或申请人 UID（string）。' },
+        { name: 'remark', description: '同意后设置的好友备注名（string，默认 ""）。' },
+      ],
+      default: 'remark = ""',
+      returns: '无返回值，同意完成时异步结束。',
+    },
+    'deleteDoubtRequest(flagOrUid)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '删除一条被折叠的疑虑好友申请记录。',
+      parameters: [
+        { name: 'flagOrUid', description: 'getDoubtPendingRequests() 返回的 flag 或申请人 UID（string）。' },
+      ],
+      returns: '无返回值，删除完成时异步结束。',
+    },
+    'getShareCardArkJson(userUin)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取指定用户的推荐联系人名片签名 Ark JSON 字符串。\n返回的字符串可直接传入 JSON 消息段发送。',
+      parameters: [
+        { name: 'userUin', description: '被推荐用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '签名后的推荐联系人名片 Ark JSON 字符串。',
+    },
+  }}
+/>
+
+---
+
+## `UserService`（C++ `user()` / JS `nt.user`）
+
+通过 C++ 的 `CloverNT::Nt::client().user()`（或同义方法 `profile()`）与 JS 的 `nt.user`（`clover:nt` 导出 `user`）查询用户详细资料卡，并修改当前登录账号的个人资料。
+
+该服务同时提供 `UID` 与 `UIN` 之间的同步缓存查询和异步批量转换能力。
+
+<TypeTable
+  id="nt-user-api"
+  type={{
+    'getProfile(userUin, forceRefresh?)': {
+      type: 'Future<std::optional<UserProfile>>',
+      typeDescription: 'C++: Async::Future<std::optional<UserProfile>>\nTS:  Promise<UserProfile | undefined>',
+      description: '按 QQ 号查询指定用户（好友、群成员或陌生人）的详细个人资料卡。',
+      parameters: [
+        { name: 'userUin', description: '目标用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'forceRefresh', description: '是否强制向服务端请求最新资料（bool，默认 false）。' },
+      ],
+      default: 'forceRefresh = false',
+      returns: '用户详细资料 UserProfile；目标不存在时返回 std::nullopt（JS 为 undefined）。',
+    },
+    'getProfileByUid(uid, forceRefresh?)': {
+      type: 'Future<std::optional<UserProfile>>',
+      typeDescription: 'C++: Async::Future<std::optional<UserProfile>>\nTS:  Promise<UserProfile | undefined>',
+      description: '按用户 UID（形如 "u_..."）查询详细个人资料卡。',
+      parameters: [
+        { name: 'uid', description: '目标用户的内部 UID 字符串（string）。' },
+        { name: 'forceRefresh', description: '是否强制向服务端刷新资料（bool，默认 false）。' },
+      ],
+      default: 'forceRefresh = false',
+      returns: '用户详细资料 UserProfile；目标不存在时返回 std::nullopt（JS 为 undefined）。',
+    },
+    'resolveUid(userUin)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '将数字 QQ 号（UIN）解析为内部通信使用的用户 UID 字符串（形如 "u_..."）。',
+      parameters: [
+        { name: 'userUin', description: '目标用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '解析得到的 "u_..." 字符串；无法解析时返回空字符串 "" 或返回错误。',
+    },
+    'resolveUin(uid)': {
+      type: 'Future<std::int64_t>',
+      typeDescription: 'C++: Async::Future<std::int64_t>\nTS:  Promise<bigint>',
+      description: '将用户 UID 字符串（形如 "u_..."）反向解析为数字 QQ 号（UIN）。',
+      parameters: [
+        { name: 'uid', description: '目标用户的内部 UID 字符串（string）。' },
+      ],
+      returns: '解析得到的数字 QQ 号（C++ 为 int64_t，JS 为 bigint）。',
+    },
+    'resolveUids(uins)': {
+      type: 'Future<std::map<std::string, std::string>>',
+      typeDescription: 'C++: Async::Future<std::map<std::string, std::string>>\nTS:  Promise<Record<string, string>>',
+      description: '批量将一组数字 QQ 号解析为 UIN 到 UID 的键值映射表。',
+      parameters: [
+        { name: 'uins', description: '待解析的 QQ 号数组（C++ 为 std::vector<int64_t>，JS 为 (number | string)[]）。' },
+      ],
+      returns: '键为十进制 UIN 字符串、值为对应 UID 字符串的映射表。',
+    },
+    'resolveUins(uids)': {
+      type: 'Future<std::map<std::string, std::int64_t>>',
+      typeDescription: 'C++: Async::Future<std::map<std::string, std::int64_t>>\nTS:  Promise<Record<string, bigint>>',
+      description: '批量将一组用户 UID 解析为 UID 到数字 QQ 号的键值映射表。',
+      parameters: [
+        { name: 'uids', description: '待解析的 UID 字符串数组（string[]）。' },
+      ],
+      returns: '键为 UID 字符串、值为对应数字 QQ 号的映射表。',
+    },
+    'getCachedUin(uid)': {
+      type: 'int64_t（JS: bigint）',
+      typeDescription: 'C++: std::int64_t (noexcept)\nTS:  bigint',
+      description: '从内存缓存中同步读取指定 UID 对应的数字 QQ 号，不触发任何异步调用或网络请求。',
+      parameters: [
+        { name: 'uid', description: '目标用户的内部 UID（C++ 为 std::string_view，JS 为 string）。' },
+      ],
+      returns: '命中缓存时返回对应 QQ 号；未命中时返回 0（JS 为 0n）。',
+    },
+    'getCachedUid(userUin)': {
+      type: 'std::string',
+      typeDescription: 'C++: std::string\nTS:  string',
+      description: '从内存缓存中同步读取指定 QQ 号对应的用户 UID，不触发任何异步调用或网络请求。',
+      parameters: [
+        { name: 'userUin', description: '目标用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '命中缓存时返回 "u_..." 字符串；未命中时返回空字符串 ""。',
+    },
+    'setSelfProfile(patch)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '按需修改当前登录账号的个人资料。\n未在 patch 中填写的字段保持原有值不变。',
+      parameters: [
+        { name: 'patch', description: '待更新的昵称、个性签名、性别或生日字段对象（ProfilePatch）。' },
+      ],
+      returns: '无返回值，修改完成时异步结束。',
+    },
+    'setSelfAvatar(imageFile)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '上传并更换当前登录账号的个人头像。',
+      parameters: [
+        { name: 'imageFile', description: '头像图片的本地路径、file:// URI、http(s):// URL 或 base64:// 字符串（string）。' },
+      ],
+      returns: '无返回值，更换完成时异步结束。',
+    },
+    'setOnlineStatus(status)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '设置当前登录账号的在线状态与扩展个性状态，功能等同于 onlineStatus.setStatus(status)。',
+      parameters: [
+        { name: 'status', description: '主状态码、扩展状态码、电量或自定义图文状态配置（OnlineStatusInfo）。' },
+      ],
+      returns: '无返回值，设置完成时异步结束。',
+    },
+    'getAvatarUrl(userUin, size?)': {
+      type: 'std::string',
+      typeDescription: 'C++: std::string\nTS:  string',
+      description: '同步拼接指定 QQ 用户的官方头像 CDN 直链，不发起网络请求。',
+      parameters: [
+        { name: 'userUin', description: '目标用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'size', description: '头像像素尺寸（int32_t，默认 640，支持 40、100、140、640）。' },
+      ],
+      default: 'size = 640',
+      returns: 'HTTPS 用户头像图片链接。',
+    },
+    'getGroupAvatarUrl(groupId, size?)': {
+      type: 'std::string',
+      typeDescription: 'C++: std::string\nTS:  string',
+      description: '同步拼接指定 QQ 群的官方群头像 CDN 直链，不发起网络请求。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'size', description: '头像像素尺寸（int32_t，默认 640，支持 40、100、140、640）。' },
+      ],
+      default: 'size = 640',
+      returns: 'HTTPS 群头像图片链接。',
+    },
+  }}
+/>
+
+---
+
+## `OnlineStatusService`（`nt.onlineStatus`）
+
+通过 C++ 的 `CloverNT::Nt::client().onlineStatus()` 或 JS 的 `nt.onlineStatus` 查询与修改账号在线状态，以及对好友当前的个性状态点赞。
+
+### `status` 与 `extStatus` 状态码对照表
+
+QQNT 的在线状态由主状态 `status` 与扩展状态 `extStatus` 两个数值共同表示。
+
+使用基础主状态时，将 `extStatus` 设为 `0`；使用扩展个性状态时，通常将 `status` 设为 `10`（在线）并填入下表对应的 `extStatus` 数值：
+
+| 类别 | `status` | `extStatus` | 状态含义与附加字段要求 |
+| :--- | :--- | :--- | :--- |
+| 基础主状态 | `10` | `0` | 在线 |
+| 基础主状态 | `30` | `0` | 离开 |
+| 基础主状态 | `40` | `0` | 隐身 |
+| 基础主状态 | `50` | `0` | 忙碌 |
+| 基础主状态 | `60` | `0` | Q 我吧 |
+| 基础主状态 | `70` | `0` | 请勿打扰 |
+| 扩展状态 | `10` | `1000` | 我的电量（需配合 `batteryStatus` 填写 `1` 到 `100`） |
+| 扩展状态 | `10` | `1011` | 信号弱 |
+| 扩展状态 | `10` | `1016` | 睡觉中 |
+| 扩展状态 | `10` | `1017` | 游戏中 |
+| 扩展状态 | `10` | `1018` | 学习中 |
+| 扩展状态 | `10` | `1019` | 吃饭中 |
+| 扩展状态 | `10` | `1020` | 煲剧中 |
+| 扩展状态 | `10` | `1021` | 健身中 |
+| 扩展状态 | `10` | `1022` | 度假中 |
+| 扩展状态 | `10` | `1024` | 在线学习 |
+| 扩展状态 | `10` | `1025` | 在家旅游 |
+| 扩展状态 | `10` | `1027` | TiMi 中 |
+| 扩展状态 | `10` | `1028` | 听歌中 |
+| 扩展状态 | `10` | `1030` | 今日天气 |
+| 扩展状态 | `10` | `1032` | 熬夜中 |
+| 扩展状态 | `10` | `1040` | 自定义状态（需配合 `customText` 与 `customFaceId`） |
+| 扩展状态 | `10` | `1050` | 打球中 |
+| 扩展状态 | `10` | `1051` | 恋爱中 |
+| 扩展状态 | `10` | `1052` | 没事（发呆） |
+
+### 在线状态方法
+
+<TypeTable
+  id="nt-online-status-api"
+  type={{
+    'setStatus(status)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '设置当前登录账号的在线状态、电量显示或自定义图文状态。',
+      parameters: [
+        { name: 'status', description: '包含 status、extStatus、batteryStatus、customText 与 customFaceId 的状态参数（OnlineStatusInfo）。' },
+      ],
+      returns: '无返回值，设置完成时异步结束。',
+    },
+    'getSelfStatus()': {
+      type: 'Future<UserStatusDetail>',
+      typeDescription: 'C++: Async::Future<UserStatusDetail>\nTS:  Promise<UserStatusDetail>',
+      description: '查询当前登录账号在服务端生效的在线状态详情与客户端终端描述。',
+      returns: '当前账号的在线状态详情 UserStatusDetail。',
+    },
+    'getUserStatus(userUin, forceRefresh?)': {
+      type: 'Future<UserStatusDetail>',
+      typeDescription: 'C++: Async::Future<UserStatusDetail>\nTS:  Promise<UserStatusDetail>',
+      description: '查询指定用户的实时在线状态、扩展状态文案与在线客户端终端描述。',
+      parameters: [
+        { name: 'userUin', description: '目标用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'forceRefresh', description: '是否强制向服务端获取最新在线状态（bool，默认 false）。' },
+      ],
+      default: 'forceRefresh = false',
+      returns: '目标用户的在线状态详情 UserStatusDetail。',
+    },
+    'getOnlineFriendStatuses()': {
+      type: 'Future<std::vector<UserStatusDetail>>',
+      typeDescription: 'C++: Async::Future<std::vector<UserStatusDetail>>\nTS:  Promise<UserStatusDetail[]>',
+      description: '批量获取当前所有在线好友的在线状态与个性状态列表。',
+      returns: '在线好友的状态详情数组 UserStatusDetail[]。',
+    },
+    'setLikeStatus(userUin, businessType?, like?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '对好友当前挂出的个性在线状态点亮或取消点亮爱心。\n此操作针对在线状态本身，不同于个人资料卡点赞（C++ friends().sendLike / JS nt.friend.sendLike）。',
+      parameters: [
+        { name: 'userUin', description: '目标好友的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'businessType', description: '在线状态业务类型编号（int32_t，默认 1）。' },
+        { name: 'like', description: 'true 为点赞该状态，false 为取消点赞（bool，默认 true）。' },
+      ],
+      default: 'businessType = 1, like = true',
+      returns: '无返回值，操作完成时异步结束。',
+    },
+  }}
+/>
+
+---
+
+## `AvatarService`（`nt.avatar`）
+
+通过 C++ 的 `CloverNT::Nt::client().avatar()` 或 JS 的 `nt.avatar` 获取用户与群组头像的本地缓存文件路径或官方 CDN 直链。
+
+参数 `size <= 140` 对应小图规格，`size > 140` 对应高清大图规格。
+
+<TypeTable
+  id="nt-avatar-api"
+  type={{
+    'getUserAvatarPath(userUin, size?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取指定用户头像在本机磁盘上的图片文件绝对路径。\n本地尚未缓存时会自动下载并保存到本地文件后返回。',
+      parameters: [
+        { name: 'userUin', description: '目标用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'size', description: '期望像素尺寸（int32_t，默认 640，常用值 100、140、640）。' },
+      ],
+      default: 'size = 640',
+      returns: '本地用户头像文件的绝对路径字符串。',
+    },
+    'forceDownloadUserAvatar(userUin, size?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '忽略已有本地缓存，强制从服务端重新下载指定用户的最新头像并保存到本地文件。',
+      parameters: [
+        { name: 'userUin', description: '目标用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'size', description: '期望像素尺寸（int32_t，默认 640，常用值 100、140、640）。' },
+      ],
+      default: 'size = 640',
+      returns: '重新下载后的本地用户头像文件绝对路径字符串。',
+    },
+    'getGroupAvatarPath(groupId, size?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取指定 QQ 群头像在本机磁盘上的图片文件绝对路径。\n本地尚未缓存时会自动下载并保存到本地文件后返回。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'size', description: '期望像素尺寸（int32_t，默认 640，常用值 100、140、640）。' },
+      ],
+      default: 'size = 640',
+      returns: '本地群头像文件的绝对路径字符串。',
+    },
+    'forceDownloadGroupAvatar(groupId, size?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '忽略已有本地缓存，强制从服务端重新下载指定 QQ 群的最新群头像并保存到本地文件。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'size', description: '期望像素尺寸（int32_t，默认 640，常用值 100、140、640）。' },
+      ],
+      default: 'size = 640',
+      returns: '重新下载后的本地群头像文件绝对路径字符串。',
+    },
+    'getUserAvatarUrl(userUin, size?)': {
+      type: 'std::string',
+      typeDescription: 'C++: std::string\nTS:  string',
+      description: '同步拼接指定用户的官方头像 CDN 直链，结果与 user.getAvatarUrl 一致。',
+      parameters: [
+        { name: 'userUin', description: '目标用户的 QQ 号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'size', description: '头像像素尺寸（int32_t，默认 640，支持 40、100、140、640）。' },
+      ],
+      default: 'size = 640',
+      returns: 'HTTPS 用户头像图片链接。',
+    },
+    'getGroupAvatarUrl(groupId, size?)': {
+      type: 'std::string',
+      typeDescription: 'C++: std::string\nTS:  string',
+      description: '同步拼接指定 QQ 群的官方群头像 CDN 直链，结果与 user.getGroupAvatarUrl 一致。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（int64_t，JS 可传 number 或 string）。' },
+        { name: 'size', description: '头像像素尺寸（int32_t，默认 640，支持 40、100、140、640）。' },
+      ],
+      default: 'size = 640',
+      returns: 'HTTPS 群头像图片链接。',
+    },
+  }}
+/>
+
+---
+
+## 数据结构（`FriendAndUserTypes.hpp`）
+
+### `FriendInfo`
+
+<StructTable
+  id="struct-friend-info"
+  name="FriendInfo"
+  kind="struct"
+  summary={"好友列表中的单个好友条目信息。"}
+  fields={{
+    uin: { type: 'int64_t（JS: bigint）', description: '好友的数字 QQ 号。' },
+    uid: { type: 'string', description: '好友的内部 UID 字符串（形如 "u_..."）。' },
+    nickname: { type: 'string', description: '好友昵称。' },
+    remark: { type: 'string', description: '当前账号为该好友设置的备注名，未设置时为空字符串 ""。' },
+    categoryId: { type: 'int32_t（JS: number）', description: '所属好友分组 ID。' },
+    categoryName: { type: 'string', description: '所属好友分组名称。' },
+    signature: { type: 'string', description: '好友个性签名。' },
+    qid: { type: 'string', description: '好友绑定的个性 QID，未绑定时为空字符串 ""。' },
+    sex: { type: 'int32_t（JS: number）', description: '性别编码：0 为未知，1 为男，2 为女。' },
+    age: { type: 'int32_t（JS: number）', description: '年龄。' },
+    level: { type: 'int32_t（JS: number）', description: 'QQ 等级数值。' },
+    avatarUrl: { type: 'string', description: '好友头像 HTTPS 直链。' },
+  }}
+/>
+
+### `FriendCategoryInfo`
+
+<StructTable
+  id="struct-friend-category-info"
+  name="FriendCategoryInfo"
+  kind="struct"
+  summary={"好友分组元数据。"}
+  fields={{
+    categoryId: { type: 'int32_t（JS: number）', description: '分组唯一数字 ID（默认分组通常为 0）。' },
+    categoryName: { type: 'string', description: '分组显示名称。' },
+    friendCount: { type: 'int32_t（JS: number）', description: '该分组下的好友总人数。' },
+    sortId: { type: 'int32_t（JS: number）', description: '分组显示排序序号。' },
+  }}
+/>
+
+### `FriendRequestInfo`
+
+收到的好友申请记录。
+
+`clovernt:friend-request` 事件也使用此结构体作为事件数据；常规申请与疑虑申请共用同一结构，疑虑申请的 `flag` 以 `"doubt:"` 开头。
+
+<TypeTable
+  id="struct-friend-request-info"
+  type={{
+    flag: { type: 'string', description: '申请审批令牌，直接传给 handleRequest、approveDoubtRequest 或 deleteDoubtRequest。' },
+    initiatorUid: { type: 'string', description: '申请发起人的内部 UID。' },
+    initiatorUin: { type: 'int64_t（JS: bigint）', description: '申请发起人的数字 QQ 号。' },
+    initiatorName: { type: 'string', description: '申请发起人的昵称。' },
+    comment: { type: 'string', description: '申请附带的验证留言文本。' },
+    source: { type: 'string', description: '申请来源描述（例如来自某群聊或号码查找）。' },
+    timestamp: { type: 'int64_t（JS: bigint）', description: '申请发起时间（秒级 Unix 时间戳）。' },
+    state: { type: 'int32_t（JS: number）', description: '申请处理状态码。' },
+  }}
+/>
+
+### `UserProfile`
+
+<StructTable
+  id="struct-user-profile"
+  name="UserProfile"
+  kind="struct"
+  summary={"用户的完整个人资料卡信息。"}
+  fields={{
+    uin: { type: 'int64_t（JS: bigint）', description: '用户数字 QQ 号。' },
+    uid: { type: 'string', description: '用户内部 UID 字符串（形如 "u_..."）。' },
+    nickname: { type: 'string', description: '用户昵称。' },
+    remark: { type: 'string', description: '好友备注名，非好友或未设置备注时为空字符串 ""。' },
+    qid: { type: 'string', description: '用户个性 QID，未设置时为空字符串 ""。' },
+    signature: { type: 'string', description: '个性签名。' },
+    sex: { type: 'int32_t（JS: number）', description: '性别编码：0 为未知，1 为男，2 为女。' },
+    age: { type: 'int32_t（JS: number）', description: '年龄。' },
+    birthdayYear: { type: 'int32_t（JS: number）', description: '出生年份，未公开或未设置时为 0。' },
+    birthdayMonth: { type: 'int32_t（JS: number）', description: '出生月份（1 到 12），未公开或未设置时为 0。' },
+    birthdayDay: { type: 'int32_t（JS: number）', description: '出生日期（1 到 31），未公开或未设置时为 0。' },
+    country: { type: 'string', description: '所在地国家或地区名称。' },
+    province: { type: 'string', description: '所在地省份或州名称。' },
+    city: { type: 'string', description: '所在地城市名称。' },
+    level: { type: 'int32_t（JS: number）', description: 'QQ 等级数值。' },
+    loginDays: { type: 'int32_t（JS: number）', description: '累计活跃登录达人天数。' },
+    registerTime: { type: 'int64_t（JS: bigint）', description: '账号注册时间（秒级 Unix 时间戳），不可见时为 0。' },
+    avatarUrl: { type: 'string', description: '用户头像 HTTPS 直链。' },
+    isBuddy: { type: 'bool', description: '是否为当前登录账号的好友。' },
+    isVip: { type: 'bool', description: '是否开通了 QQ 会员或超级会员。' },
+  }}
+/>
+
+### `ProfilePatch`
+
+修改当前登录账号个人资料时的按需更新参数。
+
+所有字段均为可选项，未指定的字段保持原有值不变。
+
+<TypeTable
+  id="struct-profile-patch"
+  type={{
+    nickname: {
+      type: 'std::optional<std::string>',
+      typeDescription: 'C++: std::optional<std::string>\nTS:  string | undefined',
+      required: false,
+      description: '新昵称。',
+    },
+    signature: {
+      type: 'std::optional<std::string>',
+      typeDescription: 'C++: std::optional<std::string>\nTS:  string | undefined',
+      required: false,
+      description: '新个性签名。',
+    },
+    sex: {
+      type: 'std::optional<std::int32_t>',
+      typeDescription: 'C++: std::optional<std::int32_t>\nTS:  number | undefined',
+      required: false,
+      description: '新性别编码：1 为男，2 为女。',
+    },
+    birthdayYear: {
+      type: 'std::optional<std::int32_t>',
+      typeDescription: 'C++: std::optional<std::int32_t>\nTS:  number | undefined',
+      required: false,
+      description: '新出生年份（例如 2000）。',
+    },
+    birthdayMonth: {
+      type: 'std::optional<std::int32_t>',
+      typeDescription: 'C++: std::optional<std::int32_t>\nTS:  number | undefined',
+      required: false,
+      description: '新出生月份（1 到 12）。',
+    },
+    birthdayDay: {
+      type: 'std::optional<std::int32_t>',
+      typeDescription: 'C++: std::optional<std::int32_t>\nTS:  number | undefined',
+      required: false,
+      description: '新出生日期（1 到 31）。',
+    },
+  }}
+/>
+
+### `OnlineStatusInfo`
+
+<StructTable
+  id="struct-online-status-info"
+  name="OnlineStatusInfo"
+  kind="struct"
+  summary={"设置在线状态时传入的状态参数。"}
+  fields={{
+    status: {
+      type: 'int32_t（JS: number）',
+      default: '10',
+      description: '主在线状态码（10 在线、30 离开、40 隐身、50 忙碌、60 Q 我吧、70 请勿打扰）。',
+    },
+    extStatus: {
+      type: 'int32_t（JS: number）',
+      typeDescription: 'C++: std::int32_t\nTS:  number | undefined',
+      required: false,
+      default: '0',
+      description: '扩展个性状态码（0 表示无扩展状态，1000 为我的电量，1040 为自定义状态等）。',
+    },
+    batteryStatus: {
+      type: 'int32_t（JS: number）',
+      typeDescription: 'C++: std::int32_t\nTS:  number | undefined',
+      required: false,
+      default: '0',
+      description: '电量百分比（0 到 100），仅在 extStatus 为 1000 时生效。',
+    },
+    customText: {
+      type: 'string',
+      typeDescription: 'C++: std::string\nTS:  string | undefined',
+      required: false,
+      default: '""',
+      description: '自定义状态文案，仅在 extStatus 为 1040 时生效。',
+    },
+    customFaceId: {
+      type: 'int32_t（JS: number）',
+      typeDescription: 'C++: std::int32_t\nTS:  number | undefined',
+      required: false,
+      default: '0',
+      description: '自定义状态表情图标 ID，仅在 extStatus 为 1040 时生效。',
+    },
+  }}
+/>
+
+### `UserStatusDetail`
+
+<StructTable
+  id="struct-user-status-detail"
+  name="UserStatusDetail"
+  kind="struct"
+  summary={"查询得到的用户实时在线状态详情。"}
+  fields={{
+    uid: { type: 'string', description: '用户内部 UID 字符串。' },
+    uin: { type: 'int64_t（JS: bigint）', description: '用户数字 QQ 号。' },
+    status: { type: 'int32_t（JS: number）', description: '当前生效的主状态码。' },
+    extStatus: { type: 'int32_t（JS: number）', description: '当前生效的扩展个性状态码。' },
+    batteryStatus: { type: 'int32_t（JS: number）', description: '当前展示的电量百分比（0 到 100）。' },
+    customText: { type: 'string', description: '自定义状态文案，未设置时为空字符串 ""。' },
+    customFaceId: { type: 'int32_t（JS: number）', description: '自定义状态表情图标 ID。' },
+    termDesc: { type: 'string', description: '在线客户端终端描述文案（例如 "PCQQ"、"手机在线"）。' },
+  }}
+/>

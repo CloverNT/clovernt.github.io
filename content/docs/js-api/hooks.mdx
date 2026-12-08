@@ -1,0 +1,525 @@
+---
+title: 前端模块与组件 Hook
+description: Webpack 零 ID 特征检索与可叠加补丁（webpack）、业务 Store / DI 服务发现（stores）、Vue 3 组件生命周期（vue）与聊天窗口扩展（chat）
+icon: Layers
+---
+
+QQNT 前端基于 **Webpack 5 + Vue 3 + Inversify 依赖注入业务服务层** 构建。每次客户端更新都会重新打乱压缩后的数字模块 ID、局部变量名与 chunk 拆分，如果插件硬编码模块编号或直接暴力覆写函数引用，不仅跨版本极易失效，多个插件修改同一模块时也会在热卸载时互相覆盖损坏。
+
+CloverCore 在渲染进程第 0 帧（业务脚本执行前）接入前端运行时，在 `clover:renderer`（及 `cloverntRenderer`）上提供四组可叠加、支持乱序热卸载的行为修改接口：`webpack`、`stores`、`vue` 与 `chat`。
+
+关于不同需求应优先选择哪一层接口的架构建议，请参阅 [前端与 IPC 行为修改](/docs/core/guides/frontend)。
+
+```ts title="引入"
+import { chat, stores, vue, webpack } from 'clover:renderer';
+import type {
+    Cleanup,
+    CloverChatApi,
+    CloverChatMessageContext,
+    CloverMenuItem,
+    CloverStoresApi,
+    CloverVueApi,
+    CloverVueApp,
+    CloverVueInstance,
+    CloverWebpackApi,
+    CloverWebpackModule,
+    ProtoAccessorPatch,
+    ProtoMethodWrapper,
+    StoreMatcher,
+    VueComponentHooks,
+    VueComponentMatcher,
+    WaitOptions,
+    WebpackExportFilter,
+    WebpackModuleFilter,
+} from '@clovernt/sdk';
+```
+
+<Callout type="info">
+  本页所有接口仅在来源为 `app://.` 的 QQ 顶层渲染进程页面（`rendererEntry`）中可用。
+
+  在 ESM `rendererEntry` 执行期间注册的全部补丁、组件钩子与菜单项都会自动记录在当前插件名下，插件停用或无刷新热重载时会自动还原原始导出、原型方法与组件行为，即使多个插件同时修补同一个目标并按任意顺序卸载也不会破坏其他插件的补丁链。
+</Callout>
+
+## Webpack 模块检索与补丁（`CloverWebpackApi`）
+
+通过 `webpack`（来自 `clover:renderer`）或 `cloverntRenderer.webpack` 访问。
+
+框架在首个 Webpack chunk 推入时捕获内部 `__webpack_require__` 模块表与模块定义代理，支持按**函数源码字符串常量、正则、导出属性名或原型方法名**跨版本定位模块，无需硬编码任何模块数字 ID。
+
+<TypeTable
+  type={{
+    'find<T>(filter)': {
+      type: '<T = unknown>(filter: WebpackExportFilter<T>) => T | undefined',
+      description: '在当前已加载的 Webpack 模块缓存中同步查找第一个匹配的导出值（类、函数或单例对象）。',
+      parameters: [
+        { name: 'filter', description: '导出项特征过滤器（props、proto 或自定义类型守卫函数）。' },
+      ],
+      returns: '命中的导出值 T；目标异步 chunk 尚未加载时返回 undefined。',
+    },
+    'waitFor<T>(filter, options?)': {
+      type: '<T = unknown>(filter: WebpackExportFilter<T>, options?: WaitOptions) => Promise<T>',
+      description: '等待匹配的模块导出加载完成；若当前已在缓存中命中则立即 resolve，否则在新懒加载 chunk 挂载时第一时间触发。',
+      parameters: [
+        { name: 'filter', description: '导出项特征过滤器 WebpackExportFilter<T>。' },
+        { name: 'options', description: '可选超时与取消信号 WaitOptions（{ timeoutMs?: number; signal?: AbortSignal }，默认不设固定超时并在插件卸载时自动中止）。' },
+      ],
+      returns: '解析为目标导出值 T 的 Promise。',
+    },
+    'onLoad(filter, cb)': {
+      type: '(filter: WebpackModuleFilter, cb: (mod: CloverWebpackModule) => Cleanup | void) => Cleanup',
+      description: '对当前已加载以及未来动态加载的每个匹配模块调用 cb(mod)。\n每个模块 ID 只会触发一次 cb；若 cb 返回 Cleanup，会在取消订阅或插件卸载时自动执行。',
+      parameters: [
+        { name: 'filter', description: '模块级特征过滤器 WebpackModuleFilter。' },
+        { name: 'cb', description: '接收 { id, exports } 的回调函数。' },
+      ],
+      returns: '用于取消监听的幂等清理函数 Cleanup。',
+    },
+    'patchExport(filter, patcher)': {
+      type: '(filter: WebpackModuleFilter, patcher: WebpackExportPatcher) => Cleanup',
+      description: '按需接管匹配模块的 ESM getter 导出槽位，对导出的函数、配置表或常量进行无损包装。\npatcher 对模块上的每个导出键调用一次：返回新值（含替换后的值或包装函数）即替换对外读取结果，返回 undefined 则保持该导出键原值不变。\n多个插件修补同一导出槽位时自动按注册顺序叠加包装，任意插件卸载时自动重算链条且对未命中模块保持零读取开销。',
+      parameters: [
+        { name: 'filter', description: '用于锁定目标模块的 WebpackModuleFilter（建议提供 code、props 或 proto 以快速收敛扫描范围）。' },
+        { name: 'patcher', description: '接收 (value, { moduleId, key, exports }) 的纯转换函数。' },
+      ],
+      returns: '撤销当前导出补丁并立即恢复或重算导出槽位的 Cleanup。',
+    },
+    'patchProto(target, prop, patch)': {
+      type: '<TThis = any, TArgs extends unknown[] = any[], TReturn = any>(target: WebpackTarget, prop: string, patch: ProtoPatch<TThis, TArgs, TReturn>) => Cleanup',
+      description: '对匹配类（构造函数）的 prototype[prop] 安装可叠加的方法包装器或 getter/setter 访问器补丁。\n同时覆盖已加载模块与后续懒加载 chunk 中的目标类；支持普通原型方法（传入 (orig) => function(...) {}）与原型 getter/setter 属性（传入 { get?, set? }）。',
+      parameters: [
+        { name: 'target', description: '目标类所在的模块或导出过滤器（WebpackModuleFilter | WebpackExportFilter）。' },
+        { name: 'prop', description: '要修补的原型方法名或访问器属性名。' },
+        { name: 'patch', description: '方法包装函数 ProtoMethodWrapper，或访问器补丁对象 ProtoAccessorPatch。' },
+      ],
+      returns: '卸载该原型补丁且不影响同一方法上其他插件补丁的 Cleanup。',
+    },
+  }}
+/>
+
+### Webpack 过滤器与补丁类型
+
+<StructTable
+  name="WebpackModuleFilter"
+  kind="interface"
+  summary={"跨版本无 ID 定位 Webpack 模块的多维特征过滤器（所有指定条件取逻辑与 AND）。"}
+  fields={{
+    code: {
+      type: 'readonly string[] | undefined',
+      description: '模块工厂函数源码中必须同时包含的全部字符串字面量或标识符片段（先在工厂源码级快速过滤，避免触发不相关模块的副作用求值）。',
+    },
+    pattern: {
+      type: 'RegExp | undefined',
+      description: '模块工厂函数源码必须匹配的正则表达式。',
+    },
+    props: {
+      type: 'readonly string[] | undefined',
+      description: '模块 exports（或其某个子导出对象）上必须同时存在的属性名列表。',
+    },
+    proto: {
+      type: 'readonly string[] | undefined',
+      description: '模块导出的类（构造函数）的 prototype 上必须同时存在的方法或访问器属性名列表。',
+    },
+    where: {
+      type: '((exports: Record<string, unknown>) => boolean) | undefined',
+      description: '在前置特征通过后对模块 exports 执行的自定义精确断言函数。',
+    },
+    label: {
+      type: 'string | undefined',
+      description: '可选的调试标签名（填写后，若 15 秒内仍未命中任何模块会在 debug 日志输出诊断提示）。',
+    },
+  }}
+/>
+
+<TypeTable
+  type={{
+    'WebpackExportFilter<T>': {
+      type: '{ props: readonly string[]; label?: string } | { proto: readonly string[]; label?: string } | ((value: unknown, key: string, exports: Record<string, unknown>) => value is T) | ((value: unknown, key: string, exports: Record<string, unknown>) => boolean)',
+      description: '用于 find / waitFor / patchProto 直接定位模块内部单个导出成员（例如导出的 Service 类或工具对象）的过滤器。',
+    },
+    CloverWebpackModule: {
+      type: '{ readonly id: string | number; readonly exports: Record<string, unknown> }',
+      description: 'onLoad 回调收到的模块对象。',
+    },
+    WebpackExportPatcher: {
+      type: '(value: unknown, ctx: { readonly moduleId: string | number; readonly key: string; readonly exports: Record<string, unknown> }) => unknown | undefined',
+      description: 'patchExport 的导出项转换器；仅在需要改写当前 key 对应的导出值时返回新值，其余导出键返回 undefined 即可原样透传。',
+    },
+    'ProtoMethodWrapper<TThis, TArgs, TReturn>': {
+      type: '(orig: (this: TThis, ...args: TArgs) => TReturn) => (this: TThis, ...args: TArgs) => TReturn',
+      description: '原型方法包装器：接收下一层原函数 orig，返回新的方法实现（注意需要使用 this 时请写普通 function 而非箭头函数，并用 orig.apply(this, args) 调用原实现）。',
+    },
+    'ProtoAccessorPatch<TThis, TValue>': {
+      type: '{ get?: (orig: (this: TThis) => TValue) => (this: TThis) => TValue; set?: (orig: ((this: TThis, val: TValue) => void) | undefined) => (this: TThis, val: TValue) => void }',
+      description: '原型 getter / setter 访问器包装器对象。',
+    },
+  }}
+/>
+
+## 业务服务与状态仓库（`CloverStoresApi`）
+
+通过 `stores`（来自 `clover:renderer`）或 `cloverntRenderer.stores` 访问。
+
+QQNT 前端的核心业务状态（如表情库 `QQFaceStore`、会话与联系人状态、群资料服务等）大多托管在 **Inversify 依赖注入容器**与响应式 Store 单例中。`stores` 会自动从 `Reflect` 元数据、全局服务容器（`getGlobalServiceContainerContext`）、Vue `provide` 注入表及 Webpack 导出中汇总服务实例。
+
+<TypeTable
+  type={{
+    'get<T>(query)': {
+      type: '<T = unknown>(query: string | StoreMatcher<T>) => T | undefined',
+      description: '同步获取已初始化的业务 Store 或 DI 服务实例。\n传入字符串时按构造函数名、服务标识符或导出名（支持不区分大小写或去掉末尾 Store/Service 后缀匹配，如 "QQFaceStore"）查找。',
+      parameters: [
+        { name: 'query', description: '服务名称字符串，或带特征字段的 StoreMatcher<T> 对象。' },
+      ],
+      returns: '命中的服务单例 T；尚未实例化时返回 undefined。',
+    },
+    'waitFor<T>(query, options?)': {
+      type: '<T = unknown>(query: string | StoreMatcher<T>, options?: WaitOptions) => Promise<T>',
+      description: '异步等待目标业务 Store 或 DI 服务完成实例化。',
+      parameters: [
+        { name: 'query', description: '服务名称字符串或 StoreMatcher<T>。' },
+        { name: 'options', description: '可选超时与取消信号 WaitOptions。' },
+      ],
+      returns: '解析为服务单例 T 的 Promise。',
+    },
+    'onReady<T>(query, cb)': {
+      type: '<T = unknown>(query: string | StoreMatcher<T>, cb: (store: T) => Cleanup | void) => Cleanup',
+      description: '当目标业务 Store 就绪（包括当前已就绪或后续账号登录/容器重建后新产生实例）时执行 cb(store)。\n若 cb 返回了清理函数 Cleanup，在插件卸载时会自动调用以还原对实例状态的修改。',
+      parameters: [
+        { name: 'query', description: '服务名称字符串或 StoreMatcher<T>。' },
+        { name: 'cb', description: '接收服务实例 store 的回调函数，可选返回还原实例的 Cleanup。' },
+      ],
+      returns: '用于取消监听并执行实例还原清理函数的 Cleanup。',
+    },
+  }}
+/>
+
+### `StoreMatcher`
+
+<StructTable
+  name="StoreMatcher"
+  kind="interface"
+  summary={"按名称、属性列表或自定义谓词匹配业务 Store 与 DI 服务的查询对象。"}
+  fields={{
+    name: {
+      type: 'string | undefined',
+      description: '目标服务类名或注册标识符（例如 "QQFaceStore"）。',
+    },
+    props: {
+      type: 'readonly string[] | undefined',
+      description: '目标实例或其原型上必须同时具备的属性或方法名列表（推荐配合使用，即使类名被混淆也能稳定命中，例如 ["emojiMap", "isPositiveSticker"]）。',
+    },
+    where: {
+      type: '((store: unknown) => store is T) | undefined',
+      description: '自定义类型守卫断言函数。',
+    },
+  }}
+/>
+
+<Callout type="warn" title="@ReactiveModule 实例自有属性描述符注意事项">
+  QQNT 中部分 Store 类使用了 `@ReactiveModule` 装饰器：该装饰器在实例化 Store 时，会把类 `prototype` 上的 getter 访问器**复制为实例自身的自有属性描述符（own property descriptor）**。
+
+  如果目标单例在你的插件加载前就已经完成构造，仅调用 `webpack.patchProto` 修改原型上的 getter 不会影响该存活实例上的自有 getter。此时可同时配合 `stores.onReady({ props: [...] }, (store) => ...)` 检查并用 `Object.defineProperty` 包装存活实例上的自有 getter（在返回的 `Cleanup` 中恢复原描述符），即可兼顾热加载与新建窗口。
+</Callout>
+
+## Vue 3 组件生命周期与实例（`CloverVueApi`）
+
+通过 `vue`（来自 `clover:renderer`）或 `cloverntRenderer.vue` 访问。
+
+CloverCore 在渲染进程第 0 帧自动开启 `window.__VUE_PROD_DEVTOOLS__ = true`，使生产构建版 QQNT 的 DOM 节点完整保留 `__vueParentComponent` / `__vue_app__` 引用，并自动识别标准组件 `name`、`__name` 以及 QQNT 特有的 `qq_container__vue_class_name` 标识。
+
+<TypeTable
+  type={{
+    'onApp(cb)': {
+      type: '(cb: (app: CloverVueApp) => Cleanup | void) => Cleanup',
+      description: '监听当前页面中每个 Vue 3 应用实例的挂载（对注册前已挂载的 App 立即补发）。',
+      parameters: [
+        { name: 'cb', description: '接收包装后的 CloverVueApp 的回调，可选返回卸载 Cleanup。' },
+      ],
+      returns: '用于取消监听的幂等清理函数 Cleanup。',
+    },
+    'onComponent(match, hooks)': {
+      type: '(match: VueComponentMatcher, hooks: VueComponentHooks) => Cleanup',
+      description: '向匹配条件的 Vue 3 组件注入非侵入式生命周期钩子。\n注册前页面上已经挂载的匹配组件实例也会立即补发 hooks.mounted(inst)；若 mounted 返回了 Cleanup，会在该组件实例 unmounted 或插件卸载时自动调用。',
+      parameters: [
+        { name: 'match', description: '组件匹配条件 VueComponentMatcher（按组件名、props、根元素选择器或谓词过滤）。' },
+        { name: 'hooks', description: '要注入的组件生命周期回调集合 VueComponentHooks。' },
+      ],
+      returns: '移除该组件钩子并执行全部存活实例清理回调的 Cleanup。',
+    },
+    'getInstance(el, options?)': {
+      type: '(el: Element | null, options?: { closest?: boolean; match?: VueComponentMatcher }) => CloverVueInstance | null',
+      description: '从任意 DOM 元素反查关联的 Vue 3 组件实例。\n默认 closest 为 true，会沿 DOM 与组件父链向上查找第一个满足 options.match（若指定）的组件实例。',
+      parameters: [
+        { name: 'el', description: '起始 DOM 元素。' },
+        { name: 'options', description: '可选配置：{ closest?: boolean; match?: VueComponentMatcher }。' },
+      ],
+      returns: '规范化包装的 CloverVueInstance；未找到匹配组件时返回 null。',
+    },
+    'forceUpdate(match)': {
+      type: '(match: VueComponentMatcher) => number',
+      description: '批量触发当前页面所有存活且匹配 match 的 Vue 组件实例重新渲染（在修改了底层 Store 配置或导出补丁后刷新已渲染视图非常有用）。',
+      parameters: [
+        { name: 'match', description: '目标组件匹配条件 VueComponentMatcher。' },
+      ],
+      returns: '实际触发重绘的组件实例数量。',
+    },
+  }}
+/>
+
+### `VueComponentMatcher` 与 `VueComponentHooks`
+
+<StructTable
+  name="VueComponentMatcher"
+  kind="interface"
+  summary={"定位目标 Vue 3 组件的多条件匹配器（各已填条件取逻辑与 AND）。"}
+  fields={{
+    name: {
+      type: 'string | RegExp | undefined',
+      description: '匹配组件的 type.name、type.__name 或 QQNT 的 type.qq_container__vue_class_name。',
+    },
+    props: {
+      type: 'readonly string[] | undefined',
+      description: '组件实例 props 对象上必须同时声明的属性键名列表（如 ["msgRecord"]）。',
+    },
+    selector: {
+      type: 'string | undefined',
+      description: '组件挂载后的根 DOM 元素（inst.el）必须匹配的 CSS 选择器（仅在已产生 DOM 节点的阶段如 mounted/updated/getInstance 中参与判定）。',
+    },
+    where: {
+      type: '((instance: CloverVueInstance) => boolean) | undefined',
+      description: '自定义实例过滤谓词。',
+    },
+    label: {
+      type: 'string | undefined',
+      description: '可选调试标签名。',
+    },
+  }}
+/>
+
+<StructTable
+  name="VueComponentHooks"
+  kind="interface"
+  summary={"注入到匹配 Vue 3 组件实例的生命周期回调集合。"}
+  fields={{
+    beforeCreate: { type: '((inst: CloverVueInstance) => void) | undefined', description: '组件实例初始化早期触发。' },
+    created: { type: '((inst: CloverVueInstance) => void) | undefined', description: '组件 setup / 状态初始化完成后触发。' },
+    beforeRender: { type: '((inst: CloverVueInstance) => void) | undefined', description: '每次生成 VNode 子树前触发。' },
+    mounted: {
+      type: '((inst: CloverVueInstance) => Cleanup | void) | undefined',
+      description: '组件首次挂载到 DOM（或插件热加载补发）时触发；返回的 Cleanup 会在该组件销毁或插件卸载时自动运行。',
+    },
+    updated: { type: '((inst: CloverVueInstance) => void) | undefined', description: '组件响应式数据更新导致 DOM 重绘完成后触发。' },
+    unmounted: { type: '((inst: CloverVueInstance) => void) | undefined', description: '组件从页面卸载销毁时触发。' },
+  }}
+/>
+
+### `CloverVueInstance` 与 `CloverVueApp`
+
+<StructTable
+  name="CloverVueInstance"
+  kind="interface"
+  summary={"屏蔽 Vue 3 内部私有字段差异的组件实例包装对象。"}
+  fields={{
+    uid: { type: 'readonly number', description: '组件实例在当前页面内的唯一递增编号。' },
+    name: { type: 'readonly string', description: '解析得到的组件名称（优先读取 name、__name 与 qq_container__vue_class_name）。' },
+    el: { type: 'readonly Element | null', description: '组件当前挂载的根 DOM 元素（片段组件或尚未挂载时可能为 null）。' },
+    props: { type: 'readonly Record<string, unknown>', description: '组件接收到的 props 对象。' },
+    proxy: { type: 'readonly Record<string, unknown> | null', description: '组件公开渲染代理（相当于选项式 API 中的 this）。' },
+    setupState: { type: 'readonly Record<string, unknown>', description: 'Composition API setup() 暴露的响应式状态对象（已自动解包顶层 ref）。' },
+    parent: { type: 'readonly CloverVueInstance | null', description: '父级 Vue 组件实例包装对象。' },
+    raw: { type: 'readonly unknown', description: '底层原生 Vue ComponentInternalInstance 对象引用。' },
+    forceUpdate: { type: '() => void', description: '强制调度该组件实例重新渲染。' },
+  }}
+/>
+
+<StructTable
+  name="CloverVueApp"
+  kind="interface"
+  summary={"Vue 3 应用根对象包装接口。"}
+  fields={{
+    version: { type: 'readonly string', description: '宿主使用的 Vue 版本号字符串（如 "3.x.x"）。' },
+    container: { type: 'readonly Element | null', description: '应用挂载的根 DOM 容器元素。' },
+    raw: { type: 'readonly unknown', description: '底层原生 Vue App 实例。' },
+    mixin: { type: '(mixin: Record<string, unknown>) => void', description: '向该 Vue App 注册全局 mixin。' },
+    provide: { type: '(key: string | symbol, value: unknown) => void', description: '向该 Vue App 根上下文注入全局依赖。' },
+  }}
+/>
+
+## 聊天消息流与右键菜单（`CloverChatApi`）
+
+通过 `chat`（来自 `clover:renderer`）或 `cloverntRenderer.chat` 访问。
+
+QQNT 聊天窗口（AIO）采用虚拟滚动列表，消息气泡会随着上下滚动不断销毁与复用。`chat` 结合 DOM 观测与 Vue 组件树反查，为消息增强插件（如 Markdown 渲染、翻译悬浮条、代码高亮、快捷复制菜单）提供开箱即用的高阶适配接口。
+
+<TypeTable
+  type={{
+    'onMessage(handler)': {
+      type: '(handler: (ctx: CloverChatMessageContext) => Cleanup | void) => Cleanup',
+      description: '监听聊天窗口中每条消息气泡的渲染挂载，以及虚拟列表复用同一节点切换到新 msgId 时的更新。\n若 handler 返回了 Cleanup，当该消息滚出虚拟列表销毁、节点被复用到另一条消息或插件卸载时，都会先自动调用上一次的 Cleanup 还原 DOM。',
+      parameters: [
+        { name: 'handler', description: '接收消息 DOM 与底层 msgRecord 上下文 CloverChatMessageContext 的回调，可选返回清理函数。' },
+      ],
+      returns: '停止消息监听并还原所有当前在屏消息修改的 Cleanup。',
+    },
+    'getMessage(el)': {
+      type: '(el: Element | null) => Record<string, unknown> | null',
+      description: '从消息气泡内部或周边的任意 DOM 元素向上反查对应的原生 QQNT 消息记录对象（含 msgId、msgSeq、peerUid、chatType、senderUin、elements 等字段）。',
+      parameters: [
+        { name: 'el', description: '消息区域内的任意 DOM 元素。' },
+      ],
+      returns: '提取到的原生消息记录对象；不属于任何消息节点时返回 null。',
+    },
+    'registerMenu(scope, provider)': {
+      type: '(scope: CloverMenuScope, provider: CloverMenuProvider) => Cleanup',
+      description: '向 QQNT 原生右键上下文菜单动态追加自定义菜单项，自动复用客户端原生菜单项类名、悬停态与明暗主题配色。',
+      parameters: [
+        { name: 'scope', description: '触发右键菜单的目标区域："message"（聊天消息气泡）、"avatar"（用户头像）或 "contact"（左侧会话/联系人列表项）。' },
+        { name: 'provider', description: '每次右键触发时调用的工厂函数 ({ el, message }) => CloverMenuItem | CloverMenuItem[] | null；返回 null 或空数组时本次不插入菜单项。' },
+      ],
+      returns: '注销该右键菜单提供器的幂等清理函数 Cleanup。',
+    },
+  }}
+/>
+
+### `CloverChatMessageContext` 与 `CloverMenuItem`
+
+<StructTable
+  name="CloverChatMessageContext"
+  kind="interface"
+  summary={"chat.onMessage 回调接收的单条在屏消息上下文。"}
+  fields={{
+    el: {
+      type: 'readonly HTMLElement',
+      description: '整条消息项的外层容器元素。',
+    },
+    contentEl: {
+      type: 'readonly HTMLElement | null',
+      description: '消息气泡正文内容容器（如 .message-content__wrapper 或文本段落容器）；纯系统灰条提示等无气泡消息可能为 null。',
+    },
+    message: {
+      type: 'readonly Record<string, unknown> | null',
+      description: '从关联 Vue 组件树提取出的底层消息记录对象（msgRecord）。',
+    },
+    isSelf: {
+      type: 'readonly boolean',
+      description: '该条消息是否由当前登录账号自己发出。',
+    },
+  }}
+/>
+
+<StructTable
+  name="CloverMenuItem"
+  kind="interface"
+  summary={"注入到 QQNT 原生右键菜单的单个菜单项描述。"}
+  fields={{
+    id: {
+      type: 'string',
+      description: '菜单项在当前插件内的唯一标识（避免同一次弹出重复挂载）。',
+    },
+    label: {
+      type: 'string',
+      description: '菜单项显示标题文字。',
+    },
+    icon: {
+      type: 'string | Node | undefined',
+      description: '可选菜单图标：支持传入 "<svg ...>" 字符串（建议用 currentColor 着色）或自定义 DOM Node。',
+    },
+    danger: {
+      type: 'boolean | undefined',
+      default: 'false',
+      description: '是否按危险/警示操作（红色高亮）样式展示。',
+    },
+    disabled: {
+      type: 'boolean | undefined',
+      default: 'false',
+      description: '是否禁用该菜单项（禁用时置灰且点击不触发 onClick）。',
+    },
+    onClick: {
+      type: '() => void | Promise<void>',
+      description: '用户点击该菜单项后执行的回调（点击后原生右键菜单会自动关闭）。',
+    },
+  }}
+/>
+
+## 综合示例
+
+### 1. 使用 `webpack.patchProto` + `stores.onReady` 修改前端服务逻辑
+
+```ts title="src/renderer.ts"
+import { stores, webpack } from 'clover:renderer';
+
+export default function onLoad() {
+    // 零模块 ID：通过原型特征方法定位表情服务类并修补原型方法
+    const unpatchProto = webpack.patchProto(
+        { proto: ['isPositiveSticker', 'isEmoji'], label: 'qq-face-service' },
+        'isPositiveSticker',
+        (_orig) => function (_id: unknown) {
+            return true;
+        },
+    );
+
+    // 同步处理已被 @ReactiveModule 实例化到内存中的 Store 单例
+    const stopStore = stores.onReady<Record<string, unknown>>(
+        { props: ['isPositiveSticker', 'emojiMap'] },
+        (faceStore) => {
+            const prevDesc = Object.getOwnPropertyDescriptor(faceStore, 'positiveFaces');
+            if (!prevDesc?.get) return;
+
+            const rawGet = prevDesc.get;
+            Object.defineProperty(faceStore, 'positiveFaces', {
+                ...prevDesc,
+                configurable: true,
+                get(this: unknown) {
+                    const list = rawGet.call(this);
+                    return Array.isArray(list) ? list : [];
+                },
+            });
+
+            return () => {
+                Object.defineProperty(faceStore, 'positiveFaces', prevDesc);
+            };
+        },
+    );
+
+    return () => {
+        stopStore();
+        unpatchProto();
+    };
+}
+```
+
+### 2. 使用 `chat` 增强聊天消息气泡并注册原生右键菜单
+
+```ts title="src/renderer.ts"
+import { chat, ui } from 'clover:renderer';
+
+export default function onLoad() {
+    const stopMsg = chat.onMessage(({ contentEl, message }) => {
+        if (!contentEl || !message) return;
+
+        const badge = document.createElement('span');
+        badge.className = 'demo-seq-badge';
+        badge.textContent = `#${String(message.msgSeq ?? '')}`;
+        contentEl.append(badge);
+
+        // 虚拟列表滚动复用或插件热卸载时自动清除插入的角标
+        return () => badge.remove();
+    });
+
+    const stopMenu = chat.registerMenu('message', ({ message }) => {
+        if (!message?.msgId) return null;
+        return {
+            id: 'demo:copy-msg-id',
+            label: '复制消息 ID',
+            onClick() {
+                void navigator.clipboard.writeText(String(message.msgId));
+                ui.toast(`已复制 msgId: ${String(message.msgId)}`, 'success');
+            },
+        };
+    });
+
+    return () => {
+        stopMenu();
+        stopMsg();
+    };
+}
+```

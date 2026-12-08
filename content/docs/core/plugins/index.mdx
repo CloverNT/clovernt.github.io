@@ -1,18 +1,12 @@
 ---
-title: 插件模型
-description: 选择适合你且匹配需求的插件类型
+title: 插件类型
+description: 插件目录结构、内建插件类型、自定义加载器与选型对比
 icon: Blocks
 ---
 
-清楚自身的定位才能方便做事，插件也同理。
+## 插件目录结构
 
-我们来看看一个插件至少都需要什么，以及都有哪些插件类型。
-
-## 一个插件是什么
-
-通常来说，一个插件存储在 `plugins/` 下的一个目录，里面有一份 `clover.json` 和入口文件。
-
-如下图：
+每个插件存放在 `plugins/` 下的一级子目录中，至少包含一份 `clover.json` 清单文件和对应的入口文件：
 
 <Files>
   <Folder name="plugins" defaultOpen>
@@ -23,145 +17,140 @@ icon: Blocks
     </Folder>
     <Folder name="MyJsPlugin" defaultOpen>
       <File name="clover.json" />
-      <File name="main.cjs" />
+      <File name="main.js" />
     </Folder>
   </Folder>
 </Files>
 
-启动的时候CloverCore会对 `./plugins/` 进行扫描，建立依赖关系图和插件加载方案。
+启动时，CloverCore 会扫描 `plugins/` 目录下的全部清单文件，检查平台与运行环境约束，建立依赖关系图并按拓扑顺序加载插件。
 
-## 插件类型
+## 内建插件类型
 
-插件的类型由 `clover.json` 里的 `type` 决定：
+插件的类型由 `clover.json` 中的 `type` 字段决定：
 
 <TypeTable
   type={{
     native: {
-      type: "原生动态链接库（.dll / .so）",
-      description:
-        "C++ 插件，由 CloverCore 加载。导出 clovernt_plugin_load，能用完整的 C++ API。",
+      type: '原生动态链接库（.dll / .so）',
+      description: '使用 C++23 编写并由 CloverCore 加载。\n导出 clovernt_plugin_load 入口函数，可调用完整的 C++ API。',
     },
     js: {
-      type: "JavaScript 文件",
-      description:
-        "由 CloverCore 的 JS 运行时在 Electron 里执行。entry、preloadEntry、rendererEntry 至少声明一个",
+      type: 'JavaScript 模块（ESM / CJS）',
+      description: '由 CloverCore 的 JS 运行时在桌面 Electron 或无头 libnode 宿主中执行，支持原生 ESM 与 CommonJS。\nentry、preloadEntry、rendererEntry 三个字段至少声明一项。',
     },
     mixed: {
-      type: "复合混合插件（plugins 子单元数组）",
-      description:
-        "将多个 native、js 或自定义加载器子单元封装为单一逻辑插件统一管理，共享事件命名空间并按子单元自动隔离回收资源",
+      type: '混合插件（plugins 子插件数组）',
+      description: '将多个 native、js 或外部加载器子插件封装为同一个插件统一管理，共用事件与 Bridge 私有命名空间，并按子插件独立回收资源。',
     },
     raw: {
-      type: "共享库（由 CloverLoader 加载）",
-      description:
-        "没有入口函数，CloverLoader 只是把它 LoadLibrary / dlopen 进来，入口就是 DllMain 或 ELF 的 constructor。入口字段叫 main",
+      type: '底层共享库（由 CloverLoader 直接加载）',
+      description: '由 CloverLoader 通过 LoadLibraryW 或 dlopen 直接加载进进程地址空间，入口为 DllMain 或 ELF constructor，入口字段名为 main。',
     },
   }}
 />
 
-<Callout type='warn'>
-  通常来说任何插件都不应该使用 `raw` 类型，除非你知道你在做什么。
-  为方便读者理解，下附 CloverLoader 关于此插件类型的加载代码：
+<Callout type="warn">
+  常规业务插件不应使用 `raw` 类型。
+
+  `CloverCore` 自身是一个 `raw` 插件，在扫描插件目录时会自动跳过所有 `type` 为 `raw` 的目录。
+
+  CloverLoader 对 `raw` 插件的加载实现如下：
+
   ```cpp
   void* loadLibrary(const std::filesystem::path& path) {
   #if defined(CloverNT_SYSTEM_WINDOWS)
-    return ::LoadLibraryW(path.wstring().c_str());
+      return ::LoadLibraryW(path.wstring().c_str());
   #else
-    return ::dlopen(path.string().c_str(), RTLD_NOW | RTLD_GLOBAL);
+      return ::dlopen(path.string().c_str(), RTLD_NOW | RTLD_GLOBAL);
   #endif
   }
 
   std::size_t loadRawPlugins() {
-    const char* dirRaw = CloverPluginsDirectory();
-    if (dirRaw == nullptr || dirRaw[0] == '\0') {
-      logWarn("plugins directory unknown; no raw plugins loaded.");
-      return 0;
-    }
+      const char* dirRaw = CloverPluginsDirectory();
+      if (dirRaw == nullptr || dirRaw[0] == '\0') {
+          logWarn("plugins directory unknown; no raw plugins loaded.");
+          return 0;
+      }
 
-    const std::filesystem::path pluginsDir{dirRaw};
-    std::error_code             ec;
-    if (!std::filesystem::is_directory(pluginsDir, ec)) {
-        return 0;
-    }
+      const std::filesystem::path pluginsDir{dirRaw};
+      std::error_code             ec;
+      if (!std::filesystem::is_directory(pluginsDir, ec)) {
+          return 0;
+      }
 
-    std::size_t loaded = 0;
-    for (const auto& entry: std::filesystem::directory_iterator(pluginsDir, ec)) {
-        if (ec || !entry.is_directory()) {
-            continue;
-        }
-        const auto manifest = entry.path() / "clover.json";
-        if (!std::filesystem::exists(manifest, ec)) {
-            continue;
-        }
-        const auto json = slurp(manifest);
-        if (jsonStringField(json, "type") != "raw") {
-            continue;
-        }
-        const auto main = jsonStringField(json, "main");
-        if (main.empty()) {
-            logWarn("raw plugin '" + entry.path().filename().string() + "' has no \"main\"; skipped.");
-            continue;
-        }
-        const auto  library = entry.path() / main;
-        auto* const handle  = loadLibrary(library);
-        const auto  errText = handle != nullptr ? std::string{} : describeLoadError();
-        if (handle != nullptr) {
-            logInfo("loaded raw plugin: " + library.string());
-            ++loaded;
-        } else {
-            logWarn("failed to load raw plugin: " + library.string() + errText);
-        }
-    }
-    return loaded;
+      std::size_t loaded = 0;
+      for (const auto& entry : std::filesystem::directory_iterator(pluginsDir, ec)) {
+          if (ec || !entry.is_directory()) {
+              continue;
+          }
+          const auto manifest = entry.path() / "clover.json";
+          if (!std::filesystem::exists(manifest, ec)) {
+              continue;
+          }
+          const auto json = slurp(manifest);
+          if (jsonStringField(json, "type") != "raw") {
+              continue;
+          }
+          const auto main = jsonStringField(json, "main");
+          if (main.empty()) {
+              logWarn("raw plugin '" + entry.path().filename().string() + "' has no \"main\"; skipped.");
+              continue;
+          }
+          const auto  library = entry.path() / main;
+          auto* const handle  = loadLibrary(library);
+          const auto  errText = handle != nullptr ? std::string{} : describeLoadError();
+          if (handle != nullptr) {
+              logInfo("loaded raw plugin: " + library.string());
+              ++loaded;
+          } else {
+              logWarn("failed to load raw plugin: " + library.string() + errText);
+          }
+      }
+      return loaded;
   }
-
-```
+  ```
 </Callout>
 
-CloverCore 自己就是一个 `raw` 插件。CloverCore 扫描插件目录时会直接跳过 `raw`。
+## 自定义外部加载器
 
-除了这些内建类型外，`type`字段也可以是任意字符串，在加载这些标准插件后会寻找与之对应的插件加载器，并交由他们进行加载。
+除了上述四种内建类型外，`type` 字段也可以填写任意自定义加载器标识符。
 
-<Callout type="info">
-  你可以参考 [`PluginManager::registerLoader`](/docs/core/api/plugin) 来了解如何注册一个插件加载器。
-</Callout>
+CloverCore 在完成 `native` 与 `js` 阶段加载后，会将自定义类型的插件交给已注册的对应加载器处理：
 
+- 如果找不到对应的加载器，CloverCore 会记录 `no loader registered for type` 错误并跳过该插件。
+- 注册自定义加载器的插件必须排在使用它的插件之前加载，通常通过在下游插件清单中声明 `dependencies` 来保证顺序。
+- 自定义加载器注册接口见 [`PluginManager::registerLoader`](/docs/cpp-api/plugin) 与[运行时与插件管理](/docs/js-api/runtime)。
 
-如果此时找不到对应的加载器，CloverCore会报告错误 `no loader registered for type`。
+## 类型选型对比
 
-所以注册加载器的插件要排在它们前面，通常用 `dependencies` 来保证。
-
-## 该选哪种
-
-| | native | js | mixed |
+| 能力维度 | `native` | `js` | `mixed` |
 | --- | --- | --- | --- |
-| 语言 | C++23+ | JavaScript / TypeScript | C++ + JS（及可选外部加载器）组合 |
-| Hook 原生函数 | 可以 | 不可以 | 可以（由 `native` 子单元负责） |
-| 读写内存、扫特征码 | 可以 | 不可以 | 可以（由 `native` 子单元负责） |
-| 监听内建事件 | 可以，在事件线程同步拦截、取消、修改 | 可以；载荷与 C++ 同构（`Uint8Array`），主线程同步派发时也能取消、修改 | 可以，同一插件下各子单元共享 `<插件名>:*` 命名空间 |
-| 改界面、拦截 Electron 请求 | 不方便 | 可以，这是它的主场 | 可以（由 `js` 子单元负责） |
-| 在 CloverNT 设置里加设置页 | 不可以 | 可以，在 `rendererEntry` 里[注册](/docs/core/js-api/settings) | 可以（由 `js` 子单元注册） |
-| 运行时加载 | 可以 | 可以 | 可以 |
-| 运行时卸载 | 定义了 `unload()` 才可以 | 可以 | 所有激活子单元都支持卸载时可以 |
-| 运行时重载 | 定义了 `unload()` 才可以 | 可以 | 所有激活子单元都支持卸载时可以 |
-| QQ 更新后的适配成本 | 一般较高 | 一般极少 | 按各子单元职责隔离 |
+| 开发语言 | C++23+ | JavaScript / TypeScript | C++ 与 JS（及可选外部加载器）组合 |
+| Hook 原生函数 | 支持 | 不支持 | 支持（由 `native` 子插件负责） |
+| 内存读写与特征码扫描 | 支持 | 不支持 | 支持（由 `native` 子插件负责） |
+| 订阅与拦截内建事件 | 支持在事件线程同步拦截、取消与替换数据 | 支持（二进制数据为 `Uint8Array`，主线程同步派发时可取消与修改） | 支持，同一插件下各子插件共享 `<插件名>:*` 命名空间 |
+| 修改界面与拦截 Electron 请求 | 需通过 V8 或 IPC 间接操作 | 原生支持主进程、preload 与渲染进程 DOM 操作 | 支持（由 `js` 子插件负责） |
+| 在 CloverNT 设置中注册设置页 | 不支持直接注册 | 支持在 `rendererEntry` 中[注册设置页](/docs/js-api/settings) | 支持（由 `js` 子插件注册） |
+| 运行时热加载 | 支持 | 支持 | 支持 |
+| 运行时热卸载与热重载 | 定义了 `unload()` 时支持 | 支持 | 全部激活子插件都支持卸载时支持 |
+| 客户端升级适配成本 | 涉及硬编码偏移或特征码时较高 | 仅调用公开 SDK 时较低 | 按各子插件职责隔离 |
 
-- 只要碰原生函数或内存、且不需要界面，直接用 `native`。
-- 只改界面、加功能、拦网络请求或做美化，用 `js`，开发和调试都快得多。
-- 既需要 C++ 底层能力（Hook / 内存 / 高性能逻辑），又需要 Electron 主进程或设置界面，直接使用 [`mixed` 混合插件](/docs/core/plugins/mixed)，无需拆成两个插件分别分发和管理。
+选型建议如下：
 
-## 插件之间的关系
+- 仅涉及底层函数 Hook、内存读写或纯后端高性能处理且不需要图形设置页时，选择 [`native`](/docs/core/plugins/native)。
+- 仅涉及界面修改、Electron 请求拦截、自定义设置页或调用 `nt` 业务接口时，选择 [`js`](/docs/core/plugins/javascript)。
+- 同时需要 C++ 底层能力与 JavaScript 前端设置界面时，选择 [`mixed`](/docs/core/plugins/mixed)，无需拆成两个插件分别安装与管理。
 
-在 clover.json 内可用 `dependencies`、`optionalDependencies`、`conflicts` 和 `loadBefore` 四个字段声明插件之间的关系。
+## 插件依赖与排序
 
-具体的参考请参见[clover.json 清单](/docs/core/plugins/manifest)。
+在 `clover.json` 中可通过 `dependencies`、`optionalDependencies`、`conflicts` 与 `loadBefore` 四个字段声明插件之间的依赖约束、互斥关系与加载顺序，详见 [clover.json 清单](/docs/core/plugins/manifest)。
 
-## 接下来
+## 下一步
 
 <Cards>
-  <Card title="clover.json 清单" href="/docs/core/plugins/manifest" />
-  <Card title="开发 Native 插件" href="/docs/core/plugins/native" />
-  <Card title="开发 JavaScript 插件" href="/docs/core/plugins/javascript" />
-  <Card title="开发混合插件" href="/docs/core/plugins/mixed" />
-  <Card title="插件生命周期" href="/docs/core/plugins/lifecycle" />
+  <Card title="clover.json 清单" href="/docs/core/plugins/manifest" description="查阅 clover.json 全部字段定义与校验规则。" />
+  <Card title="Native 插件开发" href="/docs/core/plugins/native" description="使用 C++23 开发原生插件。" />
+  <Card title="JavaScript 插件开发" href="/docs/core/plugins/javascript" description="使用 ESM 或 CommonJS 开发主进程与渲染层插件。" />
+  <Card title="混合插件开发" href="/docs/core/plugins/mixed" description="在单个插件内组合 C++ 与 JavaScript 子插件。" />
+  <Card title="插件生命周期" href="/docs/core/plugins/lifecycle" description="了解扫描、拓扑加载、热重载、影子副本与资源回收流程。" />
 </Cards>

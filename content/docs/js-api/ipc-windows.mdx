@@ -1,0 +1,291 @@
+---
+title: NT IPC 拦截与窗口管理
+description: 主进程 QQNT 业务 IPC 请求与推送拦截（ctx.ipc）及 Electron 窗口生命周期管理（ctx.windows）
+icon: AppWindow
+---
+
+桌面模式下，QQNT 渲染进程通过 Electron 私有 IPC 通道调用 `wrapper.node` 中的 NTKernel 服务，并接收内核主动推送的状态变更通知。
+
+CloverCore 在主进程提供受插件生命周期托管的 `ctx.ipc`（`clovernt.ipc`）与 `ctx.windows`（`clovernt.windows`），无需逆向不同版本的底层通道格式或手动猴子补丁 `BrowserWindow`，即可按语义命令名拦截业务 IPC 与管理窗口生命周期。
+
+```ts title="引入"
+import { clovernt, definePlugin } from '@clovernt/sdk';
+import type {
+    Cleanup,
+    CloverIpcApi,
+    CloverIpcCallContext,
+    CloverIpcCallHooks,
+    CloverIpcContext,
+    CloverIpcOptions,
+    CloverIpcPushContext,
+    CloverMutableWindowOptions,
+    CloverWindowFilter,
+    CloverWindowInfo,
+    CloverWindowKind,
+    CloverWindowsApi,
+} from '@clovernt/sdk';
+```
+
+<Callout type="info" title="无头模式自动降级与资源回收">
+  - **无头模式安全空操作**：在无头模式（`ctx.env.hasUI === false`）下，`ctx.ipc` 与 `ctx.windows` 的所有注册方法均安全返回空清理函数 `() => {}`，`windows.list()` 返回 `[]`，`windows.reload()` 返回 `0`，跨环境插件无需额外包裹条件分支也不会报错。
+  - **自动卸载清理**：通过 `ctx.ipc`、`ctx.windows`（或在模块作用域内通过 `clovernt.ipc`、`clovernt.windows`）注册的所有拦截器与窗口钩子都会自动关联到当前插件（或 `mixed` 子插件），插件停用或热重载时自动撤销。
+</Callout>
+
+## NT IPC 拦截（`CloverIpcApi`）
+
+通过 `ctx.ipc`（或 `clovernt.ipc`）访问。框架在主进程统一兼容新版 `RM_IPCFROM_RENDERER` / `RM_IPCFROM_MAIN`（`"rm-ipc"`）与旧版 `IPC_UP_*` / `IPC_DOWN_*`（`"legacy-ipc"`）双通道报文格式，并支持多插件按 `priority` 优先级链式组合与乱序卸载。
+
+<TypeTable
+  type={{
+    'intercept<TArgs, TResult>(command, hooks, options?)': {
+      type: '<TArgs extends unknown[] = unknown[], TResult = unknown>(command: CommandMatcher, hooks: CloverIpcCallHooks<TArgs, TResult>, options?: CloverIpcOptions) => Cleanup',
+      description: '拦截渲染进程发往主进程 NTKernel 的业务请求与返回结果。\n支持精确命令名（如 "nodeIKernelMsgService/sendMsg"）或正则表达式；多个拦截器按 options.priority 升序依次执行。',
+      parameters: [
+        { name: 'command', description: '目标 NT IPC 命令字符串或 RegExp（CommandMatcher）。' },
+        { name: 'hooks', description: '请求前 onRequest 与响应后 onResponse 钩子对象。' },
+        { name: 'options', description: '可选的优先级（priority，默认 0，数值越小越先执行）与目标窗口类别过滤（windows）。' },
+      ],
+      returns: '用于随时取消该拦截器的幂等清理函数 Cleanup。',
+    },
+    'onPush<TPayload>(command, handler, options?)': {
+      type: '<TPayload = unknown>(command: CommandMatcher, handler: CloverIpcPushHandler<TPayload>, options?: CloverIpcOptions) => Cleanup',
+      description: '监听并可就地修改或阻断主进程 NTKernel 发往渲染进程的下行推送事件（如消息列表更新、撤回通知、表情配置推送等）。',
+      parameters: [
+        { name: 'command', description: '目标下行命令名（如 "nodeIKernelMsgListener/onRecvMsg"）或 RegExp。' },
+        { name: 'handler', description: '接收 (payload, ctx) 的同步回调；可直接修改 payload 对象内部属性，或调用 ctx.cancel() 阻止推送到达前端。' },
+        { name: 'options', description: '可选的优先级与目标窗口类别过滤。' },
+      ],
+      returns: '用于取消该监听器的幂等清理函数 Cleanup。',
+    },
+  }}
+/>
+
+### IPC 上下文与钩子类型
+
+<StructTable
+  name="CloverIpcContext"
+  kind="interface"
+  summary={"所有 NT IPC 钩子共享的调用来源与通道上下文。"}
+  fields={{
+    command: {
+      type: 'readonly string',
+      description: '当前匹配到的完整 NT IPC 命令名（例如 "nodeIKernelUnitedConfigService/loadUnitedConfig"）。',
+    },
+    webContentsId: {
+      type: 'readonly number',
+      description: '发起请求或接收推送的目标渲染进程 WebContents ID。',
+    },
+    windowKind: {
+      type: 'readonly CloverWindowKind',
+      description: '关联窗口的语义类别（如 "main"、"chat"、"setting"）。',
+    },
+    transport: {
+      type: 'readonly "rm-ipc" | "legacy-ipc"',
+      description: '底层命中报文协议类型："rm-ipc" 对应新版 RM_IPCFROM_* 通道，"legacy-ipc" 对应旧版 IPC_UP_* / IPC_DOWN_* 通道。',
+    },
+  }}
+/>
+
+<TypeTable
+  type={{
+    CloverIpcCallContext: {
+      type: 'CloverIpcContext & { respond: (result: unknown) => void }',
+      description: 'onRequest 钩子接收的请求上下文。\n调用 ctx.respond(value) 会立即短路本次调用，不再转发给底层 NTKernel，直接把 value 作为响应发回渲染进程（后续仍会经过已注册的 onResponse 链）。',
+    },
+    CloverIpcPushContext: {
+      type: 'CloverIpcContext & { cancel: () => void; readonly cancelled: boolean }',
+      description: 'onPush 钩子接收的下行推送上下文。\n调用 ctx.cancel() 会丢弃本次向该窗口发出的推送包，阻止前端收到对应通知。',
+    },
+    'CloverIpcCallHooks<TArgs, TResult>': {
+      type: '{ onRequest?: (args: TArgs, ctx: CloverIpcCallContext) => void | Promise<void>; onResponse?: (result: TResult, args: TArgs, ctx: CloverIpcContext) => TResult | void | Promise<TResult | void> }',
+      description: 'onRequest 可直接原地修改入参元组 args 或调用 ctx.respond() 短路；onResponse 接收上一阶段结果 result，返回非 undefined 新值时替换最终返回给前端的数据（返回 undefined 则保留原 result，也可原地修改对象属性）。',
+    },
+    CloverIpcOptions: {
+      type: '{ priority?: number; windows?: readonly CloverWindowKind[] }',
+      description: 'priority 默认为 0，数值越小越先运行；windows 用于限定仅在指定类型的窗口（如 ["main", "chat"]）上触发拦截。',
+    },
+    CommandMatcher: {
+      type: 'string | RegExp',
+      description: '命令名匹配器：传入字符串时按精确相等匹配，传入 RegExp 时按正则测试命令名。',
+    },
+  }}
+/>
+
+## 窗口分类（`CloverWindowKind`）
+
+主进程 `ctx.windows`、`ctx.ipc` 与渲染进程 [`page`](/docs/js-api/page-dom)、[`dom.injectStyle`](/docs/js-api/page-dom) 统一使用 `CloverWindowKind` 标识 QQNT 各窗口的语义职责：
+
+<TypeTable
+  type={{
+    '"main"': { type: 'CloverWindowKind', description: 'QQ 主面板与主聊天一体窗口（路由如 /main/message）。' },
+    '"chat"': { type: 'CloverWindowKind', description: '独立弹出的单聊或群聊会话窗口（路由如 /chat）。' },
+    '"setting"': { type: 'CloverWindowKind', description: 'QQ 设置窗口（路由如 /setting/settings/common）。' },
+    '"guild"': { type: 'CloverWindowKind', description: 'QQ 频道相关窗口。' },
+    '"login"': { type: 'CloverWindowKind', description: '登录与账号切换窗口。' },
+    '"record"': { type: 'CloverWindowKind', description: '聊天记录管理器与合并转发查看窗口。' },
+    '"profile"': { type: 'CloverWindowKind', description: '用户或群聊资料卡窗口。' },
+    '"other"': { type: 'CloverWindowKind', description: '图片查看器、音视频通话或其他辅助窗口。' },
+  }}
+/>
+
+## 窗口生命周期管理（`CloverWindowsApi`）
+
+通过 `ctx.windows`（或 `clovernt.windows`）枚举、刷新与监听客户端 `BrowserWindow` 实例，以及在窗口创建前安全调整构造参数。
+
+<TypeTable
+  type={{
+    'list(filter?)': {
+      type: '(filter?: CloverWindowFilter) => CloverWindowInfo[]',
+      description: '列出当前所有存活的 QQ 窗口快照，支持按单个或一组 CloverWindowKind 过滤。',
+      parameters: [
+        { name: 'filter', description: '可选过滤条件 { kind?: CloverWindowKind | readonly CloverWindowKind[] }。' },
+      ],
+      returns: '匹配的 CloverWindowInfo 数组。',
+    },
+    'reload(filter?)': {
+      type: '(filter?: CloverWindowFilter) => number',
+      description: '批量刷新所有匹配的存活窗口（调用底层 webContents.reloadIgnoringCache）。',
+      parameters: [
+        { name: 'filter', description: '可选窗口类别过滤条件；省略时刷新全部受管窗口。' },
+      ],
+      returns: '实际触发刷新的窗口数量。',
+    },
+    'onBeforeCreate(handler)': {
+      type: '(handler: (options: CloverMutableWindowOptions) => void) => Cleanup',
+      description: '在 QQ 每次调用 new BrowserWindow(options) 创建窗口前拦截并原地修改窗口构造选项（如背景透明、Vibrancy 毛玻璃、标题栏样式、最小宽高或字体参数）。',
+      parameters: [
+        { name: 'handler', description: '接收可写选项对象 options 的同步回调，直接修改 options 属性即可生效。' },
+      ],
+      returns: '用于注销该钩子的幂等清理函数 Cleanup。',
+    },
+    'onCreated(handler, options?)': {
+      type: '(handler: (win: CloverWindowInfo) => Cleanup | void, options?: { immediate?: boolean }) => Cleanup',
+      description: '监听窗口创建完成事件。\n默认 immediate 为 true，注册时会立即对当前已存在的全部窗口补发一次回调；若 handler 返回了清理函数 Cleanup，该清理函数会在对应窗口关闭或插件卸载时自动执行。',
+      parameters: [
+        { name: 'handler', description: '接收窗口快照 win 的回调函数，可选返回绑定到该窗口生命周期的 Cleanup。' },
+        { name: 'options', description: '可选配置 { immediate?: boolean }，设为 false 时只监听注册之后新建的窗口。' },
+      ],
+      returns: '用于注销整个监听并立即触发所有活动窗口子清理函数的 Cleanup。',
+    },
+  }}
+/>
+
+### `CloverWindowInfo`
+
+<StructTable
+  name="CloverWindowInfo"
+  kind="interface"
+  summary={"主进程中的单个 Electron 窗口信息与快捷操作句柄。"}
+  fields={{
+    id: {
+      type: 'readonly number',
+      description: '窗口对应的 WebContents ID（与 CloverIpcContext.webContentsId 一致）。',
+    },
+    kind: {
+      type: 'readonly CloverWindowKind',
+      description: '窗口当前的语义类别；当预热空白窗口导航到实际业务路由后会自动更新为目标类别。',
+    },
+    name: {
+      type: 'readonly string',
+      description: '窗口标题或内部窗口标识名。',
+    },
+    route: {
+      type: 'readonly string',
+      description: '规范化后的前端路由路径（如 "/main/message"、"/setting/settings/common"，无哈希路由时为 ""）。',
+    },
+    url: {
+      type: 'readonly string',
+      description: '窗口当前加载的完整 URL。',
+    },
+    browserWindow: {
+      type: 'readonly BrowserWindow | null',
+      description: '底层 Electron BrowserWindow 原生实例引用；窗口已销毁或无头模式下为 null。',
+    },
+    reload: {
+      type: '() => void',
+      description: '忽略缓存刷新当前窗口页面。',
+    },
+    openDevTools: {
+      type: '() => void',
+      description: '以独立停靠或分离模式打开当前窗口的 Chromium DevTools。',
+    },
+  }}
+/>
+
+### `CloverMutableWindowOptions`
+
+`onBeforeCreate` 传入的窗口参数类型为 `CloverMutableWindowOptions`：
+
+- 允许自由修改顶层 `BrowserWindowConstructorOptions` 外观与尺寸属性（例如 `transparent`、`backgroundColor`、`vibrancy`、`backgroundMaterial`、`frame`、`titleBarStyle`、`minWidth`、`minHeight` 等）。
+- `webPreferences` 仅开放不会破坏沙箱与预加载链的安全子集：`backgroundThrottling`、`spellcheck`、`autoplayPolicy`、`defaultFontSize`、`minimumFontSize`。
+- **安全边界锁定**：`preload`、`contextIsolation`、`sandbox`、`nodeIntegration` 与 `webSecurity` 由 CloverCore 强制锁定保护，即使插件强行覆写也会在创建窗口前被框架还原，确保预加载引导链与页面隔离不被破坏。
+
+## 示例
+
+### 拦截并改写 NTKernel 配置响应与下行推送
+
+```ts title="src/main.ts"
+import { definePlugin } from '@clovernt/sdk';
+
+export default definePlugin((ctx) => {
+    // 1. 改写内核拉取表情或联合配置的响应结果
+    ctx.ipc.intercept(
+        /UnitedConfigService\/loadUnitedConfig$/,
+        {
+            onResponse(result) {
+                if (result && typeof result === 'object') {
+                    const data = result as Record<string, unknown>;
+                    ctx.logger.debug(`intercepted united config keys: ${Object.keys(data).join(', ')}`);
+                }
+            },
+        },
+        { priority: -10, windows: ['main', 'chat'] },
+    );
+
+    // 2. 拦截下行撤回推送（示例：仅在主窗口与聊天窗口生效）
+    ctx.ipc.onPush(
+        'nodeIKernelMsgListener/onMsgInfoListUpdate',
+        (payload, pushCtx) => {
+            if (Array.isArray(payload) && shouldKeepRecalledPreview(payload)) {
+                pushCtx.cancel();
+            }
+        },
+        { windows: ['main', 'chat'] },
+    );
+});
+
+function shouldKeepRecalledPreview(_list: unknown[]): boolean {
+    return false;
+}
+```
+
+### 为桌面窗口开启系统亚克力材质并绑定窗口级资源
+
+```ts title="src/main.ts"
+import { definePlugin } from '@clovernt/sdk';
+
+export default definePlugin((ctx) => {
+    if (ctx.env.platform === 'windows') {
+        ctx.windows.onBeforeCreate((options) => {
+            options.backgroundColor = '#00000000';
+            options.backgroundMaterial = 'acrylic';
+        });
+    }
+
+    ctx.windows.onCreated((win) => {
+        ctx.logger.info(`window #${win.id} (${win.kind}) opened at route=${win.route}`);
+        const bw = win.browserWindow;
+        if (!bw) return;
+
+        const onFocus = () => ctx.logger.debug(`window #${win.id} focused`);
+        bw.on('focus', onFocus);
+
+        // 窗口关闭或插件热卸载时均会自动解绑
+        return () => {
+            if (!bw.isDestroyed()) {
+                bw.off('focus', onFocus);
+            }
+        };
+    });
+});
+```

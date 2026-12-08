@@ -1,0 +1,600 @@
+---
+title: 消息收发与转发
+description: MsgService 消息发送、撤回、历史查询、草稿、合并转发与会话互动接口
+icon: MessageSquare
+---
+
+`MsgService`（`nt().msg()` / `nt.msg`）负责私聊、群聊与临时会话的消息发送、撤回与本地删除、单条与历史消息查询以及草稿管理。
+
+它同时提供合并转发与长消息、表情回应、已读标记、戳一戳、输入状态、语音转文字与网页链接预览接口。
+
+会话标识 `Peer`、构建器 `MessageBuilder` 与 `seg` 以及消息结构体的字段说明见 [消息段与构建器](/docs/nt-api/segments)。
+
+<Tabs items={['C++', 'JavaScript / TypeScript']}>
+  <Tab value="C++">
+
+```cpp
+#include <CloverNT/API/Nt/Services/MsgAndMediaService.hpp>
+#include <CloverNT/API/Nt/Types/MessageTypes.hpp>
+#include <CloverNT/API/Nt/MessageBuilder.hpp>
+```
+
+  </Tab>
+  <Tab value="JavaScript / TypeScript">
+
+```ts
+import { msg } from 'clover:nt';
+import { Peers, seg } from '@clovernt/sdk';
+import type { EmojiLikeUserInfo, UrlPreviewInfo } from '@clovernt/sdk';
+```
+
+  </Tab>
+</Tabs>
+
+## 消息发送与临时会话初始化
+
+<TypeTable
+  id="msg-send-methods"
+  type={{
+    'sendMessage(peer, content)': {
+      type: 'Future<SendMessageResult>',
+      typeDescription: 'C++: Async::Future<SendMessageResult>\nTS:  Promise<SendMessageResult>',
+      description: '向指定会话（私聊、群聊或临时会话）发送消息。\n当内容中同时包含多个无法放在同一消息包内的独立卡片、文件或合并转发段时，会按顺序分多条发出。',
+      parameters: [
+        { name: 'peer', description: '目标会话标识 Peer（私聊与临时会话的 peerUid 为对方 "u_..." UID，群聊的 peerUid 为群号字符串）。' },
+        { name: 'content', description: '要发送的消息内容（C++ 为 SendableMessage，JS 为 Sendable：支持纯文本字符串、单个消息段、消息段数组或 MessageBuilder）。' },
+      ],
+      returns: '消息发送结果 SendMessageResult，包含短 messageId、原始 msgId、服务端 msgSeq、发送时间戳与合并转发 forwardResId。',
+    },
+    'sendPrivateMessage(userUin, content)': {
+      type: 'Future<SendMessageResult>',
+      typeDescription: 'C++: Async::Future<SendMessageResult>\nTS:  Promise<SendMessageResult>',
+      description: '按好友 QQ 号发送私聊消息。',
+      parameters: [
+        { name: 'userUin', description: '目标好友 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'content', description: '要发送的消息内容（SendableMessage / Sendable）。' },
+      ],
+      returns: '消息发送结果 SendMessageResult。',
+    },
+    'sendGroupMessage(groupId, content)': {
+      type: 'Future<SendMessageResult>',
+      typeDescription: 'C++: Async::Future<SendMessageResult>\nTS:  Promise<SendMessageResult>',
+      description: '按群号发送群聊消息。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'content', description: '要发送的消息内容（SendableMessage / Sendable）。' },
+      ],
+      returns: '消息发送结果 SendMessageResult。',
+    },
+    'sendTempMessage(groupId, userUin, content)': {
+      type: 'Future<SendMessageResult>',
+      typeDescription: 'C++: Async::Future<SendMessageResult>\nTS:  Promise<SendMessageResult>',
+      description: '通过共同所在群向非好友群成员发起并发送群临时会话消息（自动初始化临时会话上下文）。\n要求目标群允许群临时会话，或当前账号为该群群主或管理员。',
+      parameters: [
+        { name: 'groupId', description: '共同所在的来源群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'userUin', description: '目标群成员 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'content', description: '要发送的消息内容（SendableMessage / Sendable）。' },
+      ],
+      returns: '消息发送结果 SendMessageResult。',
+    },
+    'prepareTempChat(groupId, userUin, peerNickname?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '初始化与指定群成员的群临时会话上下文。\n在直接以临时会话 Peer 调用富媒体预上传或消息转发接口前调用一次，可确保临时会话已建立。',
+      parameters: [
+        { name: 'groupId', description: '共同所在的来源群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'userUin', description: '对方群成员 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'peerNickname', description: '对方显示昵称（string，可选），默认为空字符串。' },
+      ],
+      default: 'peerNickname = ""',
+      returns: '初始化完成时 resolve，无返回值。',
+    },
+  }}
+/>
+
+## 撤回与本地删除
+
+<TypeTable
+  id="msg-recall-methods"
+  type={{
+    'recallMessage(peer, msgId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '撤回指定会话中的一条消息。\n普通成员只能撤回自己 2 分钟内发出的消息；群主和管理员可以撤回群内普通成员的消息。',
+      parameters: [
+        { name: 'peer', description: '消息所在的会话标识 Peer。' },
+        { name: 'msgId', description: '目标消息的原始长 msgId（string，也兼容传入当前进程短 messageId 的十进制字符串）。' },
+      ],
+      returns: '撤回完成时 resolve，无返回值。',
+    },
+    'recallMessageById(messageId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '按当前进程分配的 32 位短消息 ID 撤回消息。\n目标消息需要存在于当前运行期的消息索引中。',
+      parameters: [
+        { name: 'messageId', description: '短消息 ID（int32_t / number，来自 MessageRecord、MessageEvent 或 SendMessageResult）。' },
+      ],
+      returns: '撤回完成时 resolve，无返回值。',
+    },
+    'recallMessageByRawId(msgId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '仅凭原始长 msgId 撤回当前运行期已记录所属会话的消息。',
+      parameters: [
+        { name: 'msgId', description: '目标消息的原始长 msgId（string）。' },
+      ],
+      returns: '撤回完成时 resolve，无返回值。',
+    },
+    'deleteMessages(peer, msgIds)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '仅从本机聊天记录数据库中删除指定消息。\n此操作不会在对方客户端或群聊中撤回消息。',
+      parameters: [
+        { name: 'peer', description: '目标会话标识 Peer。' },
+        { name: 'msgIds', description: '要从本地删除的消息 msgId 数组（string[]）。' },
+      ],
+      returns: '删除完成时 resolve，无返回值。',
+    },
+  }}
+/>
+
+## 单条消息与历史记录查询
+
+<TypeTable
+  id="msg-query-methods"
+  type={{
+    'getMessage(peer, msgId)': {
+      type: 'Future<std::optional<MessageRecord>>',
+      typeDescription: 'C++: Async::Future<std::optional<MessageRecord>>\nTS:  Promise<MessageRecord>',
+      description: '按会话与消息 ID 查询单条完整消息记录。',
+      parameters: [
+        { name: 'peer', description: '消息所属会话标识 Peer。' },
+        { name: 'msgId', description: '原始长 msgId 或短 messageId 字符串（string）。' },
+      ],
+      returns: '消息记录 MessageRecord；未找到对应消息时 C++ 返回 std::nullopt，JS 返回错误。',
+    },
+    'getMessageById(messageId)': {
+      type: 'Future<std::optional<MessageRecord>>',
+      typeDescription: 'C++: Async::Future<std::optional<MessageRecord>>\nTS:  Promise<MessageRecord>',
+      description: '按当前进程内的 32 位短消息 ID 查询单条完整消息记录。',
+      parameters: [
+        { name: 'messageId', description: '短消息 ID（int32_t / number）。' },
+      ],
+      returns: '消息记录 MessageRecord；未命中时 C++ 返回 std::nullopt。',
+    },
+    'getMessageByRawId(msgId)': {
+      type: 'Future<std::optional<MessageRecord>>',
+      typeDescription: 'C++: Async::Future<std::optional<MessageRecord>>\nTS:  Promise<MessageRecord>',
+      description: '仅凭原始长 msgId 查询当前运行期已记录所属会话的消息详情。',
+      parameters: [
+        { name: 'msgId', description: '原始长 msgId（string）。' },
+      ],
+      returns: '消息记录 MessageRecord；未命中时 C++ 返回 std::nullopt。',
+    },
+    'getSingleMessageBySeq(peer, msgSeq)': {
+      type: 'Future<std::optional<MessageRecord>>',
+      typeDescription: 'C++: Async::Future<std::optional<MessageRecord>>\nTS:  Promise<MessageRecord>',
+      description: '按会话与消息序列号查询单条消息。\n本地数据库缺少该消息时会自动向服务端拉取漫游记录。',
+      parameters: [
+        { name: 'peer', description: '目标会话标识 Peer。' },
+        { name: 'msgSeq', description: '目标消息序列号（C++ 为 int64_t，JS 可传 number 或 bigint）。' },
+      ],
+      returns: '消息记录 MessageRecord；未找到时 C++ 返回 std::nullopt。',
+    },
+    'getHistoryMessages(peer, anchorMsgId?, count?)': {
+      type: 'Future<std::vector<MessageRecord>>',
+      typeDescription: 'C++: Async::Future<std::vector<MessageRecord>>\nTS:  Promise<MessageRecord[]>',
+      description: '向更早的时间方向分页拉取指定会话的历史消息记录（包含自身发送的消息与服务端漫游消息）。',
+      parameters: [
+        { name: 'peer', description: '目标会话标识 Peer。' },
+        { name: 'anchorMsgId', description: '分页起始锚点 msgId（string，可选）；传空字符串 "" 表示从最新一条消息开始拉取。' },
+        { name: 'count', description: '拉取条数（int32_t / number，可选），默认为 20。' },
+      ],
+      default: 'anchorMsgId = "", count = 20',
+      returns: '历史消息记录数组 MessageRecord[]。',
+    },
+    'getGroupHistoryMessages(groupId, startMsgSeq?, count?)': {
+      type: 'Future<std::vector<MessageRecord>>',
+      typeDescription: 'C++: Async::Future<std::vector<MessageRecord>>\nTS:  Promise<MessageRecord[]>',
+      description: '按群号与起始消息序列号拉取群聊历史记录。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'startMsgSeq', description: '起始群消息序列号（C++ 为 int64_t，JS 可传 number 或 bigint，可选）；传 0 表示从最新群消息开始拉取。' },
+        { name: 'count', description: '拉取条数（int32_t / number，可选），默认为 20。' },
+      ],
+      default: 'startMsgSeq = 0, count = 20',
+      returns: '群历史消息记录数组 MessageRecord[]。',
+    },
+    'getFriendHistoryMessages(userUin, anchorMsgId?, count?)': {
+      type: 'Future<std::vector<MessageRecord>>',
+      typeDescription: 'C++: Async::Future<std::vector<MessageRecord>>\nTS:  Promise<MessageRecord[]>',
+      description: '按好友 QQ 号拉取私聊历史消息记录。',
+      parameters: [
+        { name: 'userUin', description: '好友 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'anchorMsgId', description: '分页起始锚点 msgId（string，可选）；留空表示从最新消息开始拉取。' },
+        { name: 'count', description: '拉取条数（int32_t / number，可选），默认为 20。' },
+      ],
+      default: 'anchorMsgId = "", count = 20',
+      returns: '私聊历史消息记录数组 MessageRecord[]。',
+    },
+    'getMessagesBySeqAndCount(peer, startMsgSeq, count?, queryDown?, includeDeleted?)': {
+      type: 'Future<std::vector<MessageRecord>>',
+      typeDescription: 'C++: Async::Future<std::vector<MessageRecord>>\nTS:  Promise<MessageRecord[]>',
+      description: '按起始序列号与指定方向批量拉取会话消息。',
+      parameters: [
+        { name: 'peer', description: '目标会话标识 Peer。' },
+        { name: 'startMsgSeq', description: '起始消息序列号（C++ 为 int64_t，JS 可传 number 或 bigint）。' },
+        { name: 'count', description: '拉取条数（int32_t / number，可选），默认为 20。' },
+        { name: 'queryDown', description: '查询方向（bool，可选）：为 true 时向更新的序号方向查询（默认），为 false 时向更早的历史序号方向查询。' },
+        { name: 'includeDeleted', description: '是否包含本地已删除或已撤回的占位记录（bool，可选），默认为 false。' },
+      ],
+      default: 'count = 20, queryDown = true, includeDeleted = false',
+      returns: '消息记录数组 MessageRecord[]。',
+    },
+    'queryPicOrVideoMessages(peer, anchorMsgId?, count?)': {
+      type: 'Future<std::vector<MessageRecord>>',
+      typeDescription: 'C++: Async::Future<std::vector<MessageRecord>>\nTS:  Promise<MessageRecord[]>',
+      description: '检索指定会话中的图片与短视频历史消息。',
+      parameters: [
+        { name: 'peer', description: '目标会话标识 Peer。' },
+        { name: 'anchorMsgId', description: '分页锚点 msgId（string，可选），默认为空字符串 ""。' },
+        { name: 'count', description: '检索条数（int32_t / number，可选），默认为 20。' },
+      ],
+      default: 'anchorMsgId = "", count = 20',
+      returns: '包含图片或视频的消息记录数组 MessageRecord[]。',
+    },
+    'queryFileMessages(peer, anchorMsgId?, count?)': {
+      type: 'Future<std::vector<MessageRecord>>',
+      typeDescription: 'C++: Async::Future<std::vector<MessageRecord>>\nTS:  Promise<MessageRecord[]>',
+      description: '检索指定会话中的文件历史消息。',
+      parameters: [
+        { name: 'peer', description: '目标会话标识 Peer。' },
+        { name: 'anchorMsgId', description: '分页锚点 msgId（string，可选），默认为空字符串 ""。' },
+        { name: 'count', description: '检索条数（int32_t / number，可选），默认为 20。' },
+      ],
+      default: 'anchorMsgId = "", count = 20',
+      returns: '包含文件的消息记录数组 MessageRecord[]。',
+    },
+    'queryFirstMsgSeq(peer, timestampSec)': {
+      type: 'Future<std::int64_t>',
+      typeDescription: 'C++: Async::Future<std::int64_t>\nTS:  Promise<bigint>',
+      description: '查询指定时间戳之后会话中的第一条消息序列号。',
+      parameters: [
+        { name: 'peer', description: '目标会话标识 Peer。' },
+        { name: 'timestampSec', description: '起始 Unix 时间戳，单位为秒（C++ 为 int64_t，JS 可传 number 或 bigint）。' },
+      ],
+      returns: '匹配的第一条消息序列号 msgSeq（无匹配消息时返回 0）。',
+    },
+  }}
+/>
+
+## 会话草稿
+
+<TypeTable
+  id="msg-draft-methods"
+  type={{
+    'setDraft(peer, content)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '设置指定会话输入框的草稿内容。',
+      parameters: [
+        { name: 'peer', description: '目标会话标识 Peer。' },
+        { name: 'content', description: '草稿内容（SendableMessage / Sendable）。' },
+      ],
+      returns: '草稿保存完成时 resolve，无返回值。',
+    },
+    'getDraft(peer)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '读取指定会话当前保存的草稿纯文本。',
+      parameters: [
+        { name: 'peer', description: '目标会话标识 Peer。' },
+      ],
+      returns: '草稿纯文本字符串（无草稿时返回空字符串 ""）。',
+    },
+    'deleteDraft(peer)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '清空并删除指定会话的草稿。',
+      parameters: [
+        { name: 'peer', description: '目标会话标识 Peer。' },
+      ],
+      returns: '删除完成时 resolve，无返回值。',
+    },
+  }}
+/>
+
+## 合并转发、长消息与本地假消息
+
+<Callout type="info" title="合并转发 4 层嵌套深度上限">
+  QQ 客户端最多只支持展开 4 层合并转发聊天记录。当构造的 `ForwardNode` 树嵌套深度超过 4 层时，第 4 层节点内更深层的子合并转发段会自动降级为纯文本 `[合并转发]该消息不支持查看`。
+
+  发送含自定义伪造节点或多层嵌套的合并转发在桌面模式下需要先解锁 `Packet` 接口族，在无头模式下默认可用。
+</Callout>
+
+<TypeTable
+  id="msg-forward-methods"
+  type={{
+    'forwardMessage(srcPeer, dstPeer, msgIds)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将源会话中的一条或多条已有消息逐条转发至目标会话。',
+      parameters: [
+        { name: 'srcPeer', description: '被转发消息所在的源会话标识 Peer。' },
+        { name: 'dstPeer', description: '接收转发的目标会话标识 Peer。' },
+        { name: 'msgIds', description: '源会话中的消息 msgId 数组（string[]）。' },
+      ],
+      returns: '转发完成时 resolve，无返回值。',
+    },
+    'forwardMessageWithComment(srcPeer, dstPeer, msgIds, comment)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将源会话中的一条或多条已有消息转发至目标会话，并同时附带一条留言消息。',
+      parameters: [
+        { name: 'srcPeer', description: '源会话标识 Peer。' },
+        { name: 'dstPeer', description: '目标会话标识 Peer。' },
+        { name: 'msgIds', description: '源会话中的消息 msgId 数组（string[]）。' },
+        { name: 'comment', description: '附带的留言消息内容（SendableMessage / Sendable）。' },
+      ],
+      returns: '转发完成时 resolve，无返回值。',
+    },
+    'sendForwardNodes(peer, nodes, prompt?, summary?, source?)': {
+      type: 'Future<SendMessageResult>',
+      typeDescription: 'C++: Async::Future<SendMessageResult>\nTS:  Promise<SendMessageResult>',
+      description: '向指定会话发送自定义构造或引用已有消息的合并转发聊天记录卡片。',
+      parameters: [
+        { name: 'peer', description: '目标接收会话标识 Peer。' },
+        { name: 'nodes', description: '合并转发节点列表（ForwardNode[]）。' },
+        { name: 'prompt', description: '会话列表外显提示词（string，可选），留空时默认为 "[聊天记录]"。' },
+        { name: 'summary', description: '卡片底部摘要文案（string，可选），留空时按节点条数自动生成。' },
+        { name: 'source', description: '卡片顶部标题（string，可选），留空时自动生成。' },
+      ],
+      default: 'prompt = "", summary = "", source = ""',
+      returns: '消息发送结果 SendMessageResult，其中 forwardResId 字段包含本次生成的长消息 resId。',
+    },
+    'sendGroupForwardMessage(groupId, nodes, prompt?, summary?, source?)': {
+      type: 'Future<SendMessageResult>',
+      typeDescription: 'C++: Async::Future<SendMessageResult>\nTS:  Promise<SendMessageResult>',
+      description: '按群号向指定群聊发送合并转发聊天记录卡片。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'nodes', description: '合并转发节点列表（ForwardNode[]）。' },
+        { name: 'prompt', description: '会话列表外显提示词（string，可选）。' },
+        { name: 'summary', description: '卡片底部摘要文案（string，可选）。' },
+        { name: 'source', description: '卡片顶部标题（string，可选）。' },
+      ],
+      default: 'prompt = "", summary = "", source = ""',
+      returns: '消息发送结果 SendMessageResult。',
+    },
+    'sendPrivateForwardMessage(userUin, nodes, prompt?, summary?, source?)': {
+      type: 'Future<SendMessageResult>',
+      typeDescription: 'C++: Async::Future<SendMessageResult>\nTS:  Promise<SendMessageResult>',
+      description: '按好友 QQ 号向私聊会话发送合并转发聊天记录卡片。',
+      parameters: [
+        { name: 'userUin', description: '目标好友 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'nodes', description: '合并转发节点列表（ForwardNode[]）。' },
+        { name: 'prompt', description: '会话列表外显提示词（string，可选）。' },
+        { name: 'summary', description: '卡片底部摘要文案（string，可选）。' },
+        { name: 'source', description: '卡片顶部标题（string，可选）。' },
+      ],
+      default: 'prompt = "", summary = "", source = ""',
+      returns: '消息发送结果 SendMessageResult。',
+    },
+    'getForwardMessages(resId)': {
+      type: 'Future<std::vector<ForwardMessageItem>>',
+      typeDescription: 'C++: Async::Future<std::vector<ForwardMessageItem>>\nTS:  Promise<ForwardMessageItem[]>',
+      description: '解包读取一条合并转发消息内部的子消息列表。\n如果子消息内仍包含嵌套合并转发，可将子消息 forward 段的 id（例如 `<parentResId>#<nestedFileName>`）继续传入本方法递归读取。',
+      parameters: [
+        { name: 'resId', description: '合并转发消息段的 id（长消息 resId 或嵌套子包标识，string），或外层转发消息的 msgId。' },
+      ],
+      returns: '解包得到的子消息数组 ForwardMessageItem[]。',
+    },
+    'fetchLongMsg(peer, msgId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '拉取指定会话中被折叠的超长文本消息完整分片内容并更新本地记录。',
+      parameters: [
+        { name: 'peer', description: '消息所在会话标识 Peer。' },
+        { name: 'msgId', description: '目标长消息的原始 msgId（string）。' },
+      ],
+      returns: '拉取完成时 resolve，无返回值。',
+    },
+    'addLocalRecordMessage(peer, content)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '仅向本机聊天记录数据库插入一条本地消息，不发送到服务端（桌面端聊天窗口立即可见）。',
+      parameters: [
+        { name: 'peer', description: '目标会话标识 Peer。' },
+        { name: 'content', description: '要插入的本地消息内容（SendableMessage / Sendable）。' },
+      ],
+      returns: '插入完成时 resolve，无返回值。',
+    },
+  }}
+/>
+
+## 表情回应、已读、戳一戳、输入状态与辅助工具
+
+<TypeTable
+  id="msg-interact-methods"
+  type={{
+    'setEmojiLike(peer, msgId, emojiId, set?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '对指定会话中的消息添加或取消表情回应。',
+      parameters: [
+        { name: 'peer', description: '消息所在的群聊会话标识 Peer。' },
+        { name: 'msgId', description: '目标消息的原始 msgId 或短 messageId 字符串（string）。' },
+        { name: 'emojiId', description: '系统表情 ID（例如 "76"、"124"，数值不大于 1000 时按 emojiType = 1 处理）或 Unicode Emoji 码点十进制字符串（例如 "128077"，数值大于 1000 时按 emojiType = 2 处理）。' },
+        { name: 'set', description: '为 true 时添加表情回应（默认），为 false 时取消本人添加的该表情回应（bool，可选）。' },
+      ],
+      default: 'set = true',
+      returns: '操作完成时 resolve，无返回值。',
+    },
+    'setEmojiLikeById(messageId, emojiId, set?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '按当前进程内的 32 位短消息 ID 添加或取消表情回应。',
+      parameters: [
+        { name: 'messageId', description: '目标消息的短 messageId（int32_t / number）。' },
+        { name: 'emojiId', description: '系统表情 ID 或 Unicode Emoji 码点十进制字符串（string）。' },
+        { name: 'set', description: '为 true 时添加（默认），为 false 时取消（bool，可选）。' },
+      ],
+      default: 'set = true',
+      returns: '操作完成时 resolve，无返回值。',
+    },
+    'getEmojiLikesList(peer, msgSeq, emojiId, count?)': {
+      type: 'Future<std::vector<EmojiLikeUserInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<EmojiLikeUserInfo>>\nTS:  Promise<EmojiLikeUserInfo[]>',
+      description: '查询指定消息上对特定表情添加回应的用户列表。',
+      parameters: [
+        { name: 'peer', description: '消息所在的会话标识 Peer。' },
+        { name: 'msgSeq', description: '目标消息序列号（C++ 为 int64_t，JS 可传 number 或 bigint）。' },
+        { name: 'emojiId', description: '待查询的表情 ID（string）。' },
+        { name: 'count', description: '最大返回人数（int32_t / number，可选），默认为 50。' },
+      ],
+      default: 'count = 50',
+      returns: '表情回应用户信息数组 EmojiLikeUserInfo[]。',
+    },
+    'markPeerRead(peer)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将指定会话的全部未读消息标记为已读，并同步给其他登录设备。',
+      parameters: [
+        { name: 'peer', description: '目标会话标识 Peer。' },
+      ],
+      returns: '标记完成时 resolve，无返回值。',
+    },
+    'markAllRead()': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将当前账号所有私聊与群聊会话的未读消息全部标记为已读。',
+      returns: '标记完成时 resolve，无返回值。',
+    },
+    'sendFriendPoke(userUin)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '在好友私聊中向对方头像发送戳一戳灰条互动通知。',
+      parameters: [
+        { name: 'userUin', description: '目标好友 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '发送完成时 resolve，无返回值。',
+    },
+    'sendGroupPoke(groupId, targetUin)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '在指定群聊中向某位群成员头像发送戳一戳灰条互动通知。',
+      parameters: [
+        { name: 'groupId', description: '所在群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'targetUin', description: '目标群成员 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '发送完成时 resolve，无返回值。',
+    },
+    'recallPoke(peer, msgId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '撤回本人刚发出的戳一戳灰条互动消息（仅在发出后的短时效窗口内可撤回）。',
+      parameters: [
+        { name: 'peer', description: '戳一戳所在的私聊或群聊会话标识 Peer。' },
+        { name: 'msgId', description: '戳一戳灰条消息对应的 msgId（string）。' },
+      ],
+      returns: '撤回完成时 resolve，无返回值。',
+    },
+    'sendTypingStatus(userUin, typing?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '向私聊好友发送或结束「正在输入...」状态提示。',
+      parameters: [
+        { name: 'userUin', description: '目标好友 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'typing', description: '为 true 时显示正在输入（默认），为 false 时结束输入状态（bool，可选）。' },
+      ],
+      default: 'typing = true',
+      returns: '状态发送完成时 resolve，无返回值。',
+    },
+    'translateVoiceToText(peer, msgId)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '将指定会话中的一条语音消息转换为文字。',
+      parameters: [
+        { name: 'peer', description: '语音消息所在的会话标识 Peer。' },
+        { name: 'msgId', description: '语音消息的原始 msgId 或短 messageId 字符串（string）。' },
+      ],
+      returns: '语音识别出的文字内容（string）。',
+    },
+    'fetchUrlInfo(urls)': {
+      type: 'Future<std::vector<UrlPreviewInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<UrlPreviewInfo>>\nTS:  Promise<UrlPreviewInfo[]>',
+      description: '批量获取网页链接的预览元数据（网页标题、摘要、缩略图与站点名）。',
+      parameters: [
+        { name: 'urls', description: '待查询的 http:// 或 https:// 链接列表（string[]）。' },
+      ],
+      returns: '链接预览元数据数组 UrlPreviewInfo[]。',
+    },
+  }}
+/>
+
+## 数据结构
+
+消息与合并转发核心结构体见 [消息段与构建器](/docs/nt-api/segments#消息结构体)。
+
+### `EmojiLikeUserInfo`
+
+<StructTable
+  id="struct-emoji-like-user-info"
+  name="EmojiLikeUserInfo"
+  kind="struct"
+  summary={"消息表情回应用户条目。"}
+  fields={{
+    'uid': {
+      type: 'string',
+      description: '回应用户的 NT UID。',
+    },
+    'uin': {
+      type: 'int64_t（JS: bigint）',
+      description: '回应用户的 QQ 号。',
+    },
+    'nickName': {
+      type: 'string',
+      description: '回应用户的昵称。',
+    },
+    'emojiId': {
+      type: 'string',
+      description: '表情回应 ID（系统表情 ID 或 Unicode 码点十进制字符串）。',
+    },
+    'emojiType': {
+      type: 'int32_t（JS: number）',
+      default: '1',
+      description: '表情类型：1 为系统表情，2 为 Unicode Emoji。',
+    },
+  }}
+/>
+
+### `UrlPreviewInfo`
+
+<StructTable
+  id="struct-url-preview-info"
+  name="UrlPreviewInfo"
+  kind="struct"
+  summary={"网页链接预览卡片元数据。"}
+  fields={{
+    'url': {
+      type: 'string',
+      description: '原始网页 URL。',
+    },
+    'title': {
+      type: 'string',
+      description: '网页标题。',
+    },
+    'summary': {
+      type: 'string',
+      description: '网页描述摘要。',
+    },
+    'imageUrl': {
+      type: 'string',
+      description: '网页预览缩略图 URL（无预览图时为空字符串）。',
+    },
+    'siteName': {
+      type: 'string',
+      description: '来源站点名称。',
+    },
+  }}
+/>

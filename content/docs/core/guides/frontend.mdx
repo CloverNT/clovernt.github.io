@@ -1,0 +1,169 @@
+---
+title: 前端与 IPC 行为修改
+description: 桌面端 QQNT 窗口定制、业务 IPC 拦截、DOM 观测与 Webpack / Store / Vue 非侵入式修改指南
+icon: Layers
+---
+
+桌面版 QQNT 采用标准的 Electron 多进程架构：
+
+- **主进程（Main Process）**：管理 `BrowserWindow` 窗口与预热窗口池，接收前端发来的 `RM_IPCFROM_RENDERER` / `IPC_UP_*` 业务请求并调用 `wrapper.node`（NTKernel），再将响应和 `RM_IPCFROM_MAIN` / `IPC_DOWN_*` 状态通知推回前端。
+- **渲染进程（Renderer Process）**：基于 **Webpack 5 + Vue 3 + Inversify 依赖注入容器** 渲染聊天窗口（AIO）、主界面与设置窗口。
+
+CloverCore 为桌面插件提供了一整套**零模块 ID 依赖、支持多插件叠加组合、热卸载自动还原**的前端与 IPC 行为修改分层接口。
+
+<Callout type="info">
+  如果插件只需收发聊天消息、管理群聊好友或监听业务事件（且希望同时兼容无头服务端模式），请优先使用跨模式统一的 [`ctx.nt` 业务客户端](/docs/nt-api) 与 [`ctx.events` 事件总线](/docs/core/guides/events)。
+
+  只有当你需要**改变桌面客户端自身界面展现或交互行为**（例如解锁前端被隐藏的表情面板、渲染聊天 Markdown、防撤回前端展示、扩展原生右键菜单、修改窗口材质）时，才需要使用本指南介绍的桌面端接口。
+</Callout>
+
+## 分层选型原则
+
+修改客户端行为时，**越靠近语义高层，跨 QQNT 版本升级的稳定性越高**。建议按以下优先级从上往下选择最合适的一层：
+
+| 层次 | 推荐接口 | 适用场景 | 跨版本维护成本 |
+| --- | --- | --- | --- |
+| **1. 窗口与样式层** | 主进程 `ctx.windows`、渲染层 `page` + `dom.injectStyle` | 亚克力/透明窗口材质、按窗口类别或路由定制布局与主题 CSS | 极低 |
+| **2. 聊天与 DOM 增强层** | `chat.onMessage`、`chat.registerMenu`、`dom.observe` | 消息气泡排版增强（Markdown、翻译、代码复制）、原生右键菜单扩展、工具栏加按钮 | 低 |
+| **3. 主进程 NT IPC 层** | 主进程 `ctx.ipc.intercept`、`ctx.ipc.onPush` | 改写前端拉取的功能开关/联合配置返回值、短路特定请求、阻断下行通知到达前端 | 低（命令名语义稳定） |
+| **4. Vue 组件与业务 Store 层** | `vue.onComponent`、`vue.getInstance`、`stores.onReady` | 读写组件 `props` / `setupState`、监听 DI 业务单例（如 `QQFaceStore`）并触发组件重绘 | 中 |
+| **5. Webpack 模块补丁层** | `webpack.patchExport`、`webpack.patchProto` | 修改纯前端内部校验方法、黑名单过滤函数或尚未挂载到全局容器的工具模块 | 中（需挑选稳定特征） |
+
+## 核心设计机制
+
+### 1. 跳过 `/blank` 空白预热窗口
+
+QQNT 会在后台提前创建路由为 `/blank` 的隐藏窗口，等用户打开独立聊天框或设置页时再通过前端路由切换过去。
+
+在 `rendererEntry` 中执行界面逻辑时：
+
+- **样式注入**：直接调用 `dom.injectStyle(css, { kinds: ['main', 'chat'] })`。框架会自动监听窗口身份与路由迁移，在 `/blank` 或设置窗口中自动将 `<style>` 设为 `media="not all"`，进入聊天窗口后立即激活。
+- **节点挂载**：使用 `await page.whenReady()` 等待窗口脱离 `/blank` 预热态，或直接使用基于共享 `MutationObserver` 的 `dom.observe(selector, (el) => cleanup)` 声明式响应节点进出。
+
+### 2. 零模块 ID 的跨版本特征定位
+
+Webpack 每次打包都会改变数字模块 ID（如 `36411`）和压缩后的局部变量名（如 `e`、`t`、`n`），但以下三类特征在客户端跨版本迭代中非常稳定：
+
+1. **导出属性或原型方法名组合**（`props` / `proto`）：如 `{ proto: ['isPositiveSticker', 'isEmoji'] }`。
+2. **业务协议字段名与日志常量字符串**（`code` / `pattern`）：如 `{ code: ['getEmojiPickerData', 'blackList'] }`。
+3. **DI 服务实例特征**（`stores.onReady({ props: [...] })`）：直接匹配存活服务单例上的属性与方法，绕过模块导出形式差异。
+
+```ts title="避免硬编码模块 ID 或压缩变量名"
+import { webpack } from 'clover:renderer';
+
+// 推荐：使用多个稳定的业务属性名或字符串常量组合收敛唯一模块
+webpack.patchExport(
+    {
+        code: ['marketFaceSupport', 'sysFace'],
+        label: 'emoji-config-helper',
+    },
+    (value, { key }) => {
+        if (typeof value !== 'function' || key === 'default') return undefined;
+        // 仅包装满足预期签名的导出函数，其余导出键返回 undefined 原样保留
+        if (value.toString().includes('marketFaceSupport')) {
+            return function (...args: unknown[]) {
+                const res = (value as (...a: unknown[]) => unknown).apply(this, args);
+                return res;
+            };
+        }
+        return undefined;
+    },
+);
+```
+
+<Callout type="info" title="零开销按需导出代理">
+  CloverCore 对 Webpack 的 `__webpack_require__.d` 采用了惰性槽位升级策略：对于未被任何 `patchExport` 规则命中的上万个普通模块，仅保留原生零开销 getter；只有命中过滤规则的目标模块才会升级为可叠加槽位并缓存计算结果，不会拖慢登录页或主窗口首屏启动。
+</Callout>
+
+### 3. 多插件可叠加补丁与乱序热卸载
+
+传统插件直接执行 `Service.prototype.foo = ...` 时，一旦插件 A 先补丁、插件 B 后补丁，当插件 A 被用户单独卸载或热重载时，如果简单写回 `orig`，就会把插件 B 的补丁一并抹掉。
+
+CloverCore 的 `ctx.ipc.intercept`、`webpack.patchExport` 与 `webpack.patchProto` 均在底层维护**有序补丁槽位链**：
+
+- 多个插件修补同一个命令、同一个导出键或同一个原型方法/getter 时，按注册顺序（或 `priority`）依次嵌套调用。
+- 任意一个插件在运行期卸载或热重载时，框架只会从槽位链中摘除该插件的那一环并重新链接剩余插件，所有插件全部卸载后精确还原为宿主原始描述符。
+
+### 4. 主进程与渲染进程协同修改
+
+许多功能开关同时在**主进程内核配置响应**和**渲染进程内存 Store / 过滤列表**两处做校验。推荐通过主进程 `entry` + 渲染进程 `rendererEntry` 双端配合实现完整闭环：
+
+<Tabs items={['主进程（src/main.ts）', '渲染进程（src/renderer.ts）']}>
+  <Tab value="主进程（src/main.ts）">
+
+```ts title="src/main.ts"
+import { definePlugin } from '@clovernt/sdk';
+
+export default definePlugin((ctx) => {
+    const cfg = ctx.config({ unlockStickers: true });
+
+    // 暴露配置读取接口给渲染进程
+    ctx.bridge.handle('getConfig', () => cfg.all(), {
+        exposure: 'renderer',
+    });
+
+    // 在主进程拦截前端拉取内核配置的响应，确保新打开窗口拿到解锁后的初始数据
+    ctx.ipc.intercept(
+        /fetchSysEmojis|loadUnitedConfig/,
+        {
+            onResponse(result) {
+                if (!cfg.get('unlockStickers') || !result || typeof result !== 'object') {
+                    return;
+                }
+                // 在此按需解锁返回数据中的隐藏标志位
+            },
+        },
+        { windows: ['main', 'chat'] },
+    );
+});
+```
+
+  </Tab>
+  <Tab value="渲染进程（src/renderer.ts）">
+
+```ts title="src/renderer.ts"
+import { bridge, stores, vue, webpack } from 'clover:renderer';
+
+export default async function onLoad() {
+    const cfg = await bridge.plugin('MyPlugin').call<{ unlockStickers: boolean }>('getConfig');
+    if (!cfg.unlockStickers) return;
+
+    // 1. 修补前端服务类原型上的校验方法
+    const stopProto = webpack.patchProto(
+        { proto: ['isPositiveSticker', 'isEmoji'], label: 'face-service-check' },
+        'isPositiveSticker',
+        () => () => true,
+    );
+
+    // 2. 处理已被 @ReactiveModule 拷贝了自有 getter 的存活 Store 实例，并强制重绘表情面板组件
+    const stopStore = stores.onReady(
+        { props: ['isPositiveSticker', 'emojiMap'] },
+        () => {
+            vue.forceUpdate({ name: /Emoji|Sticker/i });
+        },
+    );
+
+    return () => {
+        stopStore();
+        stopProto();
+    };
+}
+```
+
+  </Tab>
+</Tabs>
+
+## 常见注意事项
+
+- **虚拟滚动列表复用**：QQNT 聊天记录列表采用虚拟滚动，DOM 节点在上下滚动时可能被原地复用于另一条消息。使用 [`chat.onMessage`](/docs/js-api/hooks#聊天消息流与右键菜单cloverchatapi) 时，务必从回调中返回还原 DOM 的 `Cleanup` 函数，框架会在节点滚出视口或切换到新 `msgId` 前自动调用它清理旧状态。
+- **保留 `this` 上下文**：给 `webpack.patchProto` 或函数型 `webpack.patchExport` 编写包装函数时，外层接收 `orig` 可以用箭头函数，但**内层实际替代方法请使用 `function (this: unknown, ...args)`** 并通过 `orig.apply(this, args)` 转发调用，避免丢失实例 `this` 绑定。
+- **调试未命中的 Webpack 过滤器**：开发期在过滤器中填上 `label: 'my-feature-hook'`。如果 15 秒内仍没有任何已加载或懒加载模块命中该过滤器，框架会在 `debug` 级别输出 `[clovernt-webpack] webpack hook 'my-feature-hook' did not match any module within 15s` 以便快速定位失效特征（请注意：若目标功能位于打开某个子弹窗才懒加载的异步 chunk 中，未打开该弹窗前未命中属于正常现象）。
+
+## 相关参考文档
+
+<Cards>
+  <Card title="NT IPC 拦截与窗口管理" href="/docs/js-api/ipc-windows" description="查阅主进程 ctx.ipc 与 ctx.windows 完整接口签名。" />
+  <Card title="页面路由与 DOM" href="/docs/js-api/page-dom" description="查阅渲染进程 page 与 dom 观测及作用域样式注入接口。" />
+  <Card title="前端模块与组件 Hook" href="/docs/js-api/hooks" description="查阅 webpack、stores、vue 与 chat 完整参考。" />
+  <Card title="自定义设置页与 UI 控件" href="/docs/js-api/settings" description="使用 ui.components 与 ui.toast 构建插件设置页。" />
+</Cards>

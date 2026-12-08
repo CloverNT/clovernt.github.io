@@ -1,0 +1,350 @@
+---
+title: 自定义设置页与 UI 控件
+description: 在渲染进程向 CloverNT 设置面板注册自定义设置页、弹出轻提示（ui.toast）与使用内置主题化控件工厂（ui.components）
+icon: SlidersHorizontal
+---
+
+CloverCore 会在桌面版 QQ 的设置窗口（`SettingWindow`）中挂载 CloverNT 设置面板。
+
+渲染进程入口（`rendererEntry`）通过 `clover:renderer` 的 `ui`（或 `@clovernt/sdk` 的 `cloverntRenderer.ui`，对应页面中的 `window.clovernt.ui`）向该面板注册自定义设置页、弹出右上角轻提示，以及直接构建跟随 QQ 明暗主题的设置表单控件。
+
+用户在客户端里看到的实际界面见 [设置界面](/docs/core/getting-started/settings-ui)。
+
+```ts title="引入"
+import { invoke, ui } from 'clover:renderer';
+import type {
+    Cleanup,
+    CloverSelectOption,
+    CloverToastKind,
+    CloverUiApi,
+    CloverUiButtonVariant,
+    CloverUiComponents,
+    CloverUiContent,
+    CloverUiTagColor,
+    SettingsPageConfig,
+    SettingsPagePlacement,
+    SettingsPageRenderResult,
+} from '@clovernt/sdk';
+```
+
+<Callout type="info">
+  `ui`（`cloverntRenderer.ui`）只在来源为 `app://.` 的 QQ 顶层渲染进程页面中可用。
+
+  `rendererEntry` 会在 QQ 自身的每个窗口（主窗口、聊天窗口、设置窗口等）里执行，直接在顶层调用 `ui.registerSettingsPage` 是安全的：非设置窗口只把配置记在内存注册表里而不会调用 `render`；在设置窗口里，CloverNT 面板会自动读取并展示已注册的页面。
+
+  在 ESM 模式的 `rendererEntry` 执行期间注册的设置页会自动关联到当前插件，插件停用或无刷新热重载时会自动注销。
+</Callout>
+
+## 注册、导航与通知方法
+
+`ui` 上与设置页注册、页面跳转及全局轻提示相关的方法如下（用于自定义容器挂载与接管设置宿主的 `ui.mount` 和 `ui.setHost` 见 [界面样式与主题](/docs/js-api/theming)）。
+
+<TypeTable
+  type={{
+    'ui.registerSettingsPage(config)': {
+      type: '(config: SettingsPageConfig) => Cleanup',
+      description: '注册自定义设置页（相同 id 已存在时覆盖原配置）。\nid 与 title 会自动去掉首尾空白；id 或 title 为空、render 不是函数、或 placement 取值非法时会抛出 TypeError。',
+      parameters: [
+        { name: 'config', description: '设置页配置对象 SettingsPageConfig。' },
+      ],
+      returns: '用于取消注册该设置页的幂等清理函数 Cleanup。',
+    },
+    'ui.unregisterSettingsPage(id)': {
+      type: '(id: string) => boolean',
+      description: '按页面 id 注销已注册的设置页。',
+      parameters: [
+        { name: 'id', description: '注册时填写的页面 id。' },
+      ],
+      returns: '该页面存在并成功移除时返回 true，否则返回 false。',
+    },
+    'ui.openSettings(target?)': {
+      type: '(target?: string) => boolean',
+      description: '在当前窗口打开 CloverNT 设置面板并跳转到指定目标。\n该方法只作用于当前窗口：如果当前窗口还没有挂载设置面板，会把目标记下来并返回 false，等面板挂载后再跳转；如果主题通过 ui.setHost 接管了设置入口，则改为调用宿主的 open(target) 并返回 true。',
+      parameters: [
+        { name: 'target', description: '可选跳转目标，省略时默认为 "overview"。' },
+      ],
+      returns: '立即打开或已交给自定义宿主时返回 true；仅记下目标等待后续挂载时返回 false。',
+    },
+    'ui.getSettingsPages()': {
+      type: '() => ReadonlyArray<SettingsPageConfig>',
+      description: '读取当前窗口已注册的全部自定义设置页，按 order 升序、标题中文顺序排列。',
+      returns: '只读设置页配置数组。',
+    },
+    'ui.onSettingsPagesChange(listener)': {
+      type: '(listener: (pages: ReadonlyArray<SettingsPageConfig>) => void) => Cleanup',
+      description: '监听当前窗口设置页的注册与注销变化。',
+      parameters: [
+        { name: 'listener', description: '列表变化后执行的回调函数，参数与 getSettingsPages() 返回值一致；传入非函数时抛出 TypeError。' },
+      ],
+      returns: '用于取消监听的函数 Cleanup。',
+    },
+    'ui.isDeveloperMode()': {
+      type: '() => boolean',
+      description: '查询开发者模式是否已开启。\n只有开启后，"developer" 页面才能打开。',
+      returns: '已开启返回 true，否则返回 false。',
+    },
+    'ui.toast(message, kind?, durationMs?)': {
+      type: '(message: string, kind?: CloverToastKind, durationMs?: number) => void',
+      description: '在当前窗口顶部弹出跟随 QQ 明暗主题配色的非阻塞轻提示条（任意顶层 QQ 窗口均可调用，不限于设置窗口）。',
+      parameters: [
+        { name: 'message', description: '提示文本内容。' },
+        { name: 'kind', description: '提示语义类型 CloverToastKind："info"（默认）、"success" 或 "error"。' },
+        { name: 'durationMs', description: '自动消失毫秒数，默认约 2600 毫秒。' },
+      ],
+      returns: '无返回值。',
+    },
+  }}
+/>
+
+### `ui.openSettings` 可选目标
+
+`target` 省略时默认打开 `"overview"`，支持以下几种写法：
+
+- 内建页面：`"overview"`（总览）、`"plugins"`（插件管理）、`"fonts"`（字体）、`"developer"`（开发者选项，未开启开发者模式时回退到总览）
+- 自定义页面 `id`：直接打开对应的插件设置页
+- 插件名称 `plugin`：打开属于该插件的第一个设置页（依次匹配 `config.plugin === target`、`config.id === target` 或 `config.id` 以 `` `${target}:` `` 开头）
+
+面板页（`placement: "panel"`）打开在总览页之上，左上角带返回按钮；侧边栏页（`placement: "sidebar"`）直接作为顶层页面显示。
+
+## `SettingsPageConfig`
+
+自定义设置页的配置对象接口。
+
+关联类型定义包括 `SettingsPagePlacement = "panel" | "sidebar"`、`Cleanup = () => void` 与 `SettingsPageRenderResult = void | HTMLElement | Cleanup`。
+
+<TypeTable
+  type={{
+    id: {
+      type: 'string',
+      description: '必填。页面唯一标识（非空字符串，推荐写成 "<插件名>:<页面名>"），也是 ui.openSettings 的跳转目标。',
+    },
+    title: {
+      type: 'string',
+      description: '必填。显示在入口列表和页面顶部标题栏中的名称（非空字符串）。',
+    },
+    plugin: {
+      type: 'string | undefined',
+      description: '可选。所属插件名称（与 clover.json 的 name 一致）。\n填写后会在页面头部标注来源插件，并让「插件管理」列表中的设置图标按钮能直接跳转到该设置页。',
+    },
+    description: {
+      type: 'string | undefined',
+      description: '可选。显示在页面顶部的简短说明文字。',
+    },
+    icon: {
+      type: 'string | undefined',
+      description: '可选。侧边栏菜单图标（placement 为 "sidebar" 时显示）。\n可传 "<svg ...>" 字符串（建议用 currentColor 绘制以自动跟随 QQ 明暗主题），或 1 到 2 个字符的短文本；省略时使用默认图标。',
+    },
+    order: {
+      type: 'number | undefined',
+      default: '0',
+      description: '可选。排序权重，数值越小越靠前；权重相同时按标题排序。',
+    },
+    placement: {
+      type: 'SettingsPagePlacement | undefined',
+      default: '"panel"',
+      description: '可选。入口显示位置："panel" 列在 CloverNT 总览页的「更多设置」下；"sidebar" 在 QQ 设置窗口左侧导航栏 CloverNT 下方单独生成一级菜单项。传入其他值会抛出 TypeError。',
+    },
+    'render(container)': {
+      type: '(container: HTMLElement) => SettingsPageRenderResult | Promise<SettingsPageRenderResult>',
+      description: '必填。每次打开该设置页时调用一次，用于把界面内容渲染进 container，支持同步函数或 async 函数。',
+      parameters: [
+        { name: 'container', description: '面板为本次打开创建的空白 DOM 容器。' },
+      ],
+      returns: '可不返回值（直接往 container 追加节点）、返回一个 HTMLElement（由面板自动插入 container），或返回清理函数 Cleanup。',
+    },
+  }}
+/>
+
+### `render(container)` 生命周期
+
+每次进入该设置页时，面板都会传入一个新的空白 `container` 并调用 `render(container)`：
+
+- **卸载与清理**：如果 `render` 返回了清理函数 `() => void`，当用户点击返回、切换到其他设置页、该页面被注销或整个设置面板被销毁时，面板会自动调用它来解绑事件或清理定时器。
+  如果异步 `render` 完成前页面就已经关闭，返回的清理函数也会立即执行。
+- **错误隔离**：如果 `render` 抛出异常或返回的 Promise 被拒绝，面板会捕获错误并在页面内显示独立的错误提示块，不会影响设置窗口的其他部分。
+
+## 主题化设置控件工厂（`ui.components`）
+
+为了避免插件作者手写大量繁琐的 `document.createElement` 模板代码，CloverCore 直接将内置设置面板自用的全套无依赖 DOM 控件以 `ui.components`（类型 `CloverUiComponents`）公开。
+
+其中 `CloverUiContent = Node | string | false | null | undefined`，传入 `false`、`null` 或 `undefined` 的子节点会自动跳过，方便编写条件渲染表达式。
+
+<TypeTable
+  type={{
+    'group(title, body, options?)': {
+      type: '(title: string, body: CloverUiContent[], options?: { extra?: CloverUiContent | CloverUiContent[]; note?: string }) => HTMLElement',
+      description: '创建标准设置分组（含顶部小标题、右侧可选操作区 extra、圆角卡片容器 .clovernt-card 以及底部可选灰字说明 note）。',
+      parameters: [
+        { name: 'title', description: '分组标题文本（传空字符串时不渲染头部标题栏）。' },
+        { name: 'body', description: '放入卡片内部的设置行数组（通常由 row(...) 生成）。' },
+        { name: 'options', description: '可选的右上角附加节点 extra 与底部备注说明 note。' },
+      ],
+      returns: '构建完成的 .clovernt-group 元素。',
+    },
+    'row(options)': {
+      type: '(options: { title: CloverUiContent | CloverUiContent[]; tip?: CloverUiContent | CloverUiContent[]; wrapTip?: boolean; lead?: Node; tail?: CloverUiContent | CloverUiContent[]; disabled?: boolean }) => HTMLElement',
+      description: '创建卡片内的单行设置项：左侧可选图标 lead，中间标题 title 与辅助说明 tip，右侧放置开关、输入框或下拉框 tail。',
+      parameters: [
+        { name: 'options', description: '设置行配置项；wrapTip 设为 true 时允许长说明多行折行。' },
+      ],
+      returns: '构建完成的 .clovernt-row 元素。',
+    },
+    'toggle(options)': {
+      type: '(options: { checked: boolean; disabled?: boolean; title?: string; onChange: (checked: boolean) => void }) => HTMLElement',
+      description: '创建跟随 QQ 品牌色与无障碍键盘操作的滑动开关控件。',
+      parameters: [
+        { name: 'options', description: '初始开关状态 checked、可选禁用态 disabled、悬停提示 title 与状态变更回调 onChange。' },
+      ],
+      returns: '开关 DOM 元素。',
+    },
+    'button(label, options)': {
+      type: '(label: string, options: { variant?: CloverUiButtonVariant; disabled?: boolean; title?: string; onClick: () => void }) => HTMLButtonElement',
+      description: '创建主题化按钮（variant 支持 "secondary" 次要描边按钮与 "primary" 品牌色主按钮，默认为 "secondary"）。',
+      parameters: [
+        { name: 'label', description: '按钮文字。' },
+        { name: 'options', description: '按钮样式变体、禁用态与点击回调。' },
+      ],
+      returns: 'HTMLButtonElement 元素。',
+    },
+    'input(options)': {
+      type: '(options: { value: string; placeholder?: string; disabled?: boolean; width?: string; onChange: (value: string) => void }) => HTMLInputElement',
+      description: '创建单行文本输入框（在失焦 change 或按下 Enter 时触发 onChange）。',
+      parameters: [
+        { name: 'options', description: '初始文本 value、占位符 placeholder、自定义宽度（如 "180px"）与提交回调 onChange。' },
+      ],
+      returns: '带 .clovernt-input 样式的 HTMLInputElement。',
+    },
+    'numberInput(options)': {
+      type: '(options: { value: number; min?: number; max?: number; step?: number; disabled?: boolean; width?: string; onChange: (value: number) => void }) => HTMLInputElement',
+      description: '创建带范围裁剪（min / max）与步进（step）校验的数值输入框，输入非法非数字时自动回退到上一个有效值。',
+      parameters: [
+        { name: 'options', description: '数值范围配置与数值变更回调 onChange。' },
+      ],
+      returns: '数值型 HTMLInputElement。',
+    },
+    'select<T>(options)': {
+      type: '<T extends string = string>(options: { value: T; options: ReadonlyArray<CloverSelectOption<T>>; disabled?: boolean; title?: string; onChange: (value: T) => void }) => HTMLElement',
+      description: '创建 CloverNT 主题化胶囊下拉选择器（.clovernt-dropdown 自定义浮层菜单，而非浏览器原生 <select>，在明暗主题下均具备一致圆角与高亮态）。',
+      parameters: [
+        { name: 'options', description: '当前选中值 value、选项数组 options（{ value, label }[]）与选中变更回调 onChange。' },
+      ],
+      returns: '主题化下拉选择器 HTMLElement。',
+    },
+    'tag(text, color?, title?)': {
+      type: '(text: string, color?: CloverUiTagColor, title?: string) => HTMLElement',
+      description: '创建圆角小徽标标签；color 支持 "blue"、"grey"、"purple"、"orange"、"mixed"、"ok"、"warn"、"error"。',
+      parameters: [
+        { name: 'text', description: '标签文字。' },
+        { name: 'color', description: '语义配色名称，默认 "grey"。' },
+        { name: 'title', description: '可选鼠标悬停提示。' },
+      ],
+      returns: '带 .clovernt-tag 样式的 HTMLElement。',
+    },
+    'alert(options)': {
+      type: '(options: { tone?: "warn" | "error"; text: CloverUiContent | CloverUiContent[]; block?: boolean; onClose?: () => void }) => HTMLElement',
+      description: '创建内联或整块宽度（block: true）的警告与错误提示条，传入 onClose 时右侧自动显示关闭按钮。',
+      parameters: [
+        { name: 'options', description: '提示色调 tone（默认 "warn"）、内容节点与可选关闭回调。' },
+      ],
+      returns: '带 .clovernt-alert 样式的 HTMLElement。',
+    },
+  }}
+/>
+
+### 复用底层 CSS 类名
+
+如果需要自行拼装自定义布局，也可以直接使用 CloverNT 面板内置的 CSS 类名（完整的 CSS 变量、类名清单与覆盖规则见 [界面样式与主题](/docs/js-api/theming)）：
+
+- `clovernt-group` / `clovernt-group__head` / `clovernt-group__title` / `clovernt-group__note`
+- `clovernt-card`
+- `clovernt-row` / `clovernt-row__main` / `clovernt-row__title` / `clovernt-row__tip` / `clovernt-row__tail`
+- `clovernt-input` / `clovernt-select` / `clovernt-dropdown`
+
+## 示例
+
+使用 `ui.registerSettingsPage`、`ui.components` 与 `ui.toast` 构建一个完整的插件设置页，并通过 `bridge`（或 `invoke`）与主进程同步配置：
+
+```ts title="src/renderer.ts"
+import { bridge, ui } from 'clover:renderer';
+
+interface EchoConfig {
+    enabled: boolean;
+    prefix: string;
+    mode: 'exact' | 'startsWith';
+    cooldownSec: number;
+}
+
+const { group, input, numberInput, row, select, tag, toggle } = ui.components;
+const api = bridge.plugin('echo-bot');
+
+ui.registerSettingsPage({
+    id: 'echo-bot:general',
+    plugin: 'echo-bot',
+    title: '自动回复设置',
+    description: '配置触发前缀、匹配模式与冷却时间。',
+    placement: 'panel',
+    async render(container) {
+        const cfg = await api.call<EchoConfig>('getConfig');
+
+        const save = async (patch: Partial<EchoConfig>) => {
+            await api.call('patchConfig', patch);
+            ui.toast('设置已保存', 'success');
+        };
+
+        container.append(
+            group(
+                '基础开关',
+                [
+                    row({
+                        title: ['启用自动回复 ', tag('实时生效', 'ok')],
+                        tip: '关闭后停止响应群聊与私聊触发词',
+                        tail: toggle({
+                            checked: cfg.enabled,
+                            onChange: (checked) => void save({ enabled: checked }),
+                        }),
+                    }),
+                    row({
+                        title: '匹配方式',
+                        tip: '选择整句精确匹配或前缀匹配',
+                        tail: select({
+                            value: cfg.mode,
+                            options: [
+                                { value: 'startsWith', label: '前缀匹配' },
+                                { value: 'exact', label: '精确匹配' },
+                            ],
+                            onChange: (mode) => void save({ mode }),
+                        }),
+                    }),
+                ],
+            ),
+            group(
+                '触发参数',
+                [
+                    row({
+                        title: '命令前缀',
+                        tip: '聊天消息以该前缀开头时匹配指令',
+                        tail: input({
+                            value: cfg.prefix,
+                            width: '120px',
+                            onChange: (val) => void save({ prefix: val.trim() || '/' }),
+                        }),
+                    }),
+                    row({
+                        title: '冷却时间（秒）',
+                        tip: '同一会话连续触发的最小间隔（0–300 秒）',
+                        tail: numberInput({
+                            value: cfg.cooldownSec,
+                            min: 0,
+                            max: 300,
+                            step: 1,
+                            width: '96px',
+                            onChange: (cooldownSec) => void save({ cooldownSec }),
+                        }),
+                    }),
+                ],
+                { note: '修改后按回车或切换焦点立即保存。' },
+            ),
+        );
+    },
+});
+```

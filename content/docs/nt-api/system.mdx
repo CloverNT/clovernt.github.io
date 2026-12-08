@@ -1,0 +1,265 @@
+---
+title: 客户端设置与系统
+description: 客户端设置、本地缓存清理、系统运行状态查询及 OIDB 与 MSF 请求接口
+icon: SlidersHorizontal
+---
+
+```cpp title="C++ 引入"
+#include <CloverNT/API/Nt/Services/NtClient.hpp>
+#include <CloverNT/API/Nt/Services/ExtendedServices.hpp>
+#include <CloverNT/API/Nt/Services/SystemService.hpp>
+#include <CloverNT/API/Nt/Types/MediaAndSystemTypes.hpp>
+```
+
+```ts title="JavaScript / TypeScript 引入"
+import { setting, storage, system } from 'clover:nt';
+```
+
+---
+
+## `SettingService`（`nt.setting`）
+
+通过 C++ 的 `CloverNT::Nt::client().setting()` 或 JS 的 `nt.setting` 读取和修改客户端自动登录设置及联合远程配置。
+
+<TypeTable
+  id="nt-setting-api"
+  type={{
+    'getAutoLoginSwitch()': {
+      type: 'Future<bool>',
+      typeDescription: 'C++: Async::Future<bool>\nTS:  Promise<boolean>',
+      description: '读取当前登录账号的自动登录开关状态。',
+      returns: '开启自动登录时返回 true，关闭时返回 false。',
+    },
+    'setAutoLoginSwitch(enable)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '开启或关闭当前登录账号的自动登录开关。',
+      parameters: [
+        { name: 'enable', description: 'true 为开启自动登录，false 为关闭（bool）。' },
+      ],
+      returns: '无返回值，设置完成时异步结束。',
+    },
+    'loadUnitedConfig(group)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '读取服务端下发给当前客户端的指定分组联合远程配置（UnitedConfig）原始内容。',
+      parameters: [
+        { name: 'group', description: '联合配置分组键名（string）。' },
+      ],
+      returns: '配置文本内容（JSON 或纯文本字符串）。',
+    },
+    'isUnitedConfigSwitchOn(group)': {
+      type: 'Future<bool>',
+      typeDescription: 'C++: Async::Future<bool>\nTS:  Promise<boolean>',
+      description: '查询指定联合配置功能开关在当前账号上是否处于开启状态。',
+      parameters: [
+        { name: 'group', description: '联合配置开关组名（string）。' },
+      ],
+      returns: '开关启用时返回 true，未启用时返回 false。',
+    },
+  }}
+/>
+
+---
+
+## `StorageCleanService`（`nt.storage`）
+
+通过 C++ 的 `CloverNT::Nt::client().storage()` 或 JS 的 `nt.storage` 扫描本机聊天缓存占用的磁盘空间，并清理本地媒体缓存。
+
+<TypeTable
+  id="nt-storage-api"
+  type={{
+    'scanCache()': {
+      type: 'Future<std::int64_t>',
+      typeDescription: 'C++: Async::Future<std::int64_t>\nTS:  Promise<bigint>',
+      description: '扫描本机当前账号聊天缓存占用的可清理磁盘总字节数。',
+      returns: '可清理缓存的总大小，单位为字节（C++ 为 int64_t，JS 为 bigint）。',
+    },
+    'clearChatCache(peers)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '按指定会话列表清理这些会话在本地磁盘上产生的聊天缓存媒体文件。\n传入空数组时清理全部聊天缓存。',
+      parameters: [
+        { name: 'peers', description: '待清理本地媒体缓存的会话标识列表（Peer[]）。' },
+      ],
+      returns: '无返回值，清理完成时异步结束。',
+    },
+    'clearAllCache()': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '清理当前账号在本地磁盘上的全部聊天媒体缓存数据。',
+      returns: '无返回值，清理完成时异步结束。',
+    },
+  }}
+/>
+
+---
+
+## `SystemService`（`nt.system`）
+
+通过 C++ 的 `CloverNT::Nt::client().system()` 或 JS 的 `nt.system` 读取宿主版本与会话运行状态、查询 MSF 服务端校准时钟、异步计算大文件哈希与整理进程内存。
+
+在解锁发包权限的前提下，还可通过该服务异步发送通用 OIDB 与 MSF 请求。
+
+<Callout type="warn" title="Desktop 模式权限要求">
+  `callOidb` 与 `sendMsfRequest` 属于原始网络发包接口。
+
+  在 **Desktop 桌面模式**下，需要先在设置面板中解锁 `Packet` 接口族才能调用；处于锁定状态时调用会返回错误（C++ 返回失败的 `Future`，JS 返回 rejected `Promise`）。
+
+  在 **Headless 无头模式**下默认可用。详见[网络包收发与拦截](/docs/core/guides/packets)。
+</Callout>
+
+<TypeTable
+  id="nt-system-api"
+  type={{
+    'getVersionInfo()': {
+      type: 'VersionInfo',
+      typeDescription: 'C++: VersionInfo\nTS:  VersionInfo',
+      description: '同步读取当前框架与宿主客户端的版本元数据。',
+      returns: '版本元数据 VersionInfo。',
+    },
+    'getStatus()': {
+      type: 'RuntimeStatusInfo',
+      typeDescription: 'C++: RuntimeStatusInfo\nTS:  RuntimeStatusInfo',
+      description: '同步读取当前会话的实时在线健康状态、消息收发计数与进程运行时长。',
+      returns: '当前运行状态信息 RuntimeStatusInfo。',
+    },
+    'getDeviceInfo()': {
+      type: 'DeviceInfo',
+      typeDescription: 'C++: DeviceInfo\nTS:  DeviceInfo',
+      description: '同步读取当前宿主机器的操作系统、处理器架构、主机名与内核版本信息。',
+      returns: '宿主设备信息 DeviceInfo。',
+    },
+    'canSendImage()': {
+      type: 'bool',
+      typeDescription: 'C++: bool (noexcept)\nTS:  boolean',
+      description: '同步检测当前会话是否具备发送图片消息的能力。',
+      returns: '会话在线就绪时返回 true，否则返回 false。',
+    },
+    'canSendRecord()': {
+      type: 'bool',
+      typeDescription: 'C++: bool (noexcept)\nTS:  boolean',
+      description: '同步检测当前会话是否具备发送语音消息的能力。',
+      returns: '会话在线就绪时返回 true，否则返回 false。',
+    },
+    'getServerTimeMs()': {
+      type: 'Future<std::int64_t>',
+      typeDescription: 'C++: Async::Future<std::int64_t>\nTS:  Promise<bigint>',
+      description: '通过 MSF 长连接通道获取经服务端校准的当前毫秒级 Unix 时间戳。',
+      returns: '服务端校准的毫秒级 Unix 时间戳（C++ 为 int64_t，JS 为 bigint）。',
+    },
+    'getMsfStatus()': {
+      type: 'Future<std::int32_t>',
+      typeDescription: 'C++: Async::Future<std::int32_t>\nTS:  Promise<number>',
+      description: '查询当前 MSF（Mobile Service Framework）长连接状态码。',
+      returns: 'MSF 连接状态整数编码。',
+    },
+    'computeFileMd5(filePath)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '在后台工作线程流式计算指定本地文件的 32 位小写十六进制 MD5 摘要，不阻塞主线程。',
+      parameters: [
+        { name: 'filePath', description: '本地文件的绝对路径（string）。' },
+      ],
+      returns: '32 位小写十六进制 MD5 字符串。',
+    },
+    'computeFileSha1(filePath)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '在后台工作线程流式计算指定本地文件的 40 位小写十六进制 SHA-1 摘要，不阻塞主线程。',
+      parameters: [
+        { name: 'filePath', description: '本地文件的绝对路径（string）。' },
+      ],
+      returns: '40 位小写十六进制 SHA-1 字符串。',
+    },
+    'trimWorkingSet()': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '主动整理并回收当前宿主进程的物理内存工作集（Working Set），降低常驻物理内存占用。',
+      returns: '无返回值，内存整理完成时异步结束。',
+    },
+    'callOidb(cmd, serviceType, body, timeoutMs?)': {
+      type: 'Future<std::vector<std::uint8_t>>',
+      typeDescription: 'C++: Async::Future<std::vector<std::uint8_t>>\nTS:  Promise<Uint8Array>',
+      description: '异步发送通用 OIDB 请求包，并返回剥离外层信封后的业务响应字节。\n服务端返回非零状态码或等待超时时会返回错误（C++ 返回失败的 Future，JS 返回 rejected Promise）；Desktop 模式下需先解锁 Packet 接口族。',
+      parameters: [
+        { name: 'cmd', description: 'OIDB 主命令号无符号整数（uint32_t）。' },
+        { name: 'serviceType', description: 'OIDB 子服务类型号 service_type（uint32_t）。' },
+        { name: 'body', description: '内层业务请求二进制字节（C++ 为 std::vector<uint8_t>，JS 为 ArrayBuffer 或 ArrayBufferView，无参数时传空字节数组）。' },
+        { name: 'timeoutMs', description: '等待响应超时时间，单位为毫秒（uint32_t，默认 10000）。' },
+      ],
+      default: 'timeoutMs = 10000',
+      returns: '解包后的内层业务响应二进制字节（C++ 为 std::vector<uint8_t>，JS 为 Uint8Array）。',
+    },
+    'sendMsfRequest(command, body, timeoutMs?)': {
+      type: 'Future<std::vector<std::uint8_t>>',
+      typeDescription: 'C++: Async::Future<std::vector<std::uint8_t>>\nTS:  Promise<Uint8Array>',
+      description: '在后台线程异步发送原始 MSF 或 SSO 命令请求，并返回解密后的响应包体字节，不阻塞事件循环。\nDesktop 模式下需先解锁 Packet 接口族。',
+      parameters: [
+        { name: 'command', description: '完整的 SSO 命令名字符串（string）。' },
+        { name: 'body', description: '明文请求包体二进制字节（C++ 为 std::vector<uint8_t>，JS 为 ArrayBuffer 或 ArrayBufferView）。' },
+        { name: 'timeoutMs', description: '等待响应超时时间，单位为毫秒（uint32_t，默认 10000）。' },
+      ],
+      default: 'timeoutMs = 10000',
+      returns: '响应包解密后的明文包体字节（C++ 为 std::vector<uint8_t>，JS 为 Uint8Array）。',
+    },
+  }}
+/>
+
+---
+
+## 数据结构（`MediaAndSystemTypes.hpp`）
+
+### `VersionInfo`
+
+<StructTable
+  id="struct-version-info"
+  name="VersionInfo"
+  kind="struct"
+  summary={"框架与宿主客户端版本信息。"}
+  fields={{
+    appName: { type: 'string', description: '运行时框架应用名称（"CloverNT"）。' },
+    appVersion: { type: 'string', description: 'CloverNT 核心运行时版本号字符串。' },
+    protocolVersion: { type: 'string', description: '当前协议适配版本号字符串。' },
+    runtimeMode: { type: 'string', description: '宿主运行模式：桌面端为 "desktop"，无头端为 "headless"。' },
+    qqVersion: { type: 'string', description: '宿主 QQNT 客户端完整版本号（例如 "9.9.19-34740"）。' },
+    buildId: { type: 'string', description: '宿主 QQNT 客户端构建编号（例如 "34740"）。' },
+  }}
+/>
+
+### `RuntimeStatusInfo`
+
+<StructTable
+  id="struct-runtime-status-info"
+  name="RuntimeStatusInfo"
+  kind="struct"
+  summary={"当前账号会话的实时运行健康状态与消息收发统计计数器。"}
+  fields={{
+    online: { type: 'bool', description: '当前账号是否处于在线连接状态。' },
+    good: { type: 'bool', description: '会话绑定与在线连接是否均处于正常工作状态。' },
+    mode: { type: 'string', description: '当前运行模式（"desktop" 或 "headless"）。' },
+    phase: { type: 'string', description: '当前会话生命周期阶段描述字符串。' },
+    selfUin: { type: 'int64_t（JS: bigint）', description: '当前登录账号的数字 QQ 号，未登录时为 0。' },
+    selfUid: { type: 'string', description: '当前登录账号的内部 UID 字符串，未登录时为空字符串 ""。' },
+    messagesReceived: { type: 'int64_t（JS: bigint）', description: '本次进程启动以来累计接收的消息总条数。' },
+    messagesSent: { type: 'int64_t（JS: bigint）', description: '本次进程启动以来累计发出的消息总条数。' },
+    lastMessageTime: { type: 'int64_t（JS: bigint）', description: '最近一次收发消息的时间戳，尚无消息时为 0。' },
+    uptimeMs: { type: 'int64_t（JS: bigint）', description: '当前宿主进程已持续运行的毫秒数。' },
+  }}
+/>
+
+### `DeviceInfo`
+
+<StructTable
+  id="struct-device-info"
+  name="DeviceInfo"
+  kind="struct"
+  summary={"宿主机器或虚拟化设备环境描述。"}
+  fields={{
+    platform: { type: 'string', description: '操作系统平台标识（例如 "win32"、"linux"）。' },
+    arch: { type: 'string', description: '处理器架构标识（例如 "x64"、"arm64"）。' },
+    deviceName: { type: 'string', description: '宿主计算机主机名或设备名称。' },
+    osVersion: { type: 'string', description: '操作系统版本描述字符串。' },
+    kernelVersion: { type: 'string', description: '系统内核版本号字符串。' },
+  }}
+/>

@@ -1,0 +1,230 @@
+---
+title: 页面路由与 DOM
+description: 渲染进程页面身份识别、空白预热窗口跳过（page）与共享 DOM 观测、作用域样式注入（dom）
+icon: Eye
+---
+
+QQNT 客户端为了加快打开新窗口的速度，会在后台预先创建路由为 `/blank` 的空白预热窗口，等用户点击聊天或设置时再通过前端路由跳转到真实业务页面。
+
+如果在 `rendererEntry` 顶层立即查询 DOM 或无差别注入全局样式，往往会在 `/blank` 阶段拿不到节点，或者把仅属于聊天窗口的样式污染到设置窗口和登录窗口。
+
+CloverCore 在渲染进程提供 `page`（`cloverntRenderer.page`）与 `dom`（`cloverntRenderer.dom`），统一封装窗口分类识别、路由生命周期、共享 `MutationObserver` 调度与按窗口/路由自动启停的 CSS 注入。
+
+```ts title="引入"
+import { dom, page } from 'clover:renderer';
+import type {
+    Cleanup,
+    CloverDomApi,
+    CloverDomObserveOptions,
+    CloverPageApi,
+    CloverPageInfo,
+    CloverStyleHandle,
+    CloverStyleOptions,
+    RouteMatcher,
+} from '@clovernt/sdk';
+```
+
+<Callout type="info">
+  `page` 与 `dom` 仅在来源为 `app://.` 的 QQ 顶层渲染进程页面（`rendererEntry`）中可用。
+
+  在 ESM 模式的 `rendererEntry` 模块加载或其 `onLoad(ctx)` 执行期间，通过 `page` 与 `dom` 注册的所有路由监听、DOM 观察器和注入样式都会自动归属到当前插件，插件停用或无刷新热重载时会自动撤销并移除 `<style>` 节点。
+</Callout>
+
+## 页面与路由感知（`CloverPageApi`）
+
+通过 `page`（来自 `clover:renderer`）或 `cloverntRenderer.page` 访问。
+
+<TypeTable
+  type={{
+    'info()': {
+      type: '() => CloverPageInfo',
+      description: '同步读取当前窗口此刻的窗口类别、名称、规范化路由与完整 URL。',
+      returns: '当前页面的 CloverPageInfo 快照。',
+    },
+    'whenReady()': {
+      type: '() => Promise<CloverPageInfo>',
+      description: '等待文档 DOM 就绪且当前窗口脱离 "/blank" 空白预热池、进入真实业务路由后再解析。\n如果当前页面已经就绪且不在 "/blank" 路由，会立即解析返回。',
+      returns: '解析为首个就绪业务页面 CloverPageInfo 的 Promise。',
+    },
+    'onRouteChange(listener, options?)': {
+      type: '(listener: (info: CloverPageInfo, prev: CloverPageInfo | null) => Cleanup | void, options?: { immediate?: boolean }) => Cleanup',
+      description: '监听当前窗口内的单页路由切换（自动拦截 History pushState / replaceState、popstate 与 hashchange）。\n若 listener 返回了清理函数 Cleanup，在下一次路由变化前或插件卸载时会自动调用该清理函数，行为类似前端框架的副作用钩子。',
+      parameters: [
+        { name: 'listener', description: '接收当前页面信息 info 与上一状态 prev 的回调，可选返回离开当前路由时的 Cleanup。' },
+        { name: 'options', description: '可选配置 { immediate?: boolean }，默认为 true（注册时立即用当前路由调用一次，此时 prev 为 null）。' },
+      ],
+      returns: '用于取消路由监听并立即执行当前路由清理回调的 Cleanup。',
+    },
+  }}
+/>
+
+### `CloverPageInfo`
+
+<StructTable
+  name="CloverPageInfo"
+  kind="interface"
+  summary={"当前渲染进程窗口的语义身份与路由状态。"}
+  fields={{
+    kind: {
+      type: 'readonly CloverWindowKind',
+      description: '窗口语义类别（"main"、"chat"、"setting"、"guild"、"login"、"record"、"profile" 或 "other"）。',
+    },
+    name: {
+      type: 'readonly string',
+      description: '窗口标题或路由推导出的窗口标识名。',
+    },
+    route: {
+      type: 'readonly string',
+      description: '规范化后的前端路由路径（统一以 "/" 开头，去除了查询串，例如 "/main/message"、"/setting/settings/common"；无路由路径时为 ""）。',
+    },
+    url: {
+      type: 'readonly string',
+      description: '当前页面的完整 location.href。',
+    },
+  }}
+/>
+
+## DOM 观测与样式注入（`CloverDomApi`）
+
+通过 `dom`（来自 `clover:renderer`）或 `cloverntRenderer.dom` 访问。
+
+多个插件调用 `dom.observe` 时，框架在同一个根节点（如 `document.documentElement`）上只维护**单个共享 `MutationObserver`** 并在动画帧/微任务批次内合并选择器匹配，避免十几个插件各自挂载全局子树观察器导致滚动聊天列表卡顿。
+
+<TypeTable
+  type={{
+    'observe(selector, onEnter, options?)': {
+      type: '(selector: string, onEnter: (el: HTMLElement) => Cleanup | void, options?: CloverDomObserveOptions) => Cleanup',
+      description: '持续追踪匹配 CSS 选择器 selector 的元素挂载与卸载。\n同一个 DOM 节点在存活期间只会触发一次 onEnter；若 onEnter 返回了清理函数 Cleanup，当该节点从 DOM 树移除或观察器被销毁时会自动执行该清理函数。',
+      parameters: [
+        { name: 'selector', description: '标准 CSS 选择器字符串。' },
+        { name: 'onEnter', description: '匹配元素插入 DOM（或初始扫描命中）时执行的回调，可选返回绑定该元素的卸载 Cleanup。' },
+        { name: 'options', description: '可选配置 CloverDomObserveOptions（root 与 immediate）。' },
+      ],
+      returns: '停止该观察器并立即运行全部已追踪元素退出回调的 Cleanup。',
+    },
+    'injectStyle(css, options?)': {
+      type: '(css: string, options?: CloverStyleOptions) => CloverStyleHandle',
+      description: '向文档 <head> 注入受管样式表，并支持按窗口类别（kinds）和前端路由（routes）自动启停。\n当窗口导航到不匹配的路由或窗口类别时，框架会自动将 <style> 设为 media="not all" 使其失效，进入匹配路由时立即恢复生效，无需手动增删节点。',
+      parameters: [
+        { name: 'css', description: 'CSS 样式文本。' },
+        { name: 'options', description: '可选的固定元素 id、目标窗口类别过滤 kinds 与路由过滤 routes。' },
+      ],
+      returns: '可直接作为函数调用以移除样式表的 CloverStyleHandle（同时提供 .update(nextCss) 与 .element）。',
+    },
+  }}
+/>
+
+### `CloverDomObserveOptions`
+
+<StructTable
+  name="CloverDomObserveOptions"
+  kind="interface"
+  summary={"dom.observe 的观测范围与初始扫描配置。"}
+  fields={{
+    root: {
+      type: 'ParentNode | undefined',
+      default: 'document.documentElement',
+      description: '限制选择器查询与 MutationObserver 监听的子树根节点。',
+    },
+    immediate: {
+      type: 'boolean | undefined',
+      default: 'true',
+      description: '注册时是否立即扫描当前 DOM 中已存在的匹配元素；设为 false 时仅触发后续新插入的元素。',
+    },
+  }}
+/>
+
+### `CloverStyleOptions` 与 `CloverStyleHandle`
+
+<StructTable
+  name="CloverStyleOptions"
+  kind="interface"
+  summary={"dom.injectStyle 的作用域与元素标识配置。"}
+  fields={{
+    id: {
+      type: 'string | undefined',
+      description: '指定 <style> 元素的 id 属性；同一窗口内已存在相同 id 的受管样式时会原地复用更新。',
+    },
+    kinds: {
+      type: 'CloverWindowKind | readonly CloverWindowKind[] | undefined',
+      description: '限定样式生效的窗口类别（例如 ["main", "chat"]）；不匹配的窗口中样式自动禁用。',
+    },
+    routes: {
+      type: 'RouteMatcher | readonly RouteMatcher[] | undefined',
+      description: '限定样式生效的路由前缀字符串或正则表达式（RouteMatcher = string | RegExp）；字符串按路由前缀或完整段匹配（例如 "/main" 或 "/chat"）。',
+    },
+  }}
+/>
+
+<TypeTable
+  type={{
+    'CloverStyleHandle()': {
+      type: '() => void',
+      description: '直接调用句柄函数（如 stop()）即可从 DOM 移除该 <style> 元素并解绑路由同步监听。',
+    },
+    'CloverStyleHandle.update(nextCss)': {
+      type: '(nextCss: string) => void',
+      description: '在不销毁重建 <style> 节点的前提下原地热更新样式内容（适合跟随插件设置实时调整 CSS 变量或规则）。',
+      parameters: [
+        { name: 'nextCss', description: '新的完整 CSS 文本。' },
+      ],
+    },
+    'CloverStyleHandle.element': {
+      type: 'readonly HTMLStyleElement | null',
+      description: '底层挂载的 <style> DOM 元素引用；已销毁后为 null。',
+    },
+  }}
+/>
+
+## 示例
+
+```ts title="src/renderer.ts"
+import { dom, page } from 'clover:renderer';
+
+export default async function onLoad() {
+    // 1. 仅在主窗口和独立聊天窗口生效的局部样式，支持动态热更新
+    const bubbleStyle = dom.injectStyle(
+        `
+        .message-content__wrapper {
+            line-height: 1.65;
+        }
+        `,
+        {
+            id: 'demo-chat-typography',
+            kinds: ['main', 'chat'],
+        },
+    );
+
+    // 2. 等待窗口跳过 /blank 预热路由
+    const info = await page.whenReady();
+    if (info.kind !== 'main' && info.kind !== 'chat') {
+        return () => bubbleStyle();
+    }
+
+    // 3. 持续观测聊天输入框工具栏挂载，并在元素卸载时自动移除自定义按钮
+    const stopObserve = dom.observe('.chat-func-bar .bar-icon', (firstIcon) => {
+        const bar = firstIcon.parentElement;
+        if (!bar || bar.querySelector('.demo-quick-btn')) return;
+
+        const btn = document.createElement('button');
+        btn.className = 'demo-quick-btn';
+        btn.textContent = '快捷短语';
+        bar.append(btn);
+
+        return () => btn.remove();
+    });
+
+    // 4. 监听路由切换并按需更新样式
+    const stopRoute = page.onRouteChange((next) => {
+        if (next.route.startsWith('/chat')) {
+            bubbleStyle.update('.message-content__wrapper { line-height: 1.75; }');
+        }
+    });
+
+    return () => {
+        stopRoute();
+        stopObserve();
+        bubbleStyle();
+    };
+}
+```

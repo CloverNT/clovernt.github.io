@@ -1,152 +1,412 @@
 ---
 title: Host.h
-description: 宿主运行模式、统一目录查询与无头 wrapper.node 接口
+description: 宿主运行模式探测、统一目录查询、wrapper.node 模块管理与无头宿主入口 C 接口参考
 icon: Server
-status: new
 ---
 
 <PrivateNotice />
 
-`Host.h` 提供宿主运行模式（Desktop / Headless）探测、统一目录路径查询、`wrapper.node` 模块元数据枚举以及无头宿主引导入口。
+`Host.h` 提供宿主运行模式（Desktop 与 Headless）探测、统一目录与客户端元数据查询、无头配置与后端清单读取、`wrapper.node` 模块管理以及无头宿主启动入口的 C 接口。
 
-开发 CloverCore 插件时，建议优先使用高层 C++ 封装 [`CloverNT::Host`](/docs/core/api/host-storage) 或 JS 侧的 `ctx.env` / `clovernt.env`。
+开发 CloverCore 插件时，建议优先使用高层 C++ 封装 [`CloverNT::Host`](/docs/cpp-api/host-storage) 或 JS 侧的 `ctx.env`。
 
-```c title="引入"
+```c
 #include <CloverNT/Runtime/Host.h>
 ```
 
-## 运行模式与能力
+## 运行模式与能力枚举
+
+### `CloverHostMode`
+
+<StructTable
+  name="CloverHostMode"
+  kind="enum"
+  summary={"当前宿主进程的运行模式枚举。"}
+  fields={{
+    CLOVER_HOST_MODE_DESKTOP: {
+      type: '0',
+      description: '桌面模式：注入官方桌面 QQ 客户端运行，拥有完整的 Electron 图形窗口环境。',
+    },
+    CLOVER_HOST_MODE_HEADLESS: {
+      type: '1',
+      description: '无头模式：由 CloverLoader 内嵌 libnode 直接加载并运行提取出的 wrapper.node，无图形界面依赖。',
+    },
+  }}
+/>
+
+### `CloverHostCapability`
+
+<StructTable
+  name="CloverHostCapability"
+  kind="enum"
+  summary={"当前宿主环境支持的能力位掩码枚举。"}
+  fields={{
+    CLOVER_HOST_CAP_UI: {
+      type: '1u << 0 (0x1)',
+      description: '拥有 Electron BrowserWindow、WebContents 与 NativeImage 图形渲染层。',
+    },
+    CLOVER_HOST_CAP_VIRTUAL_ENV: {
+      type: '1u << 1 (0x2)',
+      description: '无头模式 VirtualEnv 虚拟硬件指纹、注册表与文件系统隔离处于启用状态。',
+    },
+    CLOVER_HOST_CAP_API_GUARD: {
+      type: '1u << 2 (0x4)',
+      description: '桌面模式交互式敏感接口锁（ApiGuard）与完整性保护（PatchGuard）处于启用状态。',
+    },
+    CLOVER_HOST_CAP_PACKET_API: {
+      type: '1u << 3 (0x8)',
+      description: '底层 SSO 与 O3 网络包收发及拦截引擎可用。',
+    },
+  }}
+/>
+
+### 模式与引导阶段函数
 
 <TypeTable
   type={{
-    CloverHostMode: {
-      type: 'enum { CLOVER_HOST_MODE_DESKTOP = 0, CLOVER_HOST_MODE_HEADLESS = 1 }',
-      description: '当前宿主运行模式：0 为桌面有头模式，1 为纯后端无头模式',
+    CloverHostGetMode: {
+      type: 'CloverHostMode CloverHostGetMode(void)',
+      description: '查询当前宿主进程的运行模式。',
+      returns: '返回 CLOVER_HOST_MODE_DESKTOP 或 CLOVER_HOST_MODE_HEADLESS。',
     },
-    CloverHostCapability: {
-      type: 'enum（位掩码）',
-      description: 'CLOVER_HOST_CAP_UI (1<<0)：拥有 Electron 窗口与渲染层；CLOVER_HOST_CAP_VIRTUAL_ENV (1<<1)：无头 VirtualEnv 隔离生效；CLOVER_HOST_CAP_API_GUARD (1<<2)：桌面交互式 ApiGuard / PatchGuard 生效；CLOVER_HOST_CAP_PACKET_API (1<<3)：底层 SSO / O3 网络包引擎可用',
+    CloverHostGetCapabilities: {
+      type: 'uint32_t CloverHostGetCapabilities(void)',
+      description: '查询当前宿主环境支持的能力位掩码。',
+      returns: '返回由 CloverHostCapability 枚举值按位或组成的 32 位无符号掩码。',
     },
-    'CloverHostGetMode()': {
-      type: 'CloverHostMode CloverHostGetMode()',
-      description: '返回当前进程的宿主运行模式',
+    CloverHostGetPhase: {
+      type: 'const char* CloverHostGetPhase(void)',
+      description: '读取当前宿主引导生命周期阶段字符串（如 "booting"、"ready"）。',
+      returns: '由运行时静态持有的以 NUL 结尾的 UTF-8 字符串（调用方不要释放）。',
     },
-    'CloverHostGetCapabilities()': {
-      type: 'uint32_t CloverHostGetCapabilities()',
-      description: '返回当前宿主支持的能力位掩码（CloverHostCapability 按位或）',
-    },
-    'CloverHostGetPhase() / CloverHostSetPhase(phase)': {
-      type: 'const char* / void',
-      description: '读取或更新当前宿主引导生命周期阶段字符串（例如 "booting"、"ready" 等）',
+    CloverHostSetPhase: {
+      type: 'void CloverHostSetPhase(const char* phase)',
+      description: '更新当前宿主引导生命周期阶段字符串。',
+      parameters: [
+        { name: 'phase', description: '以 NUL 结尾的新阶段名称字符串。' },
+      ],
+      returns: '无返回值（void）。',
     },
   }}
 />
 
 ## 元数据与统一目录查询
 
-以下函数返回的 `const char*` 均由运行时静态持有（UTF-8 编码、以 `NUL` 结尾），调用方不要释放：
+以下字符串查询函数返回的 `const char*` 均由运行时静态持有（UTF-8 编码、以 `NUL` 结尾），调用方不要释放。
 
 <TypeTable
   type={{
-    'CloverHostGetBuildId()': {
-      type: 'const char*',
-      description: 'QQNT 构建号（例如 "54985"）',
+    CloverHostGetBuildId: {
+      type: 'const char* CloverHostGetBuildId(void)',
+      description: '查询当前 QQNT 构建号字符串（如 "50969"）。',
+      returns: '以 NUL 结尾的构建号字符串；未知时为空字符串 ""。',
     },
-    'CloverHostGetAppId()': {
-      type: 'const char*',
-      description: '桌面端协议 AppID 字符串',
+    CloverHostGetAppId: {
+      type: 'const char* CloverHostGetAppId(void)',
+      description: '查询当前客户端协议 AppID 字符串。',
+      returns: '以 NUL 结尾的 AppID 字符串。',
     },
-    'CloverHostGetQua()': {
-      type: 'const char*',
-      description: '客户端 QUA 标识串（如 "V1_WIN_NQ_..."）',
+    CloverHostGetQua: {
+      type: 'const char* CloverHostGetQua(void)',
+      description: '查询当前客户端 QUA 标识字符串（如 "V1_WIN_NQ_..."）。',
+      returns: '以 NUL 结尾的 QUA 字符串。',
     },
-    'CloverHostGetConfigDirectory()': {
-      type: 'const char*',
-      description: '统一配置根目录路径（对应 config.toml 的 loader.config_dir 或无头 -c 参数）',
+    CloverHostGetConfigDirectory: {
+      type: 'const char* CloverHostGetConfigDirectory(void)',
+      description: '查询统一配置根目录路径（对应 config.toml 的 loader.config_dir 或无头命令行 -c 参数）。',
+      returns: '以 NUL 结尾的配置根目录路径。',
     },
-    'CloverHostGetDataDirectory()': {
-      type: 'const char*',
-      description: '统一持久化数据根目录路径（对应 loader.data_dir 或无头 -d 参数）',
+    CloverHostGetDataDirectory: {
+      type: 'const char* CloverHostGetDataDirectory(void)',
+      description: '查询统一持久化数据根目录路径（对应 config.toml 的 loader.data_dir 或无头命令行 -d 参数）。',
+      returns: '以 NUL 结尾的数据根目录路径。',
     },
-    'CloverHostGetLogsDirectory()': {
-      type: 'const char*',
-      description: '日志根目录路径（对应 loader.logs_dir）',
+    CloverHostGetLogsDirectory: {
+      type: 'const char* CloverHostGetLogsDirectory(void)',
+      description: '查询日志根目录路径（对应 config.toml 的 loader.logs_dir）。',
+      returns: '以 NUL 结尾的日志根目录路径。',
     },
-    'CloverHostGetAppDirectory()': {
-      type: 'const char*',
-      description: 'QQNT resources/app 目录（无头模式下对应提取的 backend 目录）',
+    CloverHostGetAppDirectory: {
+      type: 'const char* CloverHostGetAppDirectory(void)',
+      description: '查询宿主应用目录路径（桌面模式为客户端 resources/app 目录，无头模式为提取后的 backend 目录）。',
+      returns: '以 NUL 结尾的应用目录路径。',
     },
-    'CloverHostGetNodeVersion() / CloverHostGetUvVersion()': {
-      type: 'const char*',
-      description: '宿主内嵌 Node.js 与 libuv 版本号',
+    CloverHostGetNodeVersion: {
+      type: 'const char* CloverHostGetNodeVersion(void)',
+      description: '查询宿主内嵌 Node.js 版本号字符串。',
+      returns: '以 NUL 结尾的 Node.js 版本字符串。',
     },
-    'CloverHostGetEventLogEnabled()': {
-      type: 'CloverBool',
-      description: 'config.toml 中 runtime.event_log 是否开启',
+    CloverHostGetUvVersion: {
+      type: 'const char* CloverHostGetUvVersion(void)',
+      description: '查询宿主内嵌 libuv 版本号字符串。',
+      returns: '以 NUL 结尾的 libuv 版本字符串。',
+    },
+    CloverHostGetEventLogEnabled: {
+      type: 'CloverBool CloverHostGetEventLogEnabled(void)',
+      description: '查询 config.toml 中 [runtime] event_log 事件摘要日志开关是否开启。',
+      returns: '已开启返回非 0，未开启返回 0。',
     },
   }}
 />
 
-## 无头快照与 `wrapper.node` 管理
+## 无头配置与后端清单信息
 
-主要用于 CloverCore 的无头引导器（`HeadlessBoot`）查询提取清单、加载 `wrapper.node` 并枚举符号：
+### `CloverHeadlessConfigSnapshot`
+
+<StructTable
+  name="CloverHeadlessConfigSnapshot"
+  kind="struct"
+  summary={"无头模式运行配置、自动登录参数与 VirtualEnv 解析后的虚拟设备信息结构体（所有 const char* 字段均指向运行时持有的以 NUL 结尾的 UTF-8 字符串）。"}
+  fields={{
+    qqVersion: { type: 'const char*', description: '后端对应的 QQNT 版本号。' },
+    buildId: { type: 'const char*', description: '后端对应的 QQNT 构建号。' },
+    appId: { type: 'const char*', description: '客户端协议 AppID 字符串。' },
+    qua: { type: 'const char*', description: '客户端协议 QUA 字符串。' },
+    appDir: { type: 'const char*', description: '无头后端根目录（backend/）路径。' },
+    wrapperPath: { type: 'const char*', description: '当前使用的 wrapper.node 文件路径。' },
+    configDir: { type: 'const char*', description: '统一配置根目录路径。' },
+    dataDir: { type: 'const char*', description: '统一持久化数据根目录路径。' },
+    logsDir: { type: 'const char*', description: '日志输出根目录路径。' },
+    pluginsDir: { type: 'const char*', description: '插件根目录路径。' },
+    fetchQrCode: { type: 'CloverBool', description: '未登录时是否允许自动拉取登录二维码（非 0 为允许）。' },
+    exitOnWaiting: { type: 'CloverBool', description: '进入等待登录状态后是否立即以退出码 0 结束进程。' },
+    uin: { type: 'const char*', description: '目标自动登录 QQ 号（未配置时为空字符串）。' },
+    password: { type: 'const char*', description: '配置的登录密码或 "md5:<hex>" 摘要（未配置时为空字符串）。' },
+    quickLogin: { type: 'CloverBool', description: '是否优先尝试使用本地已保存凭据快速登录。' },
+    autoLogin: { type: 'CloverBool', description: '启动就绪后是否自动发起登录流程。' },
+    qrcodeFallback: { type: 'CloverBool', description: '快速登录或密码登录失败时是否自动回退到终端二维码登录。' },
+    exitOnKicked: { type: 'CloverBool', description: '账号在其他设备登录导致下线时是否自动退出进程。' },
+    loginDelay: { type: 'uint32_t', description: '启动就绪到发起自动登录之间的等待时间（单位：秒）。' },
+    envEnabled: { type: 'CloverBool', description: '无头 VirtualEnv 虚拟环境隔离是否开启。' },
+    hostName: { type: 'const char*', description: '虚拟设备主机名。' },
+    userName: { type: 'const char*', description: '虚拟系统用户名。' },
+    machineGuid: { type: 'const char*', description: '虚拟设备 MachineGuid。' },
+    osRelease: { type: 'const char*', description: '虚拟操作系统发行版本标识。' },
+    osVersion: { type: 'const char*', description: '虚拟操作系统内部版本号。' },
+    cpuName: { type: 'const char*', description: '虚拟处理器型号名称。' },
+    localeId: { type: 'uint32_t', description: '虚拟系统区域语言 LCID（如简体中文为 2052）。' },
+    tempDir: { type: 'const char*', description: '虚拟环境重定向后的临时目录路径。' },
+    userProfileDir: { type: 'const char*', description: '虚拟环境重定向后的用户主目录路径。' },
+  }}
+/>
+
+### `CloverBackendManifestSnapshot`
+
+<StructTable
+  name="CloverBackendManifestSnapshot"
+  kind="struct"
+  summary={"由 CloverTools 提取生成的 backend/manifest.json 清单信息结构体。"}
+  fields={{
+    version: { type: 'const char*', description: '提取来源的官方客户端版本号。' },
+    buildId: { type: 'const char*', description: '提取来源的官方构建号。' },
+    appId: { type: 'const char*', description: '解析出的协议 AppID。' },
+    qua: { type: 'const char*', description: '解析出的协议 QUA 字符串。' },
+    platform: { type: 'const char*', description: '后端目标操作系统标识（"windows" 或 "linux"）。' },
+    arch: { type: 'const char*', description: '后端目标 CPU 架构标识（"x64" 或 "arm64"）。' },
+    wrapperFile: { type: 'const char*', description: 'wrapper.node 相对文件名。' },
+    wrapperSha256: { type: 'const char*', description: 'wrapper.node 文件的小写十六进制 SHA-256 校验值。' },
+    builtinScriptCount: { type: 'uint32_t', description: '清单记录的内建脚本条目数量。' },
+    hasAmgomPayload: { type: 'CloverBool', description: '清单中是否包含完整的运行时校验数据（非 0 为包含）。' },
+  }}
+/>
+
+### 配置与清单读取函数
 
 <TypeTable
   type={{
     CloverHostGetHeadlessConfig: {
       type: 'CloverBool CloverHostGetHeadlessConfig(CloverHeadlessConfigSnapshot* outSnapshot)',
-      description: '填充无头模式运行配置与 VirtualEnv 解析后的设备画像快照（仅无头模式返回非 0）',
+      description: '读取当前无头宿主的运行配置与虚拟设备信息并写入 outSnapshot。',
+      parameters: [
+        { name: 'outSnapshot', description: '接收配置信息的输出结构体指针，不能为 NULL。' },
+      ],
+      returns: '无头模式下填充结构体并返回非 0；桌面模式或 outSnapshot 为 NULL 时返回 0。',
     },
     CloverHostGetBackendManifest: {
       type: 'CloverBool CloverHostGetBackendManifest(CloverBackendManifestSnapshot* outSnapshot)',
-      description: '读取 backend/manifest.json 快照（版本、平台、架构、wrapper.node SHA-256、内建脚本数与握手载荷标志）',
-    },
-    CloverHostGetWrapperMetadata: {
-      type: 'void CloverHostGetWrapperMetadata(CloverWrapperMetadataSnapshot* outSnapshot)',
-      description: '查询已加载 wrapper.node 的 Node addon 模块元信息、加载基址与映像大小',
-    },
-    CloverHostLoadWrapper: {
-      type: 'CloverBool CloverHostLoadWrapper(const char* wrapperPathOverride, char* errorBuf, size_t errorBufSize)',
-      description: '在无头宿主中按依赖顺序加载伴生库与 wrapper.node 并拦截 Node 模块注册表',
-    },
-    CloverHostSetWrapperBound: {
-      type: 'void CloverHostSetWrapperBound(CloverBool bound)',
-      description: '标记 wrapper.node 导出对象是否已完成 JS 绑定',
-    },
-    CloverHostEnumWrapperCompanions: {
-      type: 'size_t CloverHostEnumWrapperCompanions(CloverWrapperCompanionCallback cb, void* user)',
-      description: '枚举随 wrapper.node 一同加载的伴生动态库（名称、路径、基址、大小）',
-    },
-    CloverHostEnumWrapperExports: {
-      type: 'CloverBool CloverHostEnumWrapperExports(CloverStringItemCallback cb, void* user)',
-      description: '枚举 wrapper.node 的导出符号名',
-    },
-    CloverHostFindWrapperSymbol: {
-      type: 'void* CloverHostFindWrapperSymbol(const char* symbolName)',
-      description: '按符号名在已加载的 wrapper.node 中查找导出地址',
+      description: '读取无头后端 backend/manifest.json 清单信息并写入 outSnapshot。',
+      parameters: [
+        { name: 'outSnapshot', description: '接收清单信息的输出结构体指针，不能为 NULL。' },
+      ],
+      returns: '成功读取并填充返回非 0；桌面模式、清单未加载或 outSnapshot 为 NULL 时返回 0。',
     },
   }}
 />
 
-## 无头宿主入口与虚拟几何控制
+## `wrapper.node` 模块管理与符号枚举
+
+### `CloverWrapperMetadataSnapshot`
+
+<StructTable
+  name="CloverWrapperMetadataSnapshot"
+  kind="struct"
+  summary={"已加载 wrapper.node 模块的 Node 原生扩展注册信息与内存映射范围结构体。"}
+  fields={{
+    loaded: { type: 'CloverBool', description: 'wrapper.node 动态库是否已加载进当前进程。' },
+    bound: { type: 'CloverBool', description: 'wrapper.node 导出对象是否已完成 JavaScript 层绑定。' },
+    registered: { type: 'CloverBool', description: '是否已捕获到 wrapper.node 调用的 Node 模块注册信息。' },
+    nmVersion: { type: 'int32_t', description: '捕获到的 Node 模块 ABI 版本号（nm_version）。' },
+    nmFlags: { type: 'uint32_t', description: '捕获到的 Node 模块标志位（nm_flags）。' },
+    nmModname: { type: 'const char*', description: 'Node 模块注册名称（nm_modname）。' },
+    nmFilename: { type: 'const char*', description: 'Node 模块注册文件名（nm_filename）。' },
+    wrapperPath: { type: 'const char*', description: '实际加载的 wrapper.node 完整文件路径。' },
+    appDir: { type: 'const char*', description: '对应的宿主应用或后端目录路径。' },
+    qqVersion: { type: 'const char*', description: '对应的 QQNT 版本号。' },
+    buildId: { type: 'const char*', description: '对应的 QQNT 构建号。' },
+    baseAddress: { type: 'uint64_t', description: 'wrapper.node 在内存中的加载基址（未加载时为 0）。' },
+    imageSize: { type: 'uint64_t', description: 'wrapper.node 在内存中的映像字节大小（未加载时为 0）。' },
+  }}
+/>
+
+### 枚举回调与管理函数
+
+<TypeTable
+  type={{
+    CloverWrapperCompanionCallback: {
+      type: 'typedef void (CloverNT_KERNEL_CALL* CloverWrapperCompanionCallback)(const char* name, const char* path, uint64_t baseAddress, uint64_t imageSize, void* user)',
+      description: '枚举随 wrapper.node 一同加载的依赖动态库时调用的回调函数类型。',
+      parameters: [
+        { name: 'name', description: '依赖动态库的文件名。' },
+        { name: 'path', description: '依赖动态库的完整磁盘路径。' },
+        { name: 'baseAddress', description: '模块加载基址。' },
+        { name: 'imageSize', description: '模块映像字节大小。' },
+        { name: 'user', description: '调用方传入的用户数据指针。' },
+      ],
+    },
+    CloverStringItemCallback: {
+      type: 'typedef void (CloverNT_KERNEL_CALL* CloverStringItemCallback)(const char* value, void* user)',
+      description: '通用字符串条目枚举回调函数类型。',
+      parameters: [
+        { name: 'value', description: '当前枚举到的以 NUL 结尾的字符串。' },
+        { name: 'user', description: '调用方传入的用户数据指针。' },
+      ],
+    },
+    CloverHostGetWrapperMetadata: {
+      type: 'void CloverHostGetWrapperMetadata(CloverWrapperMetadataSnapshot* outSnapshot)',
+      description: '查询当前 wrapper.node 的加载状态、Node 模块注册字段与内存映射范围。',
+      parameters: [
+        { name: 'outSnapshot', description: '接收模块元数据的输出结构体指针，不能为 NULL。' },
+      ],
+      returns: '无返回值（void）。',
+    },
+    CloverHostSetWrapperBound: {
+      type: 'void CloverHostSetWrapperBound(CloverBool bound)',
+      description: '更新 wrapper.node 导出对象是否已完成 JavaScript 绑定的状态标记。',
+      parameters: [
+        { name: 'bound', description: '非 0 表示已完成绑定，0 表示未绑定。' },
+      ],
+      returns: '无返回值（void）。',
+    },
+    CloverHostLoadWrapper: {
+      type: 'CloverBool CloverHostLoadWrapper(const char* wrapperPathOverride, char* errorBuf, size_t errorBufSize)',
+      description: '在无头宿主中按依赖顺序加载依赖动态库与 wrapper.node，并拦截 Node 原生模块注册表。',
+      parameters: [
+        { name: 'wrapperPathOverride', description: '可选的自定义 wrapper.node 路径（UTF-8）；传 NULL 或空字符串时使用配置默认路径。' },
+        { name: 'errorBuf', description: '可选的错误消息输出缓冲区（失败时写入以 NUL 结尾的错误原因）；不需要时传 NULL。' },
+        { name: 'errorBufSize', description: 'errorBuf 缓冲区的总字节大小。' },
+      ],
+      returns: '加载成功（或此前已加载成功）返回非 0；失败时填充 errorBuf 并返回 0。',
+    },
+    CloverHostEnumWrapperCompanions: {
+      type: 'size_t CloverHostEnumWrapperCompanions(CloverWrapperCompanionCallback cb, void* user)',
+      description: '枚举随 wrapper.node 一同加载的全部依赖动态库。',
+      parameters: [
+        { name: 'cb', description: '逐项接收依赖库信息的回调函数指针（传 NULL 时只返回总数量）。' },
+        { name: 'user', description: '透传给 cb 的用户数据指针。' },
+      ],
+      returns: '返回已加载依赖动态库的总数量。',
+    },
+    CloverHostEnumWrapperExports: {
+      type: 'CloverBool CloverHostEnumWrapperExports(CloverStringItemCallback cb, void* user)',
+      description: '枚举已加载 wrapper.node 动态库导出表中的全部符号名称。',
+      parameters: [
+        { name: 'cb', description: '逐项接收导出符号名的回调函数指针，不能为 NULL。' },
+        { name: 'user', description: '透传给 cb 的用户数据指针。' },
+      ],
+      returns: '成功枚举返回非 0；wrapper.node 未加载或参数无效时返回 0。',
+    },
+    CloverHostFindWrapperSymbol: {
+      type: 'void* CloverHostFindWrapperSymbol(const char* symbolName)',
+      description: '在已加载的 wrapper.node 中按名称查找导出符号地址。',
+      parameters: [
+        { name: 'symbolName', description: '以 NUL 结尾的导出符号名称。' },
+      ],
+      returns: '找到时返回符号地址指针；wrapper.node 未加载或未找到符号时返回 NULL。',
+    },
+  }}
+/>
+
+## 无头宿主入口与虚拟窗口控制
+
+### `CloverHeadlessRunOptions`
+
+<StructTable
+  name="CloverHeadlessRunOptions"
+  kind="struct"
+  summary={"无头宿主入口 CloverHeadlessRun 的启动选项结构体。所有字符串指针均为 UTF-8 编码，传入 NULL 或空字符串 \"\" 表示使用 config.toml 配置或内置默认值。"}
+  fields={{
+    wrapperPath: { type: 'const char*', description: '覆盖 wrapper.node 文件路径；NULL 或空串时使用配置或默认值。' },
+    configDir: { type: 'const char*', description: '覆盖统一配置目录路径；NULL 或空串时使用配置或默认值。' },
+    dataDir: { type: 'const char*', description: '覆盖持久化数据目录路径；NULL 或空串时使用配置或默认值。' },
+    pluginsDir: { type: 'const char*', description: '覆盖插件根目录路径；NULL 或空串时使用配置或默认值。' },
+    entryScriptPath: { type: 'const char*', description: '自定义 JS 引导脚本路径；NULL 或空串时执行原生 C++ 引导流程。' },
+    logLevel: { type: 'const char*', description: '覆盖日志级别字符串（如 "debug"、"info"）；NULL 或空串时使用配置或默认值。' },
+    logFile: { type: 'const char*', description: '附加日志输出文件路径；NULL 或空串时只使用默认日志路径。' },
+    uin: { type: 'const char*', description: '覆盖本次启动的目标登录 QQ 号；NULL 或空串时使用配置值。' },
+    password: { type: 'const char*', description: '覆盖登录密码（支持明文或 "md5:<hex>"）；NULL 或空串时使用配置值。' },
+    nodeFlags: { type: 'const char* const*', description: '传递给内嵌 Node.js 与 V8 的附加启动标志字符串数组。' },
+    nodeFlagCount: { type: 'size_t', description: 'nodeFlags 数组的元素个数。' },
+    envPairs: { type: 'const char* const*', description: '启动前注入的附加环境变量字符串数组（每项格式为 "KEY=VALUE"）。' },
+    envPairCount: { type: 'size_t', description: 'envPairs 数组的元素个数。' },
+    scriptArgs: { type: 'const char* const*', description: '命令行 "--" 之后透传给自定义入口脚本的位置参数数组。' },
+    scriptArgCount: { type: 'size_t', description: 'scriptArgs 数组的元素个数。' },
+    noQrCode: { type: 'int32_t', description: '非 0 时禁止在未登录或自动登录失败时自动拉取登录二维码。' },
+    exitOnWaiting: { type: 'int32_t', description: '非 0 时在宿主初始化至等待登录状态后立即以退出码 0 结束。' },
+    hasLoginDelay: { type: 'int32_t', description: '非 0 时使用 loginDelaySeconds 覆盖配置文件中的 login_delay。' },
+    loginDelaySeconds: { type: 'uint32_t', description: '当 hasLoginDelay 非 0 时生效的自动登录前置等待秒数。' },
+  }}
+/>
+
+### 无头运行与虚拟窗口、光标函数
 
 <TypeTable
   type={{
     CloverHeadlessRun: {
       type: 'int CloverHeadlessRun(const CloverHeadlessRunOptions* options)',
-      description: '无头版 CloverLoader 主入口：初始化 VirtualEnv、libnode、核心钩子与插件后进入事件循环，返回进程退出码',
+      description: '无头版 CloverLoader 主入口：初始化 VirtualEnv、libnode、底层 Hook 与插件后进入事件循环，直到进程退出。',
+      parameters: [
+        { name: 'options', description: '启动覆盖选项结构体指针（传 NULL 时全部使用默认配置）。' },
+      ],
+      returns: '返回无头宿主进程退出码（0 表示正常退出）。',
     },
     CloverHeadlessVerifyLoad: {
       type: 'int32_t CloverHeadlessVerifyLoad(const char* wrapperPath, const char* logLevel)',
-      description: '由 CloverTools --verify-load 调用：试加载指定 wrapper.node 并验证全部底层特征码签名是否匹配，成功返回非 0',
+      description: '在隔离环境中试加载指定的 wrapper.node，并验证全部底层特征码签名是否匹配（供 CloverTools --verify-load 调用）。',
+      parameters: [
+        { name: 'wrapperPath', description: '待校验的 wrapper.node 文件路径（UTF-8）。' },
+        { name: 'logLevel', description: '校验期间的日志级别（如 "info"、"debug"，可传 NULL）。' },
+      ],
+      returns: '加载与全部特征码校验通过返回非 0，失败返回 0。',
     },
     CloverHostSetVirtualWindowBounds: {
       type: 'void CloverHostSetVirtualWindowBounds(int32_t x, int32_t y, int32_t width, int32_t height)',
-      description: '无头模式下自定义虚拟主窗口矩形坐标与尺寸',
+      description: '无头模式下自定义虚拟主窗口的屏幕坐标与尺寸。',
+      parameters: [
+        { name: 'x', description: '虚拟窗口左上角屏幕 X 坐标（像素）。' },
+        { name: 'y', description: '虚拟窗口左上角屏幕 Y 坐标（像素）。' },
+        { name: 'width', description: '虚拟窗口宽度（像素）。' },
+        { name: 'height', description: '虚拟窗口高度（像素）。' },
+      ],
+      returns: '无返回值（void）。',
     },
     CloverHostSetVirtualCursorPos: {
       type: 'void CloverHostSetVirtualCursorPos(int32_t screenX, int32_t screenY)',
-      description: '无头模式下自定义虚拟鼠标屏幕坐标',
+      description: '无头模式下自定义虚拟鼠标指针的屏幕坐标。',
+      parameters: [
+        { name: 'screenX', description: '虚拟光标屏幕 X 坐标（像素）。' },
+        { name: 'screenY', description: '虚拟光标屏幕 Y 坐标（像素）。' },
+      ],
+      returns: '无返回值（void）。',
     },
   }}
 />

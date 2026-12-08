@@ -1,0 +1,308 @@
+---
+title: 运行时与插件管理
+description: 在渲染进程读取 CloverNT 运行信息与插件列表，持久化启用、禁用、热加载、卸载与重载插件
+icon: Activity
+---
+
+`cloverntRenderer.runtime`（页面中的 `window.clovernt.runtime`，也可从 `clover:renderer` 导入 `runtime`）提供 CloverNT 概览页与插件管理页用到的数据查询和管理操作，供主题或管理插件在页面里实现自己的管理界面。
+
+它与内置的 [设置界面](/docs/core/getting-started/settings-ui) 调用同一套主进程接口，操作效果与在设置界面中点击按钮一致。
+
+```ts title="引入"
+import { runtime } from 'clover:renderer';
+import type {
+    CloverFolder,
+    CloverPluginActionResult,
+    CloverPluginDependency,
+    CloverPluginEntryKind,
+    CloverPluginInfo,
+    CloverPluginKind,
+    CloverRescanResult,
+    CloverRuntimeApi,
+    CloverRuntimeInfo,
+} from '@clovernt/sdk';
+```
+
+<Callout type="info">
+  `cloverntRenderer.runtime` 只在来源为 `app://.` 的 QQ 顶层渲染进程页面中可用。
+
+  这里不包含解锁 `Packet`、`Credential` 敏感接口或切换 `PatchGuard` 的方法；这些安全开关只保留在内置设置界面的「开发者选项」页中。
+</Callout>
+
+## `CloverRuntimeApi` 方法
+
+`cloverntRenderer.runtime` 提供的全部方法如下。
+
+<TypeTable
+  type={{
+    'info()': {
+      type: '() => Promise<CloverRuntimeInfo>',
+      description: '读取 CloverCore、CloverLoader 与 QQ 的版本、核心与插件目录路径、系统平台架构、网络包通道状态以及运行时引擎版本。',
+      returns: '解析为 CloverRuntimeInfo 的 Promise。',
+    },
+    'plugins()': {
+      type: '() => Promise<CloverPluginInfo[]>',
+      description: '读取当前已发现的全部插件列表（包含未加载与带有 .disabled 标记的已禁用插件），按已加载优先、名称中文顺序排列。',
+      returns: '解析为 CloverPluginInfo 数组的 Promise。',
+    },
+    'enablePlugin(id)': {
+      type: '(id: string) => Promise<CloverPluginActionResult>',
+      description: '持久化启用插件：移除插件目录下的 .disabled 标记文件，并立即在当前进程加载该插件（若已加载则仅清除禁用标记），完成后通知所有窗口刷新插件状态。',
+      parameters: [
+        { name: 'id', description: '插件限定名（取自 CloverPluginInfo.id，如 "cloverjs:Greeting"）或插件名；传入空字符串时返回以 TypeError 拒绝的 Promise。' },
+      ],
+      returns: '解析为 { ok, error? } 的 Promise。',
+    },
+    'disablePlugin(id)': {
+      type: '(id: string) => Promise<CloverPluginActionResult>',
+      description: '持久化禁用插件：在插件目录下写入 .disabled 标记文件，使后续启动与重新扫描跳过该插件。\n若插件当前已加载且支持热卸载（unloadable === true），会同时卸载该插件；若属于不支持热卸载的常驻插件（unloadable === false），同样会写入 .disabled 并返回 { ok: true }，于下次重启 QQ 后生效。',
+      parameters: [
+        { name: 'id', description: '插件限定名或插件名（非空字符串）。' },
+      ],
+      returns: '解析为操作结果 CloverPluginActionResult 的 Promise。',
+    },
+    'loadPlugin(id)': {
+      type: '(id: string) => Promise<CloverPluginActionResult>',
+      description: '在本次运行中加载指定插件，完成后通知所有窗口刷新插件状态（不自动移除 .disabled 标记；用户在管理界面打开插件开关应优先调用 enablePlugin）。',
+      parameters: [
+        { name: 'id', description: '插件限定名或插件名；传入空字符串时返回以 TypeError 拒绝的 Promise。' },
+      ],
+      returns: '解析为 { ok, error? } 的 Promise；缺少依赖或加载失败时同样正常 resolve 为 { ok: false, error }。',
+    },
+    'unloadPlugin(id)': {
+      type: '(id: string) => Promise<CloverPluginActionResult>',
+      description: '在本次运行中临时停用并卸载指定插件（不写入 .disabled 标记，重启客户端后仍会按默认规则加载）。\n不支持热卸载（unloadable === false）或仍被其他已加载插件依赖的插件会返回 { ok: false, error }。',
+      parameters: [
+        { name: 'id', description: '插件限定名或插件名（非空字符串）。' },
+      ],
+      returns: '解析为操作结果 CloverPluginActionResult 的 Promise。',
+    },
+    'reloadPlugin(id)': {
+      type: '(id: string) => Promise<CloverPluginActionResult>',
+      description: '热重载指定插件（卸载后立即重新加载）。\n目标插件必须支持热卸载。',
+      parameters: [
+        { name: 'id', description: '插件限定名或插件名（非空字符串）。' },
+      ],
+      returns: '解析为操作结果 CloverPluginActionResult 的 Promise。',
+    },
+    'rescan()': {
+      type: '() => Promise<CloverRescanResult>',
+      description: '重新扫描插件根目录。\n带有 .disabled 标记的插件只登记到列表中不自动加载；未禁用的新发现 Native、JS 与 Mixed 插件同样只登记到列表中，需再调用 enablePlugin 或 loadPlugin 启用；未禁用的外部加载器新增插件会自动排队加载。',
+      returns: '解析为 CloverRescanResult 的 Promise，其中 count 是自动排队加载的外部加载器插件数量。',
+    },
+    'openFolder(target)': {
+      type: '(target: CloverFolder) => Promise<void>',
+      description: '在系统文件管理器中打开指定目录。',
+      parameters: [
+        { name: 'target', description: '要打开的目录："plugins"（插件根目录）、"core"（CloverCore 目录）或 { plugin: name }（指定插件自己的目录）；参数格式错误时返回以 TypeError 拒绝的 Promise。' },
+      ],
+      returns: '成功打开时解析为 undefined 的 Promise；目录打不开时以错误原因 reject。',
+    },
+    'onPluginsChange(listener)': {
+      type: '(listener: () => void) => () => void',
+      description: '监听插件启用、禁用、加载、卸载、重载或重新扫描后的变更通知。\n在任意窗口通过设置界面或 runtime 操作插件都会触发该通知；主进程里直接调用 clovernt.loadPlugin 等底层方法不会触发。',
+      parameters: [
+        { name: 'listener', description: '无参回调函数；传入非函数时直接抛出 TypeError。' },
+      ],
+      returns: '用于取消监听的函数 () => void。',
+    },
+  }}
+/>
+
+## 数据类型
+
+### `CloverRuntimeInfo`
+
+<StructTable
+  name="CloverRuntimeInfo"
+  kind="interface"
+  summary={"运行时版本、目录与底层组件信息。"}
+  fields={{
+    version: {
+      type: 'string',
+      description: 'CloverCore 版本号。',
+    },
+    loaderVersion: {
+      type: 'string',
+      description: 'CloverLoader 版本号。',
+    },
+    qqVersion: {
+      type: 'string',
+      description: '宿主 QQ 版本号。',
+    },
+    coreDir: {
+      type: 'string',
+      description: 'CloverCore 所在目录的绝对路径。',
+    },
+    pluginsDir: {
+      type: 'string',
+      description: '插件根目录的绝对路径。',
+    },
+    platform: {
+      type: 'string',
+      description: 'Node.js 的 process.platform，例如 "win32"、"linux"。',
+    },
+    arch: {
+      type: 'string',
+      description: 'Node.js 的 process.arch，例如 "x64"、"arm64"。',
+    },
+    osRelease: {
+      type: 'string',
+      description: '操作系统发行版本号。',
+    },
+    packetReady: {
+      type: 'boolean',
+      description: '底层 SSO 网络包通道是否已就绪。',
+    },
+    versions: {
+      type: '{ electron: string; chrome: string; node: string; v8: string }',
+      description: '运行环境中 Electron、Chromium、Node.js 与 V8 的版本号。',
+    },
+  }}
+/>
+
+### `CloverPluginInfo`
+
+已发现插件的清单信息与运行状态。
+
+相关联合类型包括 `CloverPluginKind = "native" | "js" | "mixed" | "external"` 与 `CloverPluginEntryKind = "native" | "main" | "preload" | "renderer"`。
+
+<TypeTable
+  type={{
+    id: {
+      type: 'string',
+      description: '操作插件时使用的限定名，格式为 "类别:名称"（如 "clover:MyNative"、"cloverjs:Greeting"、"clovermixed:MySuite"）。',
+    },
+    name: {
+      type: 'string',
+      description: '插件名称，也是插件目录名。',
+    },
+    type: {
+      type: 'string',
+      description: '扫描类别：clover（Native）、cloverjs（JavaScript）、clovermixed（Mixed 混合插件），或注册它的外部加载器 id。',
+    },
+    kind: {
+      type: 'CloverPluginKind',
+      description: '插件运行类别："native"、"js"、"mixed" 或 "external"。',
+    },
+    version: {
+      type: 'string | undefined',
+      description: '清单中的插件版本号；未填写时为 undefined。',
+    },
+    author: {
+      type: 'string | undefined',
+      description: '清单中的作者名称；未填写时为 undefined。',
+    },
+    description: {
+      type: 'string | undefined',
+      description: '清单中的插件简介；未填写时为 undefined。',
+    },
+    passive: {
+      type: 'boolean',
+      description: '是否为被动加载插件（仅在其他插件依赖它时才加载）。',
+    },
+    loaded: {
+      type: 'boolean',
+      description: '当前是否已加载到内存中运行。',
+    },
+    disabled: {
+      type: 'boolean',
+      description: '插件目录下是否存在 .disabled 持久化禁用标记。\n注意：当对不支持热卸载的常驻插件执行 disablePlugin 后，本次进程运行期间可能同时出现 loaded === true 且 disabled === true（表示已标记下次启动不加载，待重启客户端生效）。',
+    },
+    unloadable: {
+      type: 'boolean',
+      description: '能否热卸载；为 false 的插件加载后在本次进程运行期间常驻，不能立即热卸载或热重载，但仍可通过 disablePlugin 标记下次启动禁用。',
+    },
+    logoDataUrl: {
+      type: 'string | undefined',
+      description: '清单 logo 字段指向的图片转成的 Data URL；未配置或文件无效时为 undefined。',
+    },
+    entries: {
+      type: 'CloverPluginEntryKind[]',
+      description: '插件包含的入口种类（取值自 "native"、"main"、"preload"、"renderer"）。\nmixed 混合插件会按当前操作系统平台汇总所有匹配子插件的入口。',
+    },
+    dependencies: {
+      type: 'CloverPluginDependency[]',
+      description: '插件声明的依赖与可选依赖列表。',
+    },
+  }}
+/>
+
+### `CloverPluginDependency`
+
+<StructTable
+  name="CloverPluginDependency"
+  kind="interface"
+  summary={"单个插件依赖项信息。"}
+  fields={{
+    name: {
+      type: 'string',
+      description: '被依赖的插件名称。',
+    },
+    version: {
+      type: 'string | undefined',
+      description: '版本约束字符串；清单中写成 "*" 或留空时为 undefined。',
+    },
+    optional: {
+      type: 'boolean',
+      description: '是否为可选依赖（来自 optionalDependencies 时为 true，来自 dependencies 时为 false）。',
+    },
+  }}
+/>
+
+### 操作结果与目录类型
+
+<TypeTable
+  type={{
+    CloverPluginActionResult: {
+      type: '{ ok: boolean; error?: string }',
+      description: 'enablePlugin、disablePlugin、loadPlugin、unloadPlugin、reloadPlugin 的返回结果；失败时 error 为运行时给出的原因。',
+    },
+    CloverRescanResult: {
+      type: '{ ok: boolean; error?: string; count: number }',
+      description: 'rescan() 的返回结果；count 只统计自动排队加载的未禁用外部加载器插件数量。',
+    },
+    CloverFolder: {
+      type: '"plugins" | "core" | { plugin: string }',
+      description: 'openFolder(target) 支持打开的目标目录类型。',
+    },
+  }}
+/>
+
+## 示例
+
+渲染一个带持久化启用与禁用按钮的插件列表，并在插件状态变化时自动刷新：
+
+```ts title="src/renderer.ts"
+import { log, runtime, ui } from 'clover:renderer';
+
+const logger = log('my-manager');
+const listEl = document.createElement('ul');
+
+async function refreshList() {
+    const plugins = await runtime.plugins();
+    listEl.replaceChildren(...plugins.map((plugin) => {
+        const li = document.createElement('li');
+        const active = plugin.loaded && !plugin.disabled;
+        const btn = document.createElement('button');
+        btn.textContent = active ? '禁用' : '启用';
+        btn.onclick = async () => {
+            const res = active
+                ? await runtime.disablePlugin(plugin.id)
+                : await runtime.enablePlugin(plugin.id);
+            if (!res.ok) {
+                logger.warn(`${plugin.name}: ${res.error ?? '操作失败'}`);
+            } else if (active && !plugin.unloadable) {
+                ui.toast(`已禁用 ${plugin.name}，重启 QQ 后生效`, 'info');
+            }
+        };
+        li.append(`${plugin.name} (${plugin.kind}) `, btn);
+        return li;
+    }));
+}
+
+runtime.onPluginsChange(() => {
+    void refreshList();
+});
+void refreshList();
+```

@@ -1,3 +1,10 @@
 {
-  "pages": ["index", "core", "loader"]
+  "pages": [
+    "index",
+    "core",
+    "nt-api",
+    "cpp-api",
+    "js-api",
+    "loader"
+  ]
 }

@@ -1,7 +1,15 @@
 {
   "root": true,
-  "title": "CloverCore",
-  "description": "Native / JavaScript 插件开发框架",
-  "icon": "Puzzle",
-  "pages": ["index", "getting-started", "plugins", "guides", "api", "js-api"]
+  "title": "开发指南",
+  "description": "安装部署与插件开发",
+  "icon": "Compass",
+  "pages": [
+    "index",
+    "---入门---",
+    "...getting-started",
+    "---插件开发---",
+    "...plugins",
+    "---功能指南---",
+    "...guides"
+  ]
 }

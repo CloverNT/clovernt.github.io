@@ -1,0 +1,185 @@
+---
+title: 字体设置
+description: 读取和修改 CloverNT 应用到 QQ 所有窗口的界面字体与等宽字体
+icon: Type
+---
+
+`cloverntRenderer.fonts`（页面中的 `window.clovernt.fonts`，也可从 `clover:renderer` 导入 `fonts`）对应 [设置界面](/docs/core/getting-started/settings-ui) 里的「字体」页面。
+
+CloverNT 分别管理两类字体（`CloverFontKind = "ui" | "mono"`）：
+
+- **界面字体**（`"ui"`）：QQ 所有窗口里的文字，代码和数学公式（`.katex`、`math`）除外。
+- **等宽字体**（`"mono"`）：`code`、`kbd`、`samp`、`pre`、`tt` 与 `.CodeMirror` 代码编辑器里的文字。
+
+修改保存后会立即应用到所有窗口，包括内置浏览器打开的网页。所选字体里缺少的字符仍会回退到 QQ 原有字体与系统 Emoji 字体显示。
+
+```ts title="引入"
+import { cloverntRenderer } from '@clovernt/sdk';
+import type {
+    CloverFontChoice,
+    CloverFontKind,
+    CloverFontsApi,
+    CloverFontSettings,
+    CloverInstalledFace,
+    CloverInstalledFont,
+} from '@clovernt/sdk';
+```
+
+<Callout type="info">
+  该接口只在来源为 `app://.` 的 QQ 顶层渲染进程页面中可用。外部网页只会被应用字体样式，拿不到这个控制接口。
+</Callout>
+
+## `CloverFontsApi` 方法
+
+`cloverntRenderer.fonts` 提供的全部方法如下。
+
+<TypeTable
+  type={{
+    'get()': {
+      type: '() => Promise<CloverFontSettings>',
+      description: '读取当前保存的界面字体与等宽字体配置。',
+      returns: '解析为 { ui: CloverFontChoice; mono: CloverFontChoice } 的 Promise。',
+    },
+    'set(kind, choice)': {
+      type: '(kind: CloverFontKind, choice: Pick<CloverFontChoice, "family"> & Partial<CloverFontChoice>) => Promise<CloverFontSettings>',
+      description: '保存其中一种字体配置并立即应用到所有窗口，另一种保持不变。\nchoice 中未填写的可选字段按空默认值处理。',
+      parameters: [
+        { name: 'kind', description: '字体类别："ui"（界面字体）或 "mono"（等宽字体）；传入其他值时返回以 TypeError 拒绝的 Promise。' },
+        { name: 'choice', description: '字体配置对象，choice.family 必须是字符串（传空字符串 "" 表示恢复 QQ 默认字体）。' },
+      ],
+      returns: '解析为保存后完整 CloverFontSettings 的 Promise。',
+    },
+    'installed()': {
+      type: '() => Promise<CloverInstalledFont[]>',
+      description: '获取系统已安装的字体列表。\n第一次调用需要扫描系统字体目录，耗时稍长；之后在系统字体目录没有变化时直接返回缓存结果。',
+      returns: '解析为 CloverInstalledFont 数组的 Promise。',
+    },
+    'onChange(listener)': {
+      type: '(listener: (fonts: CloverFontSettings) => void) => () => void',
+      description: '监听全局字体变化，任何窗口或设置界面修改字体后都会触发。',
+      parameters: [
+        { name: 'listener', description: '接收最新 CloverFontSettings 的回调函数；传入非函数时直接抛出 TypeError。' },
+      ],
+      returns: '用于取消监听的函数 () => void。',
+    },
+  }}
+/>
+
+## 数据类型
+
+### `CloverFontChoice` 与 `CloverFontSettings`
+
+`CloverFontSettings` 定义为 `{ ui: CloverFontChoice; mono: CloverFontChoice }`。单个类别的字体选择对象 `CloverFontChoice` 包含以下字段：
+
+<TypeTable
+  type={{
+    family: {
+      type: 'string',
+      description: '字体族名称，多个字体用英文逗号分隔，靠前的优先；支持 serif、sans-serif、monospace、system-ui 等 CSS 通用字体族。\n留空（""）表示使用 QQ 自带的默认字体，最长 256 个字符。',
+    },
+    regular: {
+      type: 'string',
+      description: '常规文字使用的具体字形名称，填入 installed() 中对应字形的 fullName；留空时按字形名称与字重自动匹配。',
+    },
+    bold: {
+      type: 'string',
+      description: '加粗文字使用的具体字形名称，规则同 regular。',
+    },
+    features: {
+      type: 'Record<string, boolean>',
+      description: 'OpenType 排版特性开关，键为 4 个字符的特性标签（如 { ss01: true, calt: false }）；未列出的特性保持字体默认设置，最多保存 64 项。',
+    },
+  }}
+/>
+
+字形解析与排版特性有以下规则：
+
+- `regular` 和 `bold` 只在 `family` 列表的第一个字体族里查找。保存时主进程会根据系统已安装字体解析实际字形；如果第一个字体未安装，则仅按字体名称回退匹配。
+- 带字重变化轴（`wght`）的可变字体不需要绑定具体字形，粗细直接跟随 CSS 字重变化。
+- 浏览器默认开启 `liga`、`calt`、`clig` 和 `kern`；需要关闭某一项时，将其显式设为 `false`。
+
+### `CloverInstalledFont`
+
+<StructTable
+  name="CloverInstalledFont"
+  kind="interface"
+  summary={"系统已安装的单个字体族信息。"}
+  fields={{
+    name: {
+      type: 'string',
+      description: '字体族的主名称。',
+    },
+    aliases: {
+      type: 'string[]',
+      description: '该字体族的其他名称（如中文译名，以及旧式按字重拆分的族名）。在 family 中填写这些别名同样可以匹配到该字体族。',
+    },
+    faces: {
+      type: 'CloverInstalledFace[]',
+      description: '该字体族包含的全部字形列表。',
+    },
+  }}
+/>
+
+### `CloverInstalledFace`
+
+<StructTable
+  name="CloverInstalledFace"
+  kind="interface"
+  summary={"字体族下单个字形（Face）的元数据。"}
+  fields={{
+    style: {
+      type: 'string',
+      description: '字形的子族样式名，例如 "Regular"、"Light"、"Bold Italic"。',
+    },
+    fullName: {
+      type: 'string',
+      description: '字形完整名称，填入 CloverFontChoice.regular 或 bold 时使用的就是该字段。',
+    },
+    postscriptName: {
+      type: 'string',
+      description: 'PostScript 名称。',
+    },
+    weight: {
+      type: 'number',
+      description: '字体文件自身标注的字重数值（1 到 1000）。不少字体的标注值与常规 CSS 刻度不同，例如 MiSans Regular 为 330。',
+    },
+    italic: {
+      type: 'boolean',
+      description: '是否为斜体字形。',
+    },
+    variable: {
+      type: 'boolean',
+      description: '是否为带字重轴（wght）的可变字体；可变字形不能单独选作 regular 或 bold。',
+    },
+    features: {
+      type: 'string[]',
+      description: '该字形支持的 4 字符 OpenType 特性标签列表。',
+    },
+  }}
+/>
+
+## 示例
+
+如果系统安装了 `Cascadia Code`，就将它设为等宽字体并开启风格集 `ss01`：
+
+```ts title="src/renderer.ts"
+import { cloverntRenderer } from '@clovernt/sdk';
+
+const { fonts } = cloverntRenderer;
+
+const installed = await fonts.installed();
+const hasCascadia = installed.some(
+    font => font.name === 'Cascadia Code' || font.aliases.includes('Cascadia Code'),
+);
+
+if (hasCascadia) {
+    await fonts.set('mono', {
+        family: 'Cascadia Code, JetBrains Mono',
+        features: { ss01: true },
+    });
+}
+
+const stop = fonts.onChange((settings) => {
+    cloverntRenderer.log('font-watcher').info(`mono=${settings.mono.family || '默认'}`);
+});
+```

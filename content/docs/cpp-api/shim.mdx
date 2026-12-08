@@ -1,0 +1,269 @@
+---
+title: 符号兼容层 (Shim)
+description: Shim V8 与 Node.js 跨版本符号解析、等价别名、延迟重绑定与 Thunk 中转函数
+icon: ShieldCheck
+---
+
+```cpp title="引入"
+#include <CloverNT/API/Shim/Shim.hpp>
+#include <CloverNT/API/Shim/Thunk.hpp>
+```
+
+QQNT 不同版本内置的 V8 与 Node.js 可能存在 C++ 修饰符号名变化、内联展开差异或函数末尾默认参数调整。
+
+`CloverNT::Shim` 命名空间为原生插件提供延迟导入重绑定、等价别名回退以及编译期生成的 ABI 中转函数（Thunk），使插件能够在小版本符号变动时保持兼容。
+
+## CMake 构建集成（`clovernt_target_enable_shim`）
+
+直接调用宿主导出的 V8 或 Node.js C++ 符号的原生插件，需要在 `CMakeLists.txt` 中引入 CloverCore 的 `cmake/Shim.cmake`，并对插件目标调用 `clovernt_target_enable_shim`：
+
+```cmake title="CMakeLists.txt"
+include("${clovercore_SOURCE_DIR}/cmake/Shim.cmake")
+clovernt_target_enable_shim(${PROJECT_NAME})
+```
+
+`clovernt_target_enable_shim(<target>)` 会按目标平台配置以下链接选项：
+
+- **Windows**：链接 `delayimp`，并为目标添加 `/DELAYLOAD:QQNT.dll`、`/DELAYLOAD:QQ.exe` 与 `/ignore:4199`，防止系统加载器在 `LoadLibrary` 阶段因单个 V8 导出名变化而加载失败。
+- **Linux**：添加 `-z lazy` 链接选项，并在构建后通过 `CloverWeakenSym` 工具把插件 ELF 动态符号表中的 V8 与 Node 未定义符号改为弱符号（`STB_WEAK`）。
+
+CloverCore 在加载每个原生插件（或混合插件中的原生子插件）时，会在调用 `clovernt_plugin_load` 之前自动对该模块执行 `Shim::bindModule` 完成重绑定。
+
+## 结果类型、选项与异常（`Shim/Shim.hpp`）
+
+### `ResolutionKind` 与 `ResolutionResult`
+
+`ResolutionKind` 表示符号命中的解析方式。
+
+`ResolutionResult` 是 `Shim::lookup` 返回的解析结果。
+
+<TypeTable
+  type={{
+    'ResolutionKind::Unresolved': { type: '0 (std::uint8_t)', description: '在当前宿主导出表与适配规则中均未找到匹配符号。' },
+    'ResolutionKind::Direct': { type: '1 (std::uint8_t)', description: '在宿主导出表中直接精确命中同名符号。' },
+    'ResolutionKind::Alias': { type: '2 (std::uint8_t)', description: '通过二进制等价别名表或规范化签名匹配到宿主符号。' },
+    'ResolutionKind::Adapter': { type: '3 (std::uint8_t)', description: '通过已注册的 AdapterBuilder 中转函数（Thunk）转发命中。' },
+    'ResolutionResult::address': {
+      type: 'void*',
+      default: 'nullptr',
+      description: '解析得到的最终可调用函数或数据地址（支持 explicit operator bool() 判空）。',
+    },
+    'ResolutionResult::kind': {
+      type: 'ResolutionKind',
+      default: 'ResolutionKind::Unresolved',
+      description: '本次解析命中的方式。',
+    },
+    'ResolutionResult::matchedSymbol': {
+      type: 'std::string',
+      description: '宿主导出表中实际匹配到的符号名称。',
+    },
+  }}
+/>
+
+### `UnresolvedEntry`、`BindReport` 与 `BindOptions`
+
+`BindOptions` 控制 `Shim::bindModule` 的绑定行为，`BindReport` 记录模块导入表重绑定的统计结果。
+
+<TypeTable
+  type={{
+    'UnresolvedEntry::importModule': {
+      type: 'std::string',
+      description: '未解析导入项声明的来源模块名。',
+    },
+    'UnresolvedEntry::symbol': {
+      type: 'std::string',
+      description: '未解析的原始修饰符号名。',
+    },
+    'UnresolvedEntry::demangled': {
+      type: 'std::string',
+      description: '反修饰后的可读 C++ 函数签名。',
+    },
+    'UnresolvedEntry::candidates': {
+      type: 'std::vector<std::string>',
+      description: '宿主导出表中名称相近的候选符号列表，用于辅助定位签名变化。',
+    },
+    'BindReport::directCount': {
+      type: 'std::size_t',
+      default: '0',
+      description: '直接精确命中（Direct）的导入符号数量。',
+    },
+    'BindReport::shimmedCount': {
+      type: 'std::size_t',
+      default: '0',
+      description: '通过等价别名（Alias）或中转函数（Adapter）完成重绑定的符号数量。',
+    },
+    'BindReport::unresolved': {
+      type: 'std::vector<UnresolvedEntry>',
+      description: '未能解析的全部导入项列表。',
+    },
+    'BindReport::ok': {
+      type: 'bool ok() const noexcept',
+      description: '判断本次绑定是否不存在任何未解析符号（unresolved.empty()）。',
+      returns: '全部导入符号均已解析时返回 true。',
+    },
+    'BindOptions::moduleLabel': {
+      type: 'std::string_view',
+      default: '{}',
+      description: '用于诊断日志与异常信息的模块显示名称。',
+    },
+    'BindOptions::installTripwire': {
+      type: 'bool',
+      default: 'true',
+      description: '是否为未解析的函数槽位安装诊断占位函数（Tripwire）。\n开启后，包含冷路径未命中符号的插件仍可正常加载；只有运行期实际调用到该未解析函数时，才会记录符号信息并抛出 UnresolvedSymbolException。',
+    },
+    'BindOptions::strict': {
+      type: 'bool',
+      default: 'false',
+      description: '严格模式开关；设为 true 时只要存在任意未解析符号，bindModule 会直接返回失败 Error。',
+    },
+  }}
+/>
+
+### `UnresolvedSymbolException` 与 `AdapterBuilder`
+
+<TypeTable
+  type={{
+    UnresolvedSymbolException: {
+      type: 'class final : public Exception',
+      description: '运行期调用未解析符号的诊断占位函数时抛出的异常类。\n提供 moduleName()、symbol() 与 demangled() 成员函数，均返回 std::string_view。',
+    },
+    AdapterBuilder: {
+      type: 'using AdapterBuilder = auto (*)(void* targetAddress) noexcept -> void*',
+      description: '中转函数构造器指针类型：接收宿主真实目标符号地址 targetAddress，绑定并返回符合旧签名的中转函数入口地址。',
+    },
+  }}
+/>
+
+## 符号解析、注册与模块重绑定函数
+
+<TypeTable
+  type={{
+    initialize: {
+      type: 'void initialize()',
+      description: '初始化宿主导出符号索引，并加载内建的跨版本 V8 与 Node.js 别名及中转规则（重复调用安全）。',
+    },
+    refreshExports: {
+      type: 'void refreshExports()',
+      description: '重新扫描进程内新加载模块的导出表以刷新符号索引。',
+    },
+    lookup: {
+      type: 'ResolutionResult lookup(std::string_view symbol)',
+      description: '按修饰符号名或规范化 C++ 函数签名查找符号，依次尝试直接命中、等价别名与已注册中转函数。',
+      parameters: [
+        { name: 'symbol', description: 'MSVC 或 Itanium 修饰符号名，或规范化后的函数签名字符串。' },
+      ],
+      returns: '包含最终地址、命中类别与实际匹配符号名的 ResolutionResult。',
+    },
+    'resolve / resolve<FnPtr>': {
+      type: 'void* resolve(std::string_view symbol) / template <typename FnPtr> requires std::is_pointer_v<FnPtr> FnPtr resolve(std::string_view symbol)',
+      description: '解析指定符号并返回原始地址 void*，或转换为目标指针类型 FnPtr。',
+      parameters: [
+        { name: 'symbol', description: '修饰符号名或规范化函数签名。' },
+      ],
+      returns: '解析后的指针；未找到时返回 nullptr。',
+    },
+    registerAlias: {
+      type: 'void registerAlias(std::span<const std::string_view> equivalentSymbols) / void registerAlias(std::initializer_list<std::string_view> equivalentSymbols)',
+      description: '注册一组二进制调用约定与语义等价的符号（修饰名或规范化签名）。\n只要宿主导出表中存在组内任意一个符号，组内其余符号都能解析到该地址。',
+      parameters: [
+        { name: 'equivalentSymbols', description: '两个或更多等价符号字符串列表。' },
+      ],
+    },
+    registerAdapter: {
+      type: 'void registerAdapter(std::string_view fromSymbol, std::string_view toSymbol, AdapterBuilder builder)',
+      description: '注册单向 ABI 签名转换规则。\n当插件请求 fromSymbol 而宿主仅导出 toSymbol 时，会调用 builder(toAddress) 生成中转函数入口并完成绑定。',
+      parameters: [
+        { name: 'fromSymbol', description: '插件期望的符号名或规范化签名（如 "v8::External::New(v8::Isolate*, void*)"）。' },
+        { name: 'toSymbol', description: '宿主实际导出的符号名或规范化签名（如 "v8::External::New(v8::Isolate*, void*, uint16_t)"）。' },
+        { name: 'builder', description: '中转函数构造器指针（通常由 makeStaticAdapter 或 makeMemberAdapter 生成）。' },
+      ],
+    },
+    demangle: {
+      type: 'std::string demangle(std::string_view symbol)',
+      description: '将 MSVC 或 Itanium C++ ABI 修饰符号反修饰为可读函数签名（无法反修饰时返回原字符串）。',
+      parameters: [
+        { name: 'symbol', description: '修饰符号名。' },
+      ],
+      returns: '反修饰后的可读字符串。',
+    },
+    canonicalize: {
+      type: 'std::string canonicalize(std::string_view symbolOrSignature)',
+      description: '反修饰并规范化 C++ 函数签名（统一 std::__Cr 与 std::__1 等内联 ABI 命名空间、指针空格格式与调用约定关键字），用于跨编译器签名比对。',
+      parameters: [
+        { name: 'symbolOrSignature', description: '原始修饰名或已反修饰的 C++ 签名。' },
+      ],
+      returns: '规范化签名字符串。',
+    },
+    bindModule: {
+      type: 'Expected<BindReport> bindModule(ModuleHandle module, const BindOptions& options = {})',
+      description: '扫描指定模块句柄的延迟导入表（Windows）或动态重定位表（Linux），将未绑定符号重绑定到宿主导出地址、别名、中转函数或诊断占位函数。\n插件主模块已由框架自动绑定；如果插件通过 DynamicLibrary 自行加载了其他依赖库，可对其手动调用此函数。',
+      parameters: [
+        { name: 'module', description: '目标动态库的原生 ModuleHandle。' },
+        { name: 'options', description: '模块标签、诊断占位函数与严格模式配置。' },
+      ],
+      returns: '成功返回 BindReport 统计报告；严格模式下存在未解析项或模块无效时返回 Error。',
+    },
+    verifyIsolateAbi: {
+      type: 'Expected<void> verifyIsolateAbi(v8::Isolate* isolate)',
+      description: '校验运行期 v8::Isolate 实例的关键内部偏移是否与编译期 V8 头文件一致。',
+      parameters: [
+        { name: 'isolate', description: '当前活跃的 v8::Isolate 指针。' },
+      ],
+      returns: '校验通过返回空 Expected<void>；偏移不兼容时返回 Error。',
+    },
+  }}
+/>
+
+## 编译期中转函数生成器（`Shim/Thunk.hpp`）
+
+`Thunk.hpp` 在 `CloverNT::Shim` 命名空间下提供两个 `consteval` 中转函数生成器，无需手写汇编即可生成 `AdapterBuilder`。
+
+它们会自动处理自由函数、静态成员函数与非静态成员函数的调用约定差异，包括 Windows MSVC `__single_inheritance` 成员函数 ABI、结构体按值返回的隐藏返回指针顺序，以及 Linux Itanium 成员函数指针布局。
+
+<TypeTable
+  type={{
+    'makeStaticAdapter<FromSig, ToSig, Adapter>()': {
+      type: 'template <typename FromSig, typename ToSig, auto Adapter> consteval AdapterBuilder makeStaticAdapter() noexcept',
+      description: '为自由函数或静态成员函数生成中转函数构造器。\nFromSig 与 ToSig 均为普通函数签名 R(Args...)；非类型模板参数 Adapter 的调用签名为 (ToR (*target)(ToArgs...), FromArgs... args) -> FromR。',
+      returns: '可直接传给 registerAdapter 第三个参数的 AdapterBuilder。',
+    },
+    'makeMemberAdapter<FromMemberSig, ToMemberSig, Adapter>()': {
+      type: 'template <typename FromMemberSig, typename ToMemberSig, auto Adapter> consteval AdapterBuilder makeMemberAdapter() noexcept',
+      description: '为 C++ 非静态成员函数生成跨版本中转函数构造器。\nFromMemberSig 与 ToMemberSig 为不含类名的成员签名 R(Args...) 或 R(Args...) const；Adapter 的调用签名为 (auto boundTarget, void* self, FromArgs... args) -> FromR，其中调用 boundTarget(toArgs...) 即在当前 this 实例上按正确的成员函数 ABI 调用目标方法。',
+      returns: '可直接传给 registerAdapter 第三个参数的 AdapterBuilder。',
+    },
+  }}
+/>
+
+```cpp title="注册静态方法与成员方法的跨版本参数转换规则"
+#include <CloverNT/API/Shim/Shim.hpp>
+#include <CloverNT/API/Shim/Thunk.hpp>
+
+void registerCustomV8Shims() {
+    using CloverNT::Shim::makeMemberAdapter;
+    using CloverNT::Shim::makeStaticAdapter;
+    using CloverNT::Shim::registerAdapter;
+
+    // 1. 静态方法末尾新增参数补全：External::New(Isolate*, void*) -> External::New(Isolate*, void*, uint16_t)
+    registerAdapter(
+        "v8::External::New(v8::Isolate*, void*)",
+        "v8::External::New(v8::Isolate*, void*, uint16_t)",
+        makeStaticAdapter<
+            v8::Local<v8::External>(v8::Isolate*, void*),
+            v8::Local<v8::External>(v8::Isolate*, void*, std::uint16_t),
+            [](auto target, v8::Isolate* isolate, void* value) -> v8::Local<v8::External> {
+                return target(isolate, value, std::uint16_t{0});
+            }>());
+
+    // 2. const 成员方法末尾新增参数补全：External::Value() const -> External::Value(uint16_t) const
+    registerAdapter(
+        "v8::External::Value() const",
+        "v8::External::Value(uint16_t) const",
+        makeMemberAdapter<
+            void*() const,
+            void*(std::uint16_t) const,
+            [](auto target, void* /*self*/) -> void* {
+                return target(std::uint16_t{0});
+            }>());
+}
+```

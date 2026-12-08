@@ -1,0 +1,25 @@
+{
+  "root": true,
+  "title": "NT 业务 API",
+  "description": "QQNT 业务接口与事件",
+  "icon": "MessageSquareCode",
+  "pages": [
+    "index",
+    "segments",
+    "---账号与消息---",
+    "auth",
+    "msg",
+    "file",
+    "---群组与联系人---",
+    "group",
+    "user",
+    "session",
+    "---装扮与扩展---",
+    "vas",
+    "content",
+    "transfer",
+    "guild",
+    "system",
+    "events"
+  ]
+}

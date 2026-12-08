@@ -8,6 +8,8 @@ import {
   ViewOptionsPopover,
 } from 'fumadocs-ui/layouts/spacious/page';
 import { notFound } from 'next/navigation';
+import { ApiPageToolbar } from '@/components/api-page-toolbar';
+import { ApiPageProvider } from '@/components/api-reference-context';
 import { getMDXComponents } from '@/components/mdx';
 import type { Metadata } from 'next';
 import { createRelativeLink } from 'fumadocs-ui/mdx';
@@ -32,14 +34,17 @@ export default async function Page(props: PageProps<'/docs/[[...slug]]'>) {
           githubUrl={`https://github.com/${gitConfig.user}/${gitConfig.repo}/blob/${gitConfig.branch}/content/docs/${encodeURI(page.path)}`}
         />
       </div>
-      <DocsBody>
-        <MDX
-          components={getMDXComponents({
-            // this allows you to link to other pages with relative file paths
-            a: createRelativeLink(source, page),
-          })}
-        />
-      </DocsBody>
+      <ApiPageProvider slugs={page.slugs}>
+        <ApiPageToolbar />
+        <DocsBody>
+          <MDX
+            components={getMDXComponents({
+              // this allows you to link to other pages with relative file paths
+              a: createRelativeLink(source, page),
+            })}
+          />
+        </DocsBody>
+      </ApiPageProvider>
     </DocsPage>
   );
 }

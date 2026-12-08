@@ -1,0 +1,569 @@
+---
+title: 总览
+description: CloverNT JavaScript SDK 的导出项、内建模块与全局对象参考
+icon: Braces
+---
+
+`@clovernt/sdk` 提供 CloverCore JavaScript 插件的 TypeScript 类型定义、运行时全局代理、消息构建工具、主进程与渲染进程行为修改接口类型以及 CloverWire 二进制编解码器。
+
+JavaScript 插件的目录结构与配置方式见 [JavaScript 插件开发](/docs/core/plugins/javascript)。
+
+```ts title="引入"
+import { clovernt, cloverntRenderer, definePlugin } from '@clovernt/sdk';
+import { group, msg } from 'clover:nt';
+import { chat, dom, page, ui, webpack } from 'clover:renderer';
+import type { CloverContext, PluginDefinition } from '@clovernt/sdk';
+```
+
+`@clovernt/sdk` 由 CloverCore 从 `framework/` 构建，发布在 [clovernt-sdk](https://github.com/CloverNT/clovernt-sdk) 仓库。
+
+开发阶段可以通过 Git 依赖安装它来获得完整的类型补全。
+
+运行阶段 CloverCore 已经内置了同一份 `framework/sdk/`，插件不需要打包 SDK，直接 `import` 或 `require` 即可。
+
+除顶层 `@clovernt/sdk` 外，插件也可以导入 `clover:*` 内建模块，或按子路径导入（包括 `@clovernt/sdk/nt`、`@clovernt/sdk/msg`、`@clovernt/sdk/events`、`@clovernt/sdk/plugin`、`@clovernt/sdk/runtime`、`@clovernt/sdk/manifest` 与 `@clovernt/sdk/builtins/*`）。
+
+SDK 在运行时导出的值包括：
+
+- 全局运行时代理：`clovernt`、`cloverntRenderer`
+- 插件入口与事件优先级：`definePlugin`、`EventPriority`
+- QQNT 业务客户端与消息构建器：`nt`、`seg`、`MessageBuilder`、`Peers`、`ChatType`（详见 [NT 业务 API](/docs/nt-api)）
+- CloverWire 二进制编解码器：`Wire`、`encodeWire`、`decodeWire`、`encodeWireArgs`、`decodeWireArgs`、`encodeWireVoid`、`encodeWireError`、`fnv1a64`、`WireWriter`、`WireReader`、`WireError`、`WireErrorCode`、`WireFlags`
+
+## `clover:*` 内建模块
+
+CloverCore 运行时原生注册的内建模块如下。
+
+<TypeTable
+  type={{
+    'clover:core': {
+      type: '主进程、无头宿主、preload、渲染进程 ESM',
+      description: '具名导出 clovernt 与 cloverntRenderer，默认导出 clovernt。',
+    },
+    'clover:nt': {
+      type: '主进程、无头宿主、preload',
+      description: '具名导出 nt 的全部 23 个业务子服务（auth、ticket、msg、richMedia、group、friend、file、user、onlineStatus、recent、avatar、emoji、search、collection、album、fileAssistant、flashTransfer、setting、storage、robot、guild、vas、system）以及 isReady、invokeKernel、callWrapperService，默认导出 nt。\n各服务的详细接口见 NT 业务 API。',
+      typeDescriptionLink: '/docs/nt-api',
+    },
+    'clover:events': {
+      type: '主进程、无头宿主、preload',
+      description: '具名导出 events、on、once、monitor、off、emit、EventPriority，默认导出 events。',
+      typeDescriptionLink: '/docs/js-api/events',
+    },
+    'clover:bridge': {
+      type: '主进程、无头宿主、preload',
+      description: '具名导出 bridge、expose、unexpose、has、get、handle、unhandle、call、callSync、callWire、callWireSync、createStream、pushStream、closeStream、subscribe、unsubscribe、sharedMemory、peer，默认导出 bridge。',
+      typeDescriptionLink: '/docs/js-api/bridge',
+    },
+    'clover:packet': {
+      type: '主进程、无头宿主',
+      description: '具名导出 packet、ready、guardAvailable、lockedFamilies、packetLocked、credentialLocked、patchGuardState、patchGuardActive、patchGuardEnabledNext、patchGuardRestartPending、credential、send、call、receive、receiveSeq，默认导出 packet。',
+      typeDescriptionLink: '/docs/js-api/packet',
+    },
+    'clover:storage': {
+      type: '主进程、无头宿主',
+      description: '具名导出 storage(pluginName?) 与 config(defaults?)、config(pluginName, defaults?)，默认导出 { storage, config }。',
+      typeDescriptionLink: '/docs/js-api/storage',
+    },
+    'clover:renderer': {
+      type: '渲染进程 ESM、preload',
+      description: '具名导出 ui、runtime、fonts、bridge、page、dom、webpack、stores、vue、chat、log、invoke、send、on、cloverntRenderer，默认导出 cloverntRenderer。',
+      typeDescriptionLink: '/docs/js-api/hooks',
+    },
+  }}
+/>
+
+<Callout type="info" title="资源自动关联与释放">
+  - 在主进程与无头宿主中，插件模块直接调用 `clover:events`、`clover:bridge`、`clover:storage` 或 `clovernt.ipc`、`clovernt.windows` 时，运行时会根据当前模块加载作用域与 V8 调用栈自动识别所属插件（或 `mixed` 插件下的子插件），并在插件卸载时一并清理。
+  - 在渲染进程 ESM `rendererEntry` 中，模块初始化及 `onLoad` 期间通过 `clover:renderer`（`page`、`dom`、`webpack`、`stores`、`vue`、`chat`、`ui.registerSettingsPage`、`on`）注册的所有钩子、样式和设置页同样自动绑定到当前插件，支持无刷新热卸载与热重载。
+</Callout>
+
+## 运行上下文与全局对象
+
+`clovernt` 与 `cloverntRenderer` 是转发到 `globalThis.clovernt` 的惰性 `Proxy`，类型分别对应 `MainCloverApi` 与 `RendererCloverApi`。
+
+联合类型 `CloverApi` 定义为 `MainCloverApi | RendererCloverApi`。
+
+导入模块时不会立即读取 `globalThis.clovernt`，只有实际访问属性时才会解析全局对象。
+
+<Callout type="warn">
+  如果在缺少 CloverCore 运行时的环境（如独立单元测试或非 `app://.` 页面）中读取属性，会抛出 ``Error("@clovernt/sdk: the CloverNT runtime is not available (the `clovernt` global is missing)")``。
+
+  编写独立单元测试时，需要自行在 `globalThis.clovernt` 上挂载模拟对象。
+</Callout>
+
+不同执行上下文中可用的全局接口如下。
+
+<TypeTable
+  type={{
+    '主进程、无头宿主': {
+      type: 'MainCloverApi（clovernt）',
+      description: '完整的后端运行时接口，包含运行环境信息 env、业务客户端 nt、NT IPC 拦截 ipc、窗口管理 windows、配置与键值存储 config 和 storage、事件总线 events、跨语言通信 bridge、底层网络包 packet、事件循环辅助 deasync、日志器 log 与插件管理方法。\n桌面模式与无头模式通用。',
+    },
+    preload: {
+      type: 'Pick<RendererCloverApi, "log" | "invoke" | "send" | "on">',
+      description: '隔离上下文中的基础 IPC 接口，包含 log、invoke、send、on 四个方法。\n仅在来源为 app://. 的 QQ 自身页面中提供。',
+    },
+    '渲染进程（main world）': {
+      type: 'RendererCloverApi（cloverntRenderer）',
+      description: '在 preload 四个方法之上增加 page、dom、webpack、stores、vue、chat、ui、runtime、fonts 与 bridge。\n仅在来源为 app://. 的顶层页面中提供；内置浏览器打开的外部网页、频道 webview 与子 frame 中均不注入。',
+    },
+  }}
+/>
+
+## `MainCloverApi`
+
+主进程与无头宿主的全局运行时对象接口。
+
+### 只读属性
+
+<TypeTable
+  type={{
+    version: {
+      type: 'readonly string',
+      description: 'CloverCore 版本号。',
+    },
+    loaderVersion: {
+      type: 'readonly string',
+      description: '底层加载器（CloverLoader 或无头宿主）版本号。',
+    },
+    qqVersion: {
+      type: 'readonly string',
+      description: '当前宿主 QQNT 版本号。',
+    },
+    coreDir: {
+      type: 'readonly string',
+      description: 'CloverCore 所在目录的绝对路径。',
+    },
+    pluginsDir: {
+      type: 'readonly string',
+      description: '插件根目录（plugins/）的绝对路径。',
+    },
+    env: {
+      type: 'readonly HostEnvironment',
+      description: '宿主运行环境信息，包含运行模式、平台架构、组件版本与各目录路径。',
+      typeDescriptionLink: '/docs/js-api/storage',
+    },
+    plugins: {
+      type: 'readonly PluginListing[]',
+      description: '当前已登记或已加载的 JavaScript 插件入口列表。\n每次读取都会返回最新状态，不含纯 native 插件或外部加载器管理的插件。',
+    },
+    deasync: {
+      type: 'readonly Deasync',
+      description: '在主线程事件循环中同步等待条件或 Promise 的辅助工具。',
+    },
+    events: {
+      type: 'readonly CloverEvents',
+      description: '跨语言事件总线接口，自动关联到当前调用方所属插件。',
+      typeDescriptionLink: '/docs/js-api/events',
+    },
+    bridge: {
+      type: 'readonly Bridge',
+      description: '跨语言通信（Bridge）接口，自动关联到当前调用方所属插件。',
+      typeDescriptionLink: '/docs/js-api/bridge',
+    },
+    packet: {
+      type: 'readonly PacketApi',
+      description: '底层 SSO 网络包收发与安全锁状态查询接口。',
+      typeDescriptionLink: '/docs/js-api/packet',
+    },
+    nt: {
+      type: 'readonly NtClientApi',
+      description: 'QQNT 业务客户端，包含全部 23 个业务子服务与通用内核调用方法。',
+      typeDescriptionLink: '/docs/nt-api',
+    },
+    ipc: {
+      type: 'readonly CloverIpcApi',
+      description: 'QQNT 内部业务 IPC 请求拦截与内核下行推送拦截接口，自动关联到当前调用方所属插件（无头模式下为空操作）。',
+      typeDescriptionLink: '/docs/js-api/ipc-windows',
+    },
+    windows: {
+      type: 'readonly CloverWindowsApi',
+      description: 'Electron 窗口列表查询、按类别刷新、创建前参数修改与创建追踪接口，自动关联到当前调用方所属插件（无头模式下为空操作）。',
+      typeDescriptionLink: '/docs/js-api/ipc-windows',
+    },
+  }}
+/>
+
+### 方法
+
+<TypeTable
+  type={{
+    'log(scope)': {
+      type: '(scope: string) => CloverLogger',
+      description: '获取带指定标题的日志器。',
+      parameters: [
+        { name: 'scope', description: '日志中显示的分类标题，通常传插件名。' },
+      ],
+      returns: '对应的日志器实例；主进程中实际返回支持级别与文件控制的完整 Logger 对象。',
+    },
+    'storage(pluginName?)': {
+      type: '(pluginName?: string) => PluginStorage',
+      description: '获取指定插件的持久化 JSON 键值存储句柄。',
+      parameters: [
+        { name: 'pluginName', description: '目标插件名；省略时根据调用方自动识别所属插件。' },
+      ],
+      returns: '对应插件的 PluginStorage 实例。',
+    },
+    'config(defaults?) / config(pluginName, defaults?)': {
+      type: '<T>(pluginName?: string, defaults?: T) => TypedPluginConfig<T>',
+      description: '获取指定插件的 JSON 配置文件读写句柄。\n传入 defaults 时，会自动为磁盘配置文件中缺失的字段补上默认值。',
+      parameters: [
+        { name: 'pluginName', description: '目标插件名；第一个参数直接传默认值对象或省略时，自动识别当前所属插件。' },
+        { name: 'defaults', description: '默认配置对象。' },
+      ],
+      returns: '带泛型类型约束的 TypedPluginConfig<T> 实例。',
+    },
+    'loadPlugin(name)': {
+      type: '(name: string) => boolean',
+      description: '在运行时加载指定插件（不会自动删除插件目录下的 .disabled 禁用标记；若插件已被持久化禁用，请使用 enablePlugin）。',
+      parameters: [
+        { name: 'name', description: '插件名，或带类型前缀的限定名（如 "Greeting" 或 "cloverjs:Greeting"）。' },
+      ],
+      returns: '加载成功返回 true；失败返回 false 并将原因写入错误日志。',
+    },
+    'unloadPlugin(name)': {
+      type: '(name: string) => boolean',
+      description: '在运行时临时卸载指定插件（不写入 .disabled 文件，下次启动仍会按默认规则加载）。\n不支持热卸载或仍被其他已加载插件依赖时会返回 false。',
+      parameters: [
+        { name: 'name', description: '插件名或带类型前缀的限定名。' },
+      ],
+      returns: '卸载成功返回 true，失败返回 false。',
+    },
+    'reloadPlugin(name)': {
+      type: '(name: string) => boolean',
+      description: '热重载指定插件（先卸载再重新加载）。\n目标插件必须满足可热卸载条件。',
+      parameters: [
+        { name: 'name', description: '插件名或带类型前缀的限定名。' },
+      ],
+      returns: '重载成功返回 true，失败返回 false。',
+    },
+    'enablePlugin(name)': {
+      type: '(name: string) => boolean',
+      description: '移除指定插件目录下的 .disabled 持久化禁用标记并立即加载该插件（若当前已加载则仅确保移除禁用标记）。',
+      parameters: [
+        { name: 'name', description: '插件名或带类型前缀的限定名。' },
+      ],
+      returns: '启用并加载成功返回 true，否则返回 false。',
+    },
+    'disablePlugin(name)': {
+      type: '(name: string) => boolean',
+      description: '在指定插件目录下创建 .disabled 持久化禁用标记，使后续启动与 rescan 跳过该插件。\n若插件当前已加载且支持热卸载，会一并卸载；若插件已加载但属于不支持热卸载的常驻原生插件，同样会写入 .disabled 并返回 true，于下次重启宿主后生效。',
+      parameters: [
+        { name: 'name', description: '插件名或带类型前缀的限定名。' },
+      ],
+      returns: '成功写入禁用标记（并在可热卸载时完成卸载）返回 true，否则返回 false。',
+    },
+    'isPluginDisabled(name)': {
+      type: '(name: string) => boolean',
+      description: '查询指定插件目录下是否存在 .disabled 持久化禁用标记。',
+      parameters: [
+        { name: 'name', description: '插件名或带类型前缀的限定名。' },
+      ],
+      returns: '存在 .disabled 标记时返回 true，否则返回 false。',
+    },
+    'rescan()': {
+      type: '() => number',
+      description: '重新扫描插件根目录以发现新增插件。\n带有 .disabled 标记的插件只更新发现状态，不会自动加载；未禁用的新增外部加载器插件会排队自动加载，native、js、mixed 新增插件需再调用 loadPlugin 或 enablePlugin 加载。',
+      returns: '自动排队加载的外部加载器插件数量；扫描失败返回 0。',
+    },
+    'registerLoader(config)': {
+      type: '(config: CloverPluginLoaderConfig) => boolean',
+      description: '注册自定义插件类型加载器。\n如果同时提供 loadUnit 与 unloadUnit，还可以作为 mixed 插件的子插件加载器。',
+      parameters: [
+        { name: 'config', description: '加载器配置对象 CloverPluginLoaderConfig，包含类型标识 id 及各生命周期回调。' },
+      ],
+      returns: '注册成功返回 true；id 为空或已被占用时返回 false。',
+    },
+    'unregisterLoader(id)': {
+      type: '(id: string) => boolean',
+      description: '按类型标识注销自定义插件加载器。',
+      parameters: [
+        { name: 'id', description: '注册加载器时填写的类型标识。' },
+      ],
+      returns: '注销成功返回 true；加载器不存在或仍有已加载插件实例时返回 false。',
+    },
+  }}
+/>
+
+### `Deasync`
+
+主线程事件循环同步等待工具。
+
+<TypeTable
+  type={{
+    'loopWhile(predicate)': {
+      type: '(predicate: () => boolean) => void',
+      description: '持续驱动 Node.js 事件循环，直到条件函数返回 false。',
+      parameters: [
+        { name: 'predicate', description: '每轮事件循环后检查的条件函数，返回 true 时继续循环。' },
+      ],
+      returns: '无返回值。',
+    },
+    'await(promise)': {
+      type: '<T>(promise: PromiseLike<T>) => T',
+      description: '同步驱动事件循环等待 Promise 完成。\n如果 Promise 被拒绝，会同步抛出拒绝原因。',
+      parameters: [
+        { name: 'promise', description: '要等待的 Promise 或 Thenable 对象。' },
+      ],
+      returns: 'Promise 完成后的结果值。',
+    },
+  }}
+/>
+
+<Callout type="warn">
+  `deasync` 等待期间，主线程事件循环仍在继续运行，其他定时器、事件回调和 IPC 请求会在此期间重入执行并可能修改共享状态。
+
+  能用 `async` 与 `await` 解决的场景，不要使用 `deasync`。
+</Callout>
+
+### 插件列表与自定义加载器类型
+
+`PluginListing` 表示 `clovernt.plugins`（及 `ctx.plugins`）中的单个 JS 插件入口信息。
+
+<TypeTable
+  type={{
+    name: { type: 'readonly string', description: '插件名称。' },
+    main: { type: 'readonly string | undefined', description: '主进程入口（对应 clover.json 中的 entry）解析后的绝对路径；未配置时为 undefined。' },
+    preload: { type: 'readonly string | undefined', description: '预加载入口（对应 clover.json 中的 preloadEntry）解析后的绝对路径；未配置时为 undefined。' },
+    renderer: { type: 'readonly string | undefined', description: '渲染进程入口（对应 clover.json 中的 rendererEntry）解析后的绝对路径；未配置时为 undefined。' },
+  }}
+/>
+
+`PluginScan` 表示底层插件管理器扫描插件目录得到的单个已发现插件摘要（含未启用及已禁用插件）。
+
+<TypeTable
+  type={{
+    name: { type: 'readonly string', description: '带类别前缀的插件限定名（如 "cloverjs:Greeting"）。' },
+    type: { type: 'readonly string', description: '插件扫描类别标识。' },
+    version: { type: 'readonly string | undefined', description: '清单声明的版本号。' },
+    author: { type: 'readonly string | undefined', description: '清单声明的作者名称。' },
+    description: { type: 'readonly string | undefined', description: '清单声明的插件描述。' },
+    passive: { type: 'readonly boolean', description: '是否为被动加载插件。' },
+    loaded: { type: 'readonly boolean', description: '当前是否处于已加载状态。' },
+    disabled: { type: 'readonly boolean', description: '插件目录下是否存在 .disabled 持久化禁用标记。' },
+    unloadable: { type: 'readonly boolean', description: '当前插件是否支持运行时热卸载。' },
+    builtin: { type: 'readonly boolean', description: '是否为内建核心项（如 CloverCore）。' },
+  }}
+/>
+
+`CloverPluginLoaderConfig` 表示传给 `clovernt.registerLoader` 的加载器配置，各生命周期回调返回 `CloverPluginLifecycleResult`（`{ ok: boolean; error?: string }`）。
+
+<TypeTable
+  type={{
+    id: { type: 'string', description: '自定义插件类型标识，对应 clover.json 中的 type 字段。' },
+    load: { type: '(name: string) => CloverPluginLifecycleResult', description: '加载独立插件时调用，返回 { ok: boolean; error?: string }。' },
+    unload: { type: '(name: string) => CloverPluginLifecycleResult', description: '卸载独立插件时调用，返回 { ok: boolean; error?: string }。' },
+    reload: { type: '(name: string) => CloverPluginLifecycleResult', description: '重载独立插件时调用，返回 { ok: boolean; error?: string }。' },
+    loadUnit: { type: '((unit: CloverPluginUnitDescriptor) => CloverPluginLifecycleResult) | undefined', description: '可选。加载 mixed 插件中属于该类型的子插件时调用。' },
+    unloadUnit: { type: '((unit: CloverPluginUnitDescriptor) => CloverPluginLifecycleResult) | undefined', description: '可选。卸载 mixed 插件中属于该类型的子插件时调用。' },
+    reloadUnit: { type: '((unit: CloverPluginUnitDescriptor) => CloverPluginLifecycleResult) | undefined', description: '可选。重载 mixed 插件中属于该类型的子插件时调用。' },
+  }}
+/>
+
+`CloverPluginUnitDescriptor` 描述 `mixed` 混合插件中的一个子插件条目。
+
+<TypeTable
+  type={{
+    pluginName: { type: 'readonly string', description: '所属顶层插件名称。' },
+    unitId: { type: 'readonly string', description: '子插件标识。' },
+    ownerKey: { type: 'readonly string', description: '运行时所属插件标识（格式为 "<pluginName>#<unitId>"）。' },
+    type: { type: 'readonly string', description: '子插件类型标识。' },
+    directory: { type: 'readonly string', description: '插件目录绝对路径。' },
+    entry: { type: 'readonly string | undefined', description: '子插件主入口路径；未配置时为 undefined。' },
+    preloadEntry: { type: 'readonly string | undefined', description: '子插件 preload 入口路径；未配置时为 undefined。' },
+    rendererEntry: { type: 'readonly string | undefined', description: '子插件渲染进程入口路径；未配置时为 undefined。' },
+    platform: { type: 'readonly string | undefined', description: '平台过滤条件（如 "windows"、"linux"、"any"）。' },
+    extraInfo: { type: 'readonly Record<string, string>', description: '清单中声明的附加键值属性。' },
+  }}
+/>
+
+## `RendererCloverApi`
+
+渲染进程顶层页面（`cloverntRenderer` / `window.clovernt`）与 `preload` 脚本中的运行时对象接口。
+
+`log`、`invoke`、`send`、`on` 在顶层页面与 `preload` 中均可调用；其余前端行为修改与界面管理命名空间仅在顶层页面（main world）中可用。
+
+<TypeTable
+  type={{
+    page: {
+      type: 'readonly CloverPageApi',
+      description: '仅顶层页面可用。提供窗口语义类别识别、跳过 /blank 预热就绪等待与单页路由变化监听能力。',
+      typeDescriptionLink: '/docs/js-api/page-dom',
+    },
+    dom: {
+      type: 'readonly CloverDomApi',
+      description: '仅顶层页面可用。提供基于共享 MutationObserver 的选择器挂载观测与按窗口/路由自动启停的作用域样式注入能力。',
+      typeDescriptionLink: '/docs/js-api/page-dom',
+    },
+    webpack: {
+      type: 'readonly CloverWebpackApi',
+      description: '仅顶层页面可用。提供免模块 ID 的 Webpack 特征检索、可叠加导出槽位包装与原型链补丁能力。',
+      typeDescriptionLink: '/docs/js-api/hooks',
+    },
+    stores: {
+      type: 'readonly CloverStoresApi',
+      description: '仅顶层页面可用。自动发现并监听 QQNT Inversify 依赖注入服务与响应式业务 Store 单例。',
+      typeDescriptionLink: '/docs/js-api/hooks',
+    },
+    vue: {
+      type: 'readonly CloverVueApi',
+      description: '仅顶层页面可用。提供 Vue 3 应用监听、组件生命周期注入、DOM 反查组件实例与批量强制重绘能力。',
+      typeDescriptionLink: '/docs/js-api/hooks',
+    },
+    chat: {
+      type: 'readonly CloverChatApi',
+      description: '仅顶层页面可用。提供聊天窗口虚拟列表消息气泡追踪、消息对象反查与原生右键菜单扩展能力。',
+      typeDescriptionLink: '/docs/js-api/hooks',
+    },
+    ui: {
+      type: 'readonly CloverUiApi',
+      description: '仅顶层页面可用。提供注册自定义设置页、主题化设置控件工厂（ui.components）、轻提示（ui.toast）、挂载设置面板与接管设置入口的能力。',
+      typeDescriptionLink: '/docs/js-api/settings',
+    },
+    runtime: {
+      type: 'readonly CloverRuntimeApi',
+      description: '仅顶层页面可用。提供运行时版本信息查询与插件加载、卸载、重载、持久化启用与禁用能力。',
+      typeDescriptionLink: '/docs/js-api/runtime',
+    },
+    fonts: {
+      type: 'readonly CloverFontsApi',
+      description: '仅顶层页面可用。提供界面字体与等宽字体的读取、修改及系统字体查询能力。',
+      typeDescriptionLink: '/docs/js-api/fonts',
+    },
+    bridge: {
+      type: 'readonly CloverRendererBridgeApi',
+      description: '仅顶层页面可用。跨进程调用开放了 exposure: "renderer" 的主进程或 C++ Bridge RPC 端点，或订阅数据流。',
+      typeDescriptionLink: '/docs/js-api/bridge',
+    },
+    'log(scope)': {
+      type: '(scope: string) => CloverLogger',
+      description: '获取渲染进程日志器，通过 IPC 将日志发回主进程统一输出。',
+      parameters: [
+        { name: 'scope', description: '日志分类标题。' },
+      ],
+      returns: '包含 debug、info、warn、error、fatal 五个方法的 CloverLogger。',
+    },
+    'invoke(channel, ...args)': {
+      type: '(channel: string, ...args: unknown[]) => Promise<unknown>',
+      description: '向主进程发起异步 IPC 调用，对应 ipcRenderer.invoke，触发主进程通过 ctx.ipcMain.handle 注册的处理器。\n禁止访问 Electron 或 QQNT 内部私有通道，以及未公开的 clovernt:* 通道。',
+      parameters: [
+        { name: 'channel', description: 'IPC 通道名（1 到 256 个字符，不含控制字符）。' },
+        { name: '...args', description: '支持结构化克隆的请求参数。' },
+      ],
+      returns: '解析为主进程处理器返回值的 Promise。',
+    },
+    'send(channel, ...args)': {
+      type: '(channel: string, ...args: unknown[]) => void',
+      description: '向主进程单向发送 IPC 消息，对应 ipcRenderer.send，触发主进程通过 ctx.ipcMain.on 注册的监听器。',
+      parameters: [
+        { name: 'channel', description: 'IPC 通道名。' },
+        { name: '...args', description: '支持结构化克隆的消息参数。' },
+      ],
+      returns: '无返回值。',
+    },
+    'on(channel, listener)': {
+      type: '(channel: string, listener: (...args: unknown[]) => void) => Cleanup',
+      description: '监听主进程发往当前页面的 IPC 消息，对应 ipcRenderer.on（回调参数已去掉原生 IpcRendererEvent）。\n在 ESM rendererEntry 执行期间注册的监听器会在插件热卸载时自动解绑。',
+      parameters: [
+        { name: 'channel', description: 'IPC 通道名。' },
+        { name: 'listener', description: '接收消息数据的回调函数。' },
+      ],
+      returns: '用于取消监听的函数 Cleanup。',
+    },
+  }}
+/>
+
+## `CloverLogger`
+
+主进程、无头宿主、`preload` 与渲染进程通用的基础日志器接口。
+
+日志输出位置与级别过滤规则见 [日志输出](/docs/core/guides/logging)。
+
+<TypeTable
+  type={{
+    'debug(message)': {
+      type: '(message: string) => void',
+      description: '输出 Debug（0）级别日志。',
+      parameters: [{ name: 'message', description: '日志内容。' }],
+      returns: '无返回值。',
+    },
+    'info(message)': {
+      type: '(message: string) => void',
+      description: '输出 Info（1）级别日志。',
+      parameters: [{ name: 'message', description: '日志内容。' }],
+      returns: '无返回值。',
+    },
+    'warn(message)': {
+      type: '(message: string) => void',
+      description: '输出 Warning（2）级别日志。',
+      parameters: [{ name: 'message', description: '日志内容。' }],
+      returns: '无返回值。',
+    },
+    'error(message)': {
+      type: '(message: string) => void',
+      description: '输出 Error（3）级别日志。',
+      parameters: [{ name: 'message', description: '日志内容。' }],
+      returns: '无返回值。',
+    },
+    'fatal(message)': {
+      type: '(message: string) => void',
+      description: '输出 Fatal（4）级别日志。',
+      parameters: [{ name: 'message', description: '日志内容。' }],
+      returns: '无返回值。',
+    },
+  }}
+/>
+
+在主进程与无头宿主中，`ctx.logger` 和 `clovernt.log(scope)` 对应 C++ 的 `Logger` 实例。
+
+除了上面五个基础方法外，主进程日志器还支持 `log(level, message)`、`setTitle(title)`、`setMinLevel(level)`、`setOutputConsole(enabled)`、`setOutputColor(enabled)`、`setLogFile(filePath)`、`title()`、`minLevel()`、`shouldLog(level)` 与 `flush()`。
+
+用到日志级别的参数直接传数字：`Debug = 0`、`Info = 1`、`Warning = 2`、`Error = 3`、`Fatal = 4`。
+
+## 插件入口（`definePlugin`）
+
+主进程与无头宿主的插件入口辅助函数与类型定义。完整的 `ctx` 属性和方法见 [插件上下文](/docs/js-api/context)。
+
+<TypeTable
+  type={{
+    'definePlugin(plugin)': {
+      type: '<T extends PluginDefinition>(plugin: T) => T',
+      description: '声明插件入口并为 ctx 提供完整的 TypeScript 类型推导，运行时原样返回传入的定义。',
+      parameters: [
+        { name: 'plugin', description: '对象形式（PluginHooks）或函数形式（PluginSetup）的插件入口定义。' },
+      ],
+      returns: '原样返回 plugin。',
+    },
+    PluginHooks: {
+      type: '{ onLoad: (ctx: CloverContext) => unknown; onUnload?: () => unknown }',
+      description: '对象式插件入口，onLoad 与 onUnload 均支持同步函数和 async 函数。',
+    },
+    PluginSetup: {
+      type: '(ctx: CloverContext) => unknown | (() => unknown)',
+      description: '函数式插件入口；返回的函数（或 Promise 解析出的函数）会自动登记为卸载清理回调。',
+    },
+    PluginDefinition: {
+      type: 'PluginHooks | PluginSetup',
+      description: 'definePlugin 接受的插件入口联合类型。',
+    },
+  }}
+/>
+
+## 模块导航
+
+<Cards>
+  <Card title="插件上下文" href="/docs/js-api/context" description="definePlugin 入口与 CloverContext 生命周期托管方法。" />
+  <Card title="NT IPC 拦截与窗口管理" href="/docs/js-api/ipc-windows" description="ctx.ipc 业务命令与推送拦截，以及 ctx.windows 窗口参数修改与追踪。" />
+  <Card title="配置与数据存储" href="/docs/js-api/storage" description="PluginConfig、PluginStorage 与 HostEnvironment 运行环境信息。" />
+  <Card title="事件总线" href="/docs/js-api/events" description="跨语言事件订阅、拦截取消、内建事件与 CloverEventMap 类型扩展。" />
+  <Card title="跨语言通信 (Bridge)" href="/docs/js-api/bridge" description="对象暴露、RPC、有界数据流、共享内存与 CloverWire 二进制编解码。" />
+  <Card title="底层网络包" href="/docs/js-api/packet" description="SSO 网络包收发、登录凭据读取与安全锁状态查询。" />
+  <Card title="页面路由与 DOM" href="/docs/js-api/page-dom" description="page 窗口身份与路由监听，以及 dom 共享节点观测与作用域样式注入。" />
+  <Card title="前端模块与组件 Hook" href="/docs/js-api/hooks" description="webpack 零 ID 补丁、stores 服务发现、vue 组件生命周期与 chat 聊天消息/菜单扩展。" />
+  <Card title="自定义设置页与 UI 控件" href="/docs/js-api/settings" description="ui.registerSettingsPage、ui.toast 通知与 ui.components 主题化控件工厂。" />
+  <Card title="运行时与插件管理" href="/docs/js-api/runtime" description="在渲染进程读取运行时版本信息，启用、禁用、加载、停用与重载插件。" />
+  <Card title="字体设置" href="/docs/js-api/fonts" description="读取和修改应用到 QQ 所有窗口的界面字体与等宽字体。" />
+  <Card title="界面样式与主题" href="/docs/js-api/theming" description="设置面板 CSS 变量、类名约定、自定义容器挂载与设置入口接管。" />
+  <Card title="NT 业务 API" href="/docs/nt-api" description="ctx.nt 与 clover:nt 的全部 23 个 QQNT 业务服务、消息段与业务事件参考。" />
+</Cards>

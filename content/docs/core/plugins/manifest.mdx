@@ -1,36 +1,27 @@
 ---
-title: 清单文件
-description: 关于 clover.json
+title: clover.json 清单
+description: clover.json 字段规范、依赖关系与常见校验错误说明
 icon: Braces
-status: new
 ---
 
-按照约定，每个插件都需要一个名为clover.json的清单文件来描述自身。
+每个插件目录根部必须包含一份标准 JSON 格式的 `clover.json` 清单文件（不允许包含注释或末尾逗号）。
 
 ## 最小示例
 
-```jsonc title="clover.json"
+```json title="clover.json"
 {
-  "name": "MyPlugin", // 这个插件的名字
-  "type": "native",   // 插件的类型
-  "entry": "MyPlugin.dll" // 插件的入口点，由 type 字段对应的加载器约定
+  "name": "MyPlugin",
+  "type": "native",
+  "entry": "MyPlugin.dll"
 }
 ```
 
-## 清单的解析
+## 清单解析分工
 
-在最开始的时候，CloverLoader会加载并解析插件目录下的插件，并只挑选 `type` 为 `raw` 的插件进行加载。
+- **`raw` 类型**：由 CloverLoader 在进程启动早期直接解析并加载，读取 `main` 字段指向的动态库；CloverCore 扫描目录时会跳过所有 `raw` 插件。
+- **`native`、`js`、`mixed` 及自定义类型**：由 CloverCore 统一解析、校验依赖关系并按拓扑顺序加载。
 
-对于 `raw` 类型的插件，必须声明 `main` 字段，此字段指向的文件将会被加载。
-
-而对于 `native`、`js` 和 `mixed` 类型的插件，它们由 `CloverCore` 负责加载。
-
-CloverCore 的清单为编译期生成的:
-
-- `version` 由构建时版本决定
-- `main` 在 Windows 上是 `CloverCore.dll`，Linux 上是 `CloverCore.so`（没有 `lib` 前缀）。
-
-插件模板提供的设施内，清单文件的平台特异项也是编译期生成的。
+在官方 Native 插件模板中，源码目录下放置的是 `clover.json.in`，构建时由 CMake 根据目标平台自动填入 `@PLUGIN_PLATFORM@` 与 `@PLUGIN_ENTRY@` 并生成最终的 `clover.json`。
 
 ## 必填字段
 
@@ -39,82 +30,81 @@ CloverCore 的清单为编译期生成的:
     name: {
       type: 'string',
       required: true,
-      description: '插件名，必须和插件所在的目录名完全一致，大小写敏感，且不能包含 #、:、/、\\ 或控制字符。',
+      description: '插件唯一名称。\n必须与插件所在的目录名完全一致（区分大小写），且不能包含 #、:、/、\\ 或控制字符。',
     },
     type: {
       type: 'string',
       required: true,
-      description: '插件类型，native、js、mixed、raw 为内建类型。',
+      description: '插件类型标识。\n内建类型为 "native"、"js"、"mixed"、"raw"，也可填写已注册的自定义外部加载器 ID。',
     },
   }}
 />
 
-以上的字段均不可留空。
-
-对于`name`，字段名必须与当前清单文件所处的文件夹名字保持一致，否则插件不会被加载。
-
-对于`type`，类型如果非内建类型，需保证有注册了此类型的加载器并且在此插件之前被加载，否则也无法加载。
-
 ## 入口字段
 
-入口字段取决于加载器的类型，此处只讲解内建类型。
+内建插件类型的入口字段要求如下：
 
-对于内建类型，入口字段是否必填取决于 `type`：
-
-| type | `entry` | `preloadEntry` | `rendererEntry` | `plugins` |
+| `type` | `entry` | `preloadEntry` | `rendererEntry` | `plugins` |
 | --- | --- | --- | --- | --- |
-| `native` | 必填 | 不读取 | 不读取 | 禁止出现 |
-| `js` | 可选 | 可选 | 可选，**三个至少要有一个** | 禁止出现 |
-| `mixed` | **禁止顶层声明** | **禁止顶层声明** | **禁止顶层声明** | **必填（非空数组）** |
+| `native` | 必填 | 不读取 | 不读取 | 禁止声明 |
+| `js` | 可选 | 可选 | 可选（三项至少声明一项） | 禁止声明 |
+| `mixed` | 禁止顶层声明 | 禁止顶层声明 | 禁止顶层声明 | 必填（非空数组） |
 
 <TypeTable
   type={{
     entry: {
       type: 'string',
-      description: '入口文件，是插件目录为起点的相对路径。',
+      description: '相对于插件根目录的主入口文件路径（native 动态库路径，或 js 主进程与无头宿主入口脚本路径）。',
     },
     preloadEntry: {
       type: 'string',
-      description: '仅 js（或子单元）。在 Electron 的 preload 阶段执行',
+      description: '仅适用于 js 插件或子插件。\n在桌面 Electron 受信页面 preload 阶段执行的脚本相对路径。',
     },
     rendererEntry: {
       type: 'string',
-      description: '仅 js（或子单元）。在渲染进程的页面里执行',
+      description: '仅适用于 js 插件或子插件。\n在桌面 Electron 受信顶层页面主世界执行的脚本相对路径。',
     },
     plugins: {
       type: 'SubPluginSpec[]',
-      description: '仅 mixed 必填：非空子单元描述对象数组，详见下文「混合插件子单元（plugins）」',
+      description: '仅 mixed 类型必填，为非空子插件描述对象数组。',
     },
     main: {
       type: 'string',
-      description: '仅 raw，由 CloverLoader 读取',
+      description: '仅 raw 类型必填，由 CloverLoader 直接拼接到插件目录后加载。',
     },
   }}
 />
 
-`entry`、`preloadEntry`、`rendererEntry` 都不能是绝对路径，也不能指到插件目录之外，且目标必须是一个实际存在的**普通文件**（目录或特殊文件都会被拒绝）。`main` 由 CloverLoader 读取，它直接拼到插件目录后面去加载，不做这些检查。
+`entry`、`preloadEntry` 与 `rendererEntry` 都必须是插件目录内的相对路径，不能使用绝对路径或通过 `..` 指向插件目录之外，且目标必须是实际存在的普通文件。
 
-`native` 字段因为平台差异，故在两个平台上文件名不同（MyPlugin.dll 与 MyPlugin.so）。
+### 混合插件子插件（`plugins`）
 
-插件模板的做法是把清单写成 `clover.json.in`，构建器再由 CMake 把平台和文件名填进去，就不用手写两份了。
-
-### 混合插件子单元（`plugins`）
-
-当顶层 `"type": "mixed"` 时，必须通过非空数组 `"plugins"` 内联声明一个或多个子单元（不能在顶层写 `entry` / `preloadEntry` / `rendererEntry`）：
+当顶层 `"type": "mixed"` 时，必须通过非空数组 `"plugins"` 声明所有子插件，不能在顶层写 `entry`、`preloadEntry` 或 `rendererEntry`：
 
 ```json title="clover.json"
 {
   "name": "ExampleMixed",
   "type": "mixed",
   "version": "1.0.0",
+  "format": "esm",
   "plugins": [
     { "id": "core", "type": "native", "entry": "bin/ExampleCore.dll", "platform": "windows" },
-    { "id": "ui", "type": "js", "entry": "dist/main.cjs", "rendererEntry": "dist/renderer.js" }
+    { "id": "ui", "type": "js", "entry": "dist/main.js", "rendererEntry": "dist/renderer.js" }
   ]
 }
 ```
 
-每个子单元支持 `id`（可选，省略时按数组下标自动生成 `"unit0"`、`"unit1"`……，同一插件内不得重复）、`type`（必填，支持 `"native"`、`"js"` 或外部加载器 id，禁止嵌套 `"mixed"`）、`entry`、`preloadEntry`、`rendererEntry`、`platform`、`environments` 与 `extraInfo`。在无头模式（Headless）下，仅声明了 `preloadEntry` / `rendererEntry` 而未声明 `entry` 的纯前端 JS 子单元（或顶层 JS 插件）会被自动跳过，不影响其余后端单元加载。完整开发说明见[开发混合插件](/docs/core/plugins/mixed)。
+每个子插件对象支持以下字段：
+
+- `id`（可选，省略时按数组下标自动生成 `"unit0"`、`"unit1"` 等，同一插件内不得重复）
+- `type`（必填，支持 `"native"`、`"js"` 或外部加载器 ID，禁止嵌套 `"mixed"`）
+- `entry`、`preloadEntry`、`rendererEntry`
+- `format`（仅非 `native` 子插件可用，省略时继承顶层 `format`）
+- `platform`、`environments` 与 `extraInfo`
+
+在无头模式（Headless）下，仅声明了 `preloadEntry` 或 `rendererEntry` 而未声明 `entry` 的纯前端 JS 子插件（或顶层 JS 插件）会自动跳过，不影响其余后端子插件加载。
+
+详细开发说明见[混合插件开发](/docs/core/plugins/mixed)。
 
 ## 可选字段
 
@@ -122,184 +112,187 @@ CloverCore 的清单为编译期生成的:
   type={{
     version: {
       type: 'string',
-      description: '格式为 major.minor.patch 三段非负整数。',
+      description: '三段式非负整数版本号（major.minor.patch），不支持预发布后缀（如 -beta）。\n空字符串或 "*" 等同于未指定版本号。',
     },
-    author: { type: 'string' },
-    description: { type: 'string' },
+    author: {
+      type: 'string',
+      description: '插件作者名称。',
+    },
+    description: {
+      type: 'string',
+      description: '插件功能简介。',
+    },
     logo: {
       type: 'string',
-      description: 'CloverNT 设置里插件列表显示的图标，路径相对插件目录。支持 .png、.jpg / .jpeg、.webp，最大 256 KiB，规则见下文。缺失或无效不影响插件加载',
+      description: '设置界面插件列表中显示的图标文件相对路径。\n支持 .png、.jpg、.jpeg、.webp，最大 256 KiB；缺失或校验不通过时显示默认类型图标，不影响插件加载。',
+    },
+    format: {
+      type: '"esm" | "cjs"',
+      description: '模块格式声明，仅适用于 js、mixed（作为非 native 子插件的默认模块格式）或外部加载器插件，禁止在 native 插件或 native 子插件上声明。\n省略时按扩展名（.mjs 或 .cjs）、就近 package.json 的 type 字段或源码语法自动识别。',
     },
     platform: {
       type: '"windows" | "linux" | "any"',
-      description: '用来限定操作系统平台。省略、空字符串或 "any" 表示不限。',
+      description: '限定操作系统平台。\n省略、空字符串或 "any" 表示不限平台。',
     },
     environments: {
       type: 'string | string[]',
-      description: '限定宿主运行模式，取值可为 "desktop"、"headless"、"any" 或 "*"（支持单个字符串或字符串数组，混合插件子单元同样支持）。省略或空数组表示通用。',
+      description: '限定宿主运行模式，取值为 "desktop"、"headless"、"any" 或 "*"（支持字符串或字符串数组，混合插件子插件同样支持）。\n省略或空数组表示桌面模式与无头模式通用。',
     },
     passive: {
       type: 'boolean',
       default: 'false',
-      description: '被动插件。默认不会被加载，只有被别的插件依赖时才会加载',
+      description: '被动加载标志。\n设为 true 时默认不主动加载，仅在被其他已启用插件依赖时按需加载。',
     },
     extraInfo: {
-      type: 'object',
-      description: '自定义键值对，值必须是 string。',
+      type: 'Record<string, string>',
+      description: '自定义扩展键值对，所有值必须为字符串。\nC++ 插件可通过 manifest().extraInfo 读取。',
     },
   }}
 />
 
-`version` 字段不支持 -beta 等这样的后缀，空字符串或 "*" 等同于没写。这些版本号会用在依赖的版本比较和启动日志里。
+### `logo` 图标要求
 
-CloverCore 本身不读取 `extraInfo` ，插件可以通过 manifest().extraInfo 取，此字段的用处是定义一个扩展字段用来给其他插件使用。
-
-### logo
-
-`logo` 只给 [CloverNT 设置界面](/docs/core/getting-started/settings-ui)的插件列表用。例如把图片放在 `MyPlugin/assets/icon.png`：
+`logo` 字段用于在[设置界面](/docs/core/getting-started/settings-ui)的插件列表中显示自定义图标：
 
 ```json title="clover.json"
 {
   "name": "MyPlugin",
   "type": "js",
-  "entry": "main.cjs",
+  "entry": "main.js",
   "logo": "assets/icon.png"
 }
 ```
 
-图片要满足这些条件：
+图片文件需满足以下条件：
 
-- 格式是 PNG（`.png`）、JPEG（`.jpg`、`.jpeg`）或 WebP（`.webp`），扩展名不分大小写，而且要和文件开头的签名对得上。SVG 和其他格式都不支持。
-- 不超过 256 KiB（262144 字节），不能是空文件。
-- 是插件目录里的普通文件。绝对路径和网络路径、带 `..` 的路径、带冒号的路径（盘符，以及 `http:`、`file:`、`data:` 这类地址）都会被忽略；符号链接或目录联接解析之后落到插件目录之外的，也会被忽略。
+- **文件格式**：仅支持 PNG（`.png`）、JPEG（`.jpg`、`.jpeg`）或 WebP（`.webp`），扩展名不区分大小写且必须与文件头签名一致（不支持 SVG）。
+- **文件大小**：大于 0 字节且不超过 256 KiB（262144 字节）。
+- **路径限制**：必须是插件目录内的普通文件。绝对路径、包含 `..` 或冒号（盘符以及 `http:`、`file:`、`data:` 地址）的路径，以及解析符号链接后超出插件目录的路径都会被忽略。
 
-不满足条件、文件不存在或者字段不是字符串时，插件照常加载，列表里显示按插件类型区分的默认图标。
+C++ 的 `Manifest` 结构体中不包含 `logo` 字段，但 Native 插件在 `clover.json` 中配置的 `logo` 一样会在前端插件列表中显示。
 
-C++ 的 `Manifest` 里没有这个字段，原生插件在代码里读不到它，但列表里一样会显示原生插件的 logo。
+## 依赖与排序字段
 
-## 依赖关系
+以下四个字段采用相同的 `{ "目标插件名": "版本要求" }` 对象结构，版本要求填 `"*"`、空字符串或 `null` 表示不限版本：
 
-下面四个字段的形状一样，都为 `{ "插件名": "版本要求" }`：
-
-```json
+```json title="clover.json"
 {
-  "dependencies": { "CloverCore": "0.0.1", "SomeLib": "1.2.0" },
+  "dependencies": { "SomeLib": "1.2.0" },
   "optionalDependencies": { "Extras": "*" },
-  "conflicts": { "OldVersionOfMe": "*" },
-  "loadBefore": { "LateComer": "*" }
+  "conflicts": { "LegacyPlugin": "*" },
+  "loadBefore": { "ConsumerPlugin": "*" }
 }
 ```
 
-版本要求写 `"*"`、空字符串或 `null` 均表示不限版本。
+### 版本比较规则
 
-### 版本比较
+版本比较要求**目标插件必须声明了 `version`，主版本号（`major`）必须相同，且完整版本号不低于要求的版本**。
 
-**主版本号必须相同，并且不低于要求的版本。**
+以要求 `"1.2.0"` 为例：
 
-例如有一个插件要求 `1.2.0`：
-
-| 现有的版本 | 结果 |
+| 已安装版本 | 比较结果 |
 | --- | --- |
 | `1.2.0` | 满足 |
 | `1.5.3` | 满足 |
-| `1.1.9` | 不满足，低于要求 |
-| `2.0.0` | 不满足，主版本不同 |
-| 没写 version | 不满足 |
+| `1.1.9` | 不满足（低于要求的次版本） |
+| `2.0.0` | 不满足（主版本号不同） |
+| 未填写 `version` | 不满足 |
 
-通常不需要依赖 `CloverCore`，因为它在启动时期早就被 CloverLoader 加载了。
+`CloverCore` 在宿主启动早期已由 CloverLoader 加载完成，业务插件不需要在 `dependencies` 中填写 `CloverCore`。
 
-### 字段的用处
+### 关系字段说明
 
 <TypeTable
   type={{
     dependencies: {
-      type: 'object',
-      description: '硬依赖。缺失或版本不满足，本插件会被跳过; 依赖本身加载失败，本插件也会失败。另外只要有已加载的插件依赖着它，它就不能被卸载。',
+      type: 'Record<string, string>',
+      description: '硬依赖。\n目标插件缺失、版本不满足或加载失败时，本插件会被跳过或标记为加载失败；只要有已加载的插件依赖目标插件，目标插件就不能在运行时被卸载。',
     },
     optionalDependencies: {
-      type: 'object',
-      description: '软依赖。对方存在且版本满足时，保证它先加载；不存在则没有影响。',
+      type: 'Record<string, string>',
+      description: '软依赖。\n目标插件存在且版本满足时，保证目标插件先于本插件加载；目标插件不存在时忽略。只要本插件处于已加载状态，被软依赖的目标插件同样不能单独卸载。',
     },
     conflicts: {
-      type: 'object',
-      description: '互斥。启动阶段对方也被选中加载时，声明了 conflicts 的这一方被跳过；运行时热加载或热重载时做双向检查，无论新插件还是已加载插件声明了冲突都会拒绝加载。没写版本要求，或者对方没有版本号，都算冲突。',
+      type: 'Record<string, string>',
+      description: '互斥声明。\n启动阶段若双方都被选中，声明了 conflicts 的一方被跳过；运行时热加载或热重载时做双向检查，任一方声明了冲突都会拒绝加载。未写版本要求或对方无版本号均视为冲突。',
     },
     loadBefore: {
-      type: 'object',
-      description: '反向排序：要求本插件排在列出的插件之前加载。对方不存在或版本不满足时忽略。',
+      type: 'Record<string, string>',
+      description: '反向排序约束，要求本插件排在列出的目标插件之前加载。\n目标插件不存在或版本不满足时忽略。',
     },
   }}
 />
 
-### 加载顺序
+### 加载顺序与循环依赖检查
 
-CloverCore 先按依赖关系做拓扑排序，同一层的插件按名字的字典序先后加载。
+CloverCore 先根据依赖关系做拓扑排序，同一层级的插件按名称字典序依次加载。
 
 <Callout type="error">
-  依赖成环的话，**所有插件都不会加载**，而不是只跳过环里的那几个。日志里会有 `plugin dependencies contain a cycle`。
+  如果插件依赖关系成环，**所有插件都不会加载**，并在日志中输出 `plugin dependencies contain a cycle`。
 
-  用 `loadBefore` 的时候很容易不小心绕出一个环，请注意。
+  使用 `loadBefore` 时请注意避免与反向依赖绕成环路。
 </Callout>
 
-## 校验失败时
+## 常见校验错误
 
-清单有问题只会影响它自己，其他插件正常加载。
+单个插件的清单校验失败只影响该插件自身，其余插件照常加载。
 
-错误日志的格式是 `<插件目录>: <原因>`，下面列出一些常见的错误：
+错误日志格式为 `<插件目录>: <原因>`，常见报错说明如下：
 
 <Accordions>
-  <Accordion title="missing clover.json">
+<Accordion title="missing clover.json">
 
-  目录里没有 `clover.json`。注意大小写，以及文件是不是真的叫这个名字。
+插件目录下没有找到 `clover.json`（注意 Linux 文件系统区分文件名大小写）。
 
-  </Accordion>
-  <Accordion title="invalid JSON: ...">
+</Accordion>
+<Accordion title="invalid JSON: ...">
 
-  JSON 语法错误，冒号后面带着解析器的具体报错。`clover.json` 不允许注释和尾逗号。
+JSON 语法解析失败。`clover.json` 不支持 `//` 或 `/* */` 注释，也不允许末尾多余逗号。
 
-  </Accordion>
-  <Accordion title="name must be a non-empty string / type must be a non-empty string">
+</Accordion>
+<Accordion title="name must be a non-empty string / type must be a non-empty string">
 
-  `name` 或 `type` 缺失、为空，或者不是字符串。
+`name` 或 `type` 字段缺失、为空字符串或类型不是字符串。
 
-  </Accordion>
-  <Accordion title="plugin name must match directory name">
+</Accordion>
+<Accordion title="plugin name must match directory name">
 
-  `name` 和目录名不一致。更改其中一个来让它们相同。
+`clover.json` 中的 `name` 与插件所在目录名不一致，请修改目录名或 `name` 字段使其完全相同。
 
-  </Accordion>
-  <Accordion title="entry must be a non-empty string">
+</Accordion>
+<Accordion title="entry must be a non-empty string">
 
-  `native` 类型必须有 `entry`。
+`type` 为 `native` 的插件必须填写非空字符串类型的 `entry` 字段。
 
-  </Accordion>
-  <Accordion title="js plugin must declare at least one of entry/preloadEntry/rendererEntry">
+</Accordion>
+<Accordion title="js plugin must declare at least one of entry/preloadEntry/rendererEntry">
 
-  `js` 类型三个入口一个都没写，你总得写一个吧。
+`type` 为 `js` 的插件未填写任何入口字段，必须至少声明 `entry`、`preloadEntry` 或 `rendererEntry` 中的一项。
 
-  </Accordion>
-  <Accordion title="mixed plugin must declare a non-empty 'plugins' array / cannot declare top-level entry">
+</Accordion>
+<Accordion title="mixed plugin must declare a non-empty 'plugins' array / cannot declare top-level entry">
 
-  `mixed` 类型必须提供非空的 `plugins` 子单元数组，并且入口必须写在各个子单元里，不能写在顶层；同时非 `mixed` 类型也不能带有 `plugins` 字段。
+`mixed` 插件必须提供非空的 `plugins` 子插件数组，且入口必须写在各个子插件对象内，不能写在顶层；同时非 `mixed` 插件不能包含 `plugins` 字段。
 
-  </Accordion>
-  <Accordion title="invalid version: ...">
+</Accordion>
+<Accordion title="format must be 'esm' or 'cjs' / native plugin cannot declare format">
 
-  `version` 不是 `major.minor.patch` 的格式。
-  例如说你可能写了形如 `1.0`、`v1.0.0`、`1.0.0-beta` 的版本号，这些都不行。
+`format` 只能填写 `"esm"` 或 `"cjs"`，且不能声明在 `native` 插件或 `mixed` 里的 `native` 子插件上。
 
-  </Accordion>
-  <Accordion title="passive must be a boolean / extraInfo must be an object">
+</Accordion>
+<Accordion title="invalid version: ...">
 
-  `passive` 必须是 `true` 或 `false`，不能写成字符串。
-  `extraInfo` 必须是对象，并且里面每个值都得是字符串。
+`version` 不符合 `major.minor.patch` 三段非负整数格式（例如 `1.0`、`v1.0.0`、`1.0.0-beta` 均不符合要求）。
 
-  </Accordion>
-  <Accordion title="duplicate plugin name: ...">
+</Accordion>
+<Accordion title="passive must be a boolean / extraInfo must be an object">
 
-  名字重复了，换一个名字。
+`passive` 必须是布尔值 `true` 或 `false`，不能写成字符串；`extraInfo` 必须是对象且里面每个属性值都为字符串。
 
-  `type` 为 `raw` 的 `CloverCore` 不受影响，那份清单由 CloverLoader 处理，CloverCore 扫描时会直接跳过。
+</Accordion>
+<Accordion title="duplicate plugin name: ...">
 
-  </Accordion>
+存在两个插件声明了相同的 `name`。`type` 为 `raw` 的 `CloverCore` 在扫描时已直接跳过，不受重名检查影响。
+
+</Accordion>
 </Accordions>

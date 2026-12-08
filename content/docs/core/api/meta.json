@@ -1,5 +1,0 @@
-{
-  "title": "C++ API 参考",
-  "icon": "Library",
-  "pages": ["index", "plugin", "events", "bridge", "reflect", "shim", "memory", "nt-client", "nt", "host-storage", "utils", "core"]
-}

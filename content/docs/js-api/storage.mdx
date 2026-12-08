@@ -1,0 +1,285 @@
+---
+title: 配置与数据存储
+description: 插件 JSON 配置、持久化键值存储与宿主运行环境信息参考
+icon: Database
+---
+
+主进程与无头宿主中的 JavaScript 插件通过 `ctx.config<T>(defaults?)` 读写插件配置文件，通过 `ctx.storage` 读写持久化键值数据，并通过 `ctx.env` 获取当前宿主运行环境信息。
+
+这组接口与 C++ 侧的 [运行环境与配置存储](/docs/cpp-api/host-storage) 共用同一套底层实现和目录结构，在桌面模式与无头模式下行为一致。
+
+```ts title="引入"
+import { clovernt, definePlugin } from '@clovernt/sdk';
+import { config, storage } from 'clover:storage';
+import type { HostEnvironment, PluginConfig, PluginStorage, TypedPluginConfig } from '@clovernt/sdk';
+```
+
+## 获取配置与存储句柄
+
+除了直接从插件入口参数 `ctx` 上读取 `ctx.config(defaults?)` 和 `ctx.storage`，也可以从 `clover:storage`（或全局 `clovernt.config`、`clovernt.storage`）获取句柄。
+
+<TypeTable
+  type={{
+    'config<T>(defaults?)': {
+      type: '<T extends Record<string, unknown>>(defaults?: T) => TypedPluginConfig<T>',
+      description: '获取当前所属插件的 JSON 配置读写句柄（文件路径为 <config_dir>/<pluginName>/config.json）。\n传入 defaults 时，会自动为磁盘文件中尚未存在的顶层字段写入默认值。',
+      parameters: [
+        { name: 'defaults', description: '可选的默认配置对象。' },
+      ],
+      returns: '绑定当前插件配置文件的 TypedPluginConfig<T> 实例。',
+    },
+    'config<T>(pluginName, defaults?)': {
+      type: '<T extends Record<string, unknown>>(pluginName: string, defaults?: T) => TypedPluginConfig<T>',
+      description: '按指定插件名获取 JSON 配置读写句柄。\n该重载仅在 clover:storage 与 clovernt.config 上提供。',
+      parameters: [
+        { name: 'pluginName', description: '目标插件名称。' },
+        { name: 'defaults', description: '可选的默认配置对象。' },
+      ],
+      returns: '绑定指定插件配置文件的 TypedPluginConfig<T> 实例。',
+    },
+    'storage(pluginName?)': {
+      type: '(pluginName?: string) => PluginStorage',
+      description: '获取持久化键值存储句柄（文件路径为 <data_dir>/<pluginName>/storage.json）。',
+      parameters: [
+        { name: 'pluginName', description: '可选目标插件名称；省略时根据调用方自动识别所属插件。' },
+      ],
+      returns: '绑定目标插件存储文件的 PluginStorage 实例。',
+    },
+  }}
+/>
+
+## 插件配置（`TypedPluginConfig<T>` / `PluginConfig`）
+
+读写 `<config_dir>/<name>/config.json` 的配置对象接口。
+
+`TypedPluginConfig<T>` 在 `PluginConfig` 之上为 `all`、`get`、`set`、`patch` 增加了基于泛型 `T` 的字段名与值类型检查。
+
+<TypeTable
+  type={{
+    path: {
+      type: 'readonly string',
+      description: '配置文件在磁盘上的绝对路径。',
+    },
+    'all()': {
+      type: '() => T',
+      description: '读取合并默认值后的完整配置对象副本。',
+      returns: '完整配置对象 T 的副本。',
+    },
+    'get(key, fallback?)': {
+      type: '<K extends keyof T & string>(key: K, fallback?: T[K]) => T[K]',
+      description: '读取单个顶层配置字段的值。\n如果磁盘文件与默认值中都不存在该键，则返回 fallback。',
+      parameters: [
+        { name: 'key', description: '顶层配置字段名。' },
+        { name: 'fallback', description: '键不存在时的回退值；省略且无默认值时返回 undefined。' },
+      ],
+      returns: '该配置字段对应的值。',
+    },
+    'set(key, value)': {
+      type: '<K extends keyof T & string>(key: K, value: T[K]) => void',
+      description: '更新单个顶层配置字段并立即写入配置文件。',
+      parameters: [
+        { name: 'key', description: '顶层配置字段名。' },
+        { name: 'value', description: '可 JSON 序列化的新字段值。' },
+      ],
+      returns: '无返回值。',
+    },
+    'patch(partial)': {
+      type: '(partial: Partial<T>) => void',
+      description: '合并部分顶层配置字段并立即写入配置文件。',
+      parameters: [
+        { name: 'partial', description: '包含待更新字段的对象。' },
+      ],
+      returns: '无返回值。',
+    },
+    'reload()': {
+      type: '() => void',
+      description: '从磁盘重新读取配置文件，更新内存缓存。\n文件格式损坏或读取失败时抛出异常。',
+      returns: '无返回值。',
+    },
+    'save()': {
+      type: '() => void',
+      description: '将内存中的当前配置立即写入磁盘文件。\n写入失败时抛出异常。',
+      returns: '无返回值。',
+    },
+  }}
+/>
+
+## 键值存储（`PluginStorage`）
+
+读写 `<data_dir>/<name>/storage.json` 的持久化键值存储接口，适合保存插件运行期状态、计数器和缓存数据，与面向用户编辑的 `config.json` 分开存放。
+
+<TypeTable
+  type={{
+    path: {
+      type: 'readonly string',
+      description: '存储文件在磁盘上的绝对路径。',
+    },
+    'has(key)': {
+      type: '(key: string) => boolean',
+      description: '检查指定键名是否存在。',
+      parameters: [
+        { name: 'key', description: '要检查的键名。' },
+      ],
+      returns: '存在返回 true，否则返回 false。',
+    },
+    'keys()': {
+      type: '() => string[]',
+      description: '获取当前存储中的全部键名。',
+      returns: '包含所有已保存键名的字符串数组。',
+    },
+    'get(key, fallback?)': {
+      type: '(key: string, fallback?: unknown) => unknown',
+      description: '读取指定键对应的值。',
+      parameters: [
+        { name: 'key', description: '要读取的键名。' },
+        { name: 'fallback', description: '键不存在时返回的默认值；省略时返回 undefined。' },
+      ],
+      returns: '对应的数据值或 fallback。',
+    },
+    'set(key, value)': {
+      type: '(key: string, value: unknown) => void',
+      description: '写入指定键的值并保存到本地文件。\n当 value 传入 undefined 时会自动删除该键。',
+      parameters: [
+        { name: 'key', description: '目标键名。' },
+        { name: 'value', description: '任意可 JSON 序列化的值；传 undefined 等价于删除该键。' },
+      ],
+      returns: '无返回值。',
+    },
+    'remove(key)': {
+      type: '(key: string) => boolean',
+      description: '删除指定键并保存到本地文件。',
+      parameters: [
+        { name: 'key', description: '要删除的键名。' },
+      ],
+      returns: '该键原本存在且成功删除时返回 true，不存在返回 false。',
+    },
+    'delete(key)': {
+      type: '(key: string) => boolean',
+      description: '删除指定键，行为与参数同 remove(key)。',
+      parameters: [
+        { name: 'key', description: '要删除的键名。' },
+      ],
+      returns: '该键原本存在且成功删除时返回 true，不存在返回 false。',
+    },
+    'clear()': {
+      type: '() => void',
+      description: '清空当前插件存储中的全部键值对并写入磁盘。',
+      returns: '无返回值。',
+    },
+    'reload()': {
+      type: '() => void',
+      description: '从磁盘重新加载 storage.json，覆盖内存中的内容。\n文件解析失败时抛出异常。',
+      returns: '无返回值。',
+    },
+    'flush()': {
+      type: '() => void',
+      description: '将内存中的存储内容立即写入磁盘文件。\n写入失败时抛出异常。',
+      returns: '无返回值。',
+    },
+  }}
+/>
+
+## 宿主运行环境（`HostEnvironment`）
+
+`ctx.env` 与 `clovernt.env` 的类型（对应 C++ 侧的 `CloverNT::Host::EnvironmentInfo`），表示当前宿主进程的运行模式、系统平台、版本与目录信息。
+
+<TypeTable
+  type={{
+    mode: {
+      type: 'readonly string',
+      description: '宿主运行模式：桌面客户端为 "desktop"，无头服务端为 "headless"。',
+    },
+    hasUI: {
+      type: 'readonly boolean',
+      description: '是否存在 Electron 图形界面；桌面模式下为 true，无头模式下为 false。',
+    },
+    platform: {
+      type: 'readonly string',
+      description: '操作系统平台标识，取值为 "windows" 或 "linux"。',
+    },
+    arch: {
+      type: 'readonly string',
+      description: 'CPU 架构标识，取值为 "x64" 或 "arm64"。',
+    },
+    qqVersion: {
+      type: 'readonly string',
+      description: '当前运行时的 QQNT 版本号（如 "9.9.28-45678"）。',
+    },
+    buildId: {
+      type: 'readonly string',
+      description: '当前 QQNT 构建号。',
+    },
+    coreDir: {
+      type: 'readonly string',
+      description: 'CloverCore 所在目录的绝对路径。',
+    },
+    pluginsDir: {
+      type: 'readonly string',
+      description: '插件根目录（plugins/）的绝对路径。',
+    },
+    dataDir: {
+      type: 'readonly string',
+      description: '全局数据根目录（data/）的绝对路径。\n读写单个插件自己的文件时，请优先使用 ctx.dataDir 与 ctx.configDir。',
+    },
+    logsDir: {
+      type: 'readonly string',
+      description: '全局日志输出根目录（logs/）的绝对路径。',
+    },
+    appDir: {
+      type: 'readonly string',
+      description: '宿主 QQNT 应用资源目录的绝对路径。',
+    },
+    nodeVersion: {
+      type: 'readonly string',
+      description: '宿主内嵌 Node.js 运行时的版本号。',
+    },
+    uvVersion: {
+      type: 'readonly string',
+      description: '宿主内嵌 libuv 的版本号。',
+    },
+  }}
+/>
+
+## 示例
+
+```ts title="src/main.ts"
+import { definePlugin, seg } from '@clovernt/sdk';
+
+interface BotConfig {
+    prefix: string;
+    enabled: boolean;
+}
+
+export default definePlugin({
+    onLoad(ctx) {
+        const cfg = ctx.config<BotConfig>({
+            prefix: '/',
+            enabled: true,
+        });
+
+        ctx.logger.info(`config path: ${cfg.path} (mode=${ctx.env.mode}, hasUI=${ctx.env.hasUI})`);
+
+        ctx.events.on('clovernt:group-message', async (ev) => {
+            if (!cfg.get('enabled')) return;
+            if (ev.rawText !== `${cfg.get('prefix')}ping`) return;
+
+            const hits = Number(ctx.storage.get('pingHits', 0)) + 1;
+            ctx.storage.set('pingHits', hits);
+
+            await ev.reply([
+                seg.at(ev.senderUin),
+                seg.text(` pong #${hits}`),
+            ]);
+        });
+    },
+});
+```
+
+## QQNT 业务客户端与消息构建
+
+`ctx.nt`（以及 `clover:nt`、顶层 `nt`）包含的全部 23 个业务服务，以及 `seg`、`MessageBuilder`、`Peers`、`ChatType` 的完整说明见 NT 业务 API 文档：
+
+<Cards>
+  <Card title="NT 业务 API 总览" href="/docs/nt-api" description="查阅 ctx.nt 与 clover:nt 的全部 23 个业务服务及通用内核调用方法。" />
+  <Card title="消息段与构建器" href="/docs/nt-api/segments" description="查阅 seg 工厂函数、MessageBuilder、Peers、ChatType 与 MessageSegment 字段。" />
+</Cards>

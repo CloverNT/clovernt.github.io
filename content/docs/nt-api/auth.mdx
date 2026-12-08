@@ -1,0 +1,515 @@
+---
+title: 登录与票据
+description: AuthService 登录状态与认证流程接口、TicketService 网页与第三方互联票据接口
+icon: KeyRound
+---
+
+`AuthService`（`nt().auth()` / `nt.auth`）负责查询登录状态，管理扫码登录、密码登录、快速登录、设备锁短信验证以及账号登出。
+
+`TicketService`（`nt().ticket()` / `nt.ticket`）负责获取 `ClientKey`、`skey`、`pskey`、`pt4_token`、`OpenID`、网页 Cookie、CSRF Token 以及第三方互联签名。
+
+<Tabs items={['C++', 'JavaScript / TypeScript']}>
+  <Tab value="C++">
+
+```cpp
+#include <CloverNT/API/Nt/Services/AuthAndTicketService.hpp>
+#include <CloverNT/API/Nt/Types/AuthAndTicketTypes.hpp>
+```
+
+  </Tab>
+  <Tab value="JavaScript / TypeScript">
+
+```ts
+import { auth, ticket } from 'clover:nt';
+import type {
+    AccountInfo,
+    ClientKeyInfo,
+    LoginStateInfo,
+    QrCodeInfo,
+    QuickLoginAccount,
+    WebCredentials,
+} from '@clovernt/sdk';
+```
+
+  </Tab>
+</Tabs>
+
+## `AuthService` / `nt.auth`
+
+### 状态与账号信息
+
+<TypeTable
+  id="auth-state-methods"
+  type={{
+    'getSelfInfo()': {
+      type: 'Future<AccountInfo>',
+      typeDescription: 'C++: Async::Future<AccountInfo>\nTS:  Promise<AccountInfo>',
+      description: '获取当前登录账号的基础资料与在线状态。',
+      returns: '当前账号信息 AccountInfo；尚未登录时 uin 为 0、online 为 false。',
+    },
+    'getLoginState()': {
+      type: 'Future<LoginStateInfo>',
+      typeDescription: 'C++: Async::Future<LoginStateInfo>\nTS:  Promise<LoginStateInfo>',
+      description: '获取当前会话的详细登录状态信息。',
+      returns: '包含登录标志、在线状态码、账号标识与会话阶段的 LoginStateInfo。',
+    },
+    'isOnline()': {
+      type: 'bool',
+      typeDescription: 'C++: bool isOnline() const noexcept\nTS:  isOnline(): boolean',
+      description: '同步检查当前账号是否已完成登录并处于在线状态。',
+      returns: '账号在线返回 true，离线或未登录返回 false。',
+    },
+  }}
+/>
+
+### 扫码登录、密码登录、快速登录与会话控制
+
+<Callout type="info" title="扫码与无头模式登录流程">
+  - **扫码登录**：先调用 `auth.fetchQrCode()` 获取二维码图片或终端字符画，再调用 `auth.startQrPolling()` 开始轮询状态；手机扫码与确认登录时会分别触发 [`clovernt:login-qrcode-scanned`](/docs/nt-api/events) 与 [`clovernt:ready`](/docs/nt-api/events) 事件。
+  - **免密快速登录**：曾在本机成功登录且本地凭据未过期的账号可通过 `auth.getQuickLoginList()` 查询，随后调用 `auth.quickLogin(uin)` 即可免扫码登录。
+  - **设备锁短信验证**：当登录过程触发短信验证并派发 [`clovernt:login-verify-required`](/docs/nt-api/events) 事件后，调用 `auth.submitSmsCode(code)` 提交短信验证码即可继续完成登录。
+</Callout>
+
+<TypeTable
+  id="auth-login-methods"
+  type={{
+    'fetchQrCode()': {
+      type: 'Future<QrCodeInfo>',
+      typeDescription: 'C++: Async::Future<QrCodeInfo>\nTS:  Promise<QrCodeInfo>',
+      description: '请求生成新的登录二维码，并同步触发 clovernt:login-qrcode 事件。',
+      returns: '二维码信息 QrCodeInfo，包含 PNG Base64、二维码链接、有效时长、本地文件路径与终端字符画。',
+    },
+    'startQrPolling()': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '启动当前登录二维码的扫描与确认状态轮询。',
+      returns: '操作完成时 resolve，无返回值。',
+    },
+    'abortQrPolling()': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '停止当前的登录二维码状态轮询，保持当前会话不退出。',
+      returns: '操作完成时 resolve，无返回值。',
+    },
+    'cancelQrLogin()': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '取消当前二维码登录流程，并使已生成的二维码立即失效。',
+      returns: '操作完成时 resolve，无返回值。',
+    },
+    'loginWithPassword(uin, passwordMd5Hex)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '使用 QQ 号与密码发起登录。\n如果触发安全校验或新设备风控，需要监听 clovernt:login-verify-required 或 clovernt:login-failed 事件。',
+      parameters: [
+        { name: 'uin', description: '待登录的 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'passwordMd5Hex', description: '密码的 32 位十六进制 MD5 字符串（string）；如果传入非 32 位十六进制字符串，则按 UTF-8 明文自动计算 MD5。' },
+      ],
+      returns: '登录请求提交完成时 resolve，无返回值。',
+    },
+    'quickLogin(uin)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '使用本机已保存的历史登录凭据免密快速登录指定账号。\n目标账号必须存在于 getQuickLoginList() 结果中且本地凭据未过期。',
+      parameters: [
+        { name: 'uin', description: '目标 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '快速登录请求提交完成时 resolve，无返回值。',
+    },
+    'getQuickLoginList()': {
+      type: 'Future<std::vector<QuickLoginAccount>>',
+      typeDescription: 'C++: Async::Future<std::vector<QuickLoginAccount>>\nTS:  Promise<QuickLoginAccount[]>',
+      description: '获取本机已保存登录凭据的快速登录账号列表。',
+      returns: '本地可快速登录的账号数组 QuickLoginAccount[]。',
+    },
+    'deleteLoginAccount(uin)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '删除本机保存的指定账号快速登录记录与本地凭据缓存。',
+      parameters: [
+        { name: 'uin', description: '要移除本地凭据的 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '删除完成时 resolve，无返回值。',
+    },
+    'resetLoginInfo()': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '重置本机缓存的登录票据状态。',
+      returns: '重置完成时 resolve，无返回值。',
+    },
+    'submitSmsCode(code)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '在收到设备锁短信验证通知后提交手机短信验证码以继续登录。',
+      parameters: [
+        { name: 'code', description: '收到的短信验证码字符串（string，通常为 6 位数字）。' },
+      ],
+      returns: '验证码提交完成时 resolve，无返回值。',
+    },
+    'getMachineGuid()': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取当前客户端的设备唯一标识 GUID 字符串。',
+      returns: '设备唯一标识 GUID 字符串。',
+    },
+    'setAutoLogin(enable)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '设置当前账号下次启动客户端时是否自动登录。',
+      parameters: [
+        { name: 'enable', description: '为 true 时开启自动登录，为 false 时关闭自动登录（bool）。' },
+      ],
+      returns: '设置完成时 resolve，无返回值。',
+    },
+    'logout()': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '登出当前在线账号，并清除内存中的网页会话凭据缓存。',
+      returns: '登出完成时 resolve，无返回值。',
+    },
+  }}
+/>
+
+### 快捷网页凭据
+
+`AuthService` 同时提供了常用的网页票据读取方法，行为与 `TicketService` 中的对应方法一致。
+
+<TypeTable
+  id="auth-web-credential-methods"
+  type={{
+    'getClientKey()': {
+      type: 'Future<ClientKeyInfo>',
+      typeDescription: 'C++: Async::Future<ClientKeyInfo>\nTS:  Promise<ClientKeyInfo>',
+      description: '获取用于网页快捷登录跳转的短期 ClientKey 及过期时间。',
+      returns: '包含 ClientKey 字符串与过期时间戳的 ClientKeyInfo。',
+    },
+    'getWebCredentials(domain?)': {
+      type: 'Future<WebCredentials>',
+      typeDescription: 'C++: Async::Future<WebCredentials>\nTS:  Promise<WebCredentials>',
+      description: '获取指定腾讯业务域名的完整网页鉴权凭据（包含 skey、pskey、bkn 与 Cookie 请求头字符串）。',
+      parameters: [
+        { name: 'domain', description: '目标业务域名（string，可选），默认为 "qun.qq.com"。' },
+      ],
+      default: 'domain = "qun.qq.com"',
+      returns: '网页凭据结构体 WebCredentials。',
+    },
+    'getCookies(domain?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取指定业务域名格式化后的 HTTP Cookie 请求头字符串（包含 uin、skey、p_uin 与 p_skey）。',
+      parameters: [
+        { name: 'domain', description: '目标业务域名（string，可选），默认为 "qun.qq.com"。' },
+      ],
+      default: 'domain = "qun.qq.com"',
+      returns: '格式化后的 HTTP Cookie 字符串。',
+    },
+    'getCsrfToken(domain?)': {
+      type: 'Future<std::int64_t>',
+      typeDescription: 'C++: Async::Future<std::int64_t>\nTS:  Promise<bigint>',
+      description: '计算并返回指定业务域名对应的网页 CSRF 校验值（bkn / g_tk）。',
+      parameters: [
+        { name: 'domain', description: '用于选取对应 pskey 的业务域名（string，可选），默认为 "qun.qq.com"。' },
+      ],
+      default: 'domain = "qun.qq.com"',
+      returns: '31 位正整数 bkn 值（C++ 为 int64_t，JS 为 bigint）。',
+    },
+    'getSkey()': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取全局网页会话票据 skey。',
+      returns: '以 "@" 开头的 skey 字符串。',
+    },
+    'getPskey(domain)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取指定腾讯子域名的专属 p_skey 票据。\nAuthService.getPskey 需要显式传入 domain 参数。',
+      parameters: [
+        { name: 'domain', description: '目标子域名（string），例如 "qun.qq.com"、"qzone.qq.com"、"vip.qq.com" 或 "docs.qq.com"。' },
+      ],
+      returns: '该域名的 p_skey 字符串；目标域名不支持签发时返回空字符串或返回错误。',
+    },
+  }}
+/>
+
+## `TicketService` / `nt.ticket`
+
+<TypeTable
+  id="ticket-service-methods"
+  type={{
+    'forceFetchClientKey()': {
+      type: 'Future<ClientKeyInfo>',
+      typeDescription: 'C++: Async::Future<ClientKeyInfo>\nTS:  Promise<ClientKeyInfo>',
+      description: '强制向服务端刷新并获取最新的网页登录 ClientKey。',
+      returns: '包含最新 ClientKey 与过期时间戳的 ClientKeyInfo。',
+    },
+    'getPskey(domain?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取单个业务域名的 p_skey 票据。',
+      parameters: [
+        { name: 'domain', description: '目标业务域名（string，可选），默认为 "qun.qq.com"。' },
+      ],
+      default: 'domain = "qun.qq.com"',
+      returns: '对应域名的 p_skey 字符串。',
+    },
+    'getPskeys(domains)': {
+      type: 'Future<std::map<std::string, std::string>>',
+      typeDescription: 'C++: Async::Future<std::map<std::string, std::string>>\nTS:  Promise<Record<string, string>>',
+      description: '一次请求批量获取多个腾讯业务子域名的 p_skey 映射表。',
+      parameters: [
+        { name: 'domains', description: '目标域名数组（string[]），例如 ["qun.qq.com", "qzone.qq.com", "vip.qq.com"]。' },
+      ],
+      returns: '域名到 p_skey 的键值映射（未签发的域名不包含在结果中或值为空字符串）。',
+    },
+    'getPt4Token(domain?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取指定域名下的 pt4_token 鉴权票据。',
+      parameters: [
+        { name: 'domain', description: '目标业务域名（string，可选），默认为 "qun.qq.com"。' },
+      ],
+      default: 'domain = "qun.qq.com"',
+      returns: '对应域名的 pt4_token 字符串。',
+    },
+    'getOpenId(appId, appIdToken?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取当前登录账号在指定 QQ 互联应用下的 OpenID。',
+      parameters: [
+        { name: 'appId', description: '目标互联应用 AppID（正 32 位整数，C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'appIdToken', description: '附加应用校验令牌（string，可选），默认为空字符串。' },
+      ],
+      default: 'appIdToken = ""',
+      returns: 'OpenID 十六进制字符串。',
+    },
+    'getThirdPartySig(sigType, appId)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '按签名类型申请第三方互联签名或 OpenKey。\n桌面模式下需要先解锁 Packet 接口族，无头模式下默认可用。',
+      parameters: [
+        { name: 'sigType', description: '签名类型编号（int32_t / number），有效取值范围为 0..4（0 与 1 为应用互联签名，2 与 3 为应用 OpenKey，4 为全局互联票据）。' },
+        { name: 'appId', description: '目标应用 AppID（取值范围 1..2147483647，C++ 为 int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '小写十六进制编码的签名或 OpenKey 字符串。',
+    },
+    'getWebCredentials(domain?)': {
+      type: 'Future<WebCredentials>',
+      typeDescription: 'C++: Async::Future<WebCredentials>\nTS:  Promise<WebCredentials>',
+      description: '获取指定业务域名的完整网页鉴权凭据（同 auth.getWebCredentials）。',
+      parameters: [
+        { name: 'domain', description: '目标业务域名（string，可选），默认为 "qun.qq.com"。' },
+      ],
+      default: 'domain = "qun.qq.com"',
+      returns: '网页凭据结构体 WebCredentials。',
+    },
+    'getCookies(domain?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取指定业务域名的完整 HTTP Cookie 字符串（同 auth.getCookies）。',
+      parameters: [
+        { name: 'domain', description: '目标业务域名（string，可选），默认为 "qun.qq.com"。' },
+      ],
+      default: 'domain = "qun.qq.com"',
+      returns: 'HTTP Cookie 字符串。',
+    },
+    'getCsrfToken(domain?)': {
+      type: 'Future<std::int64_t>',
+      typeDescription: 'C++: Async::Future<std::int64_t>\nTS:  Promise<bigint>',
+      description: '获取指定业务域名的网页 CSRF Token（bkn / g_tk，同 auth.getCsrfToken）。',
+      parameters: [
+        { name: 'domain', description: '目标业务域名（string，可选），默认为 "qun.qq.com"。' },
+      ],
+      default: 'domain = "qun.qq.com"',
+      returns: '31 位正整数 bkn 值（C++ 为 int64_t，JS 为 bigint）。',
+    },
+  }}
+/>
+
+## 数据结构
+
+### `AccountInfo`
+
+<StructTable
+  id="struct-account-info"
+  name="AccountInfo"
+  kind="struct"
+  summary={"当前登录账号基础资料。"}
+  fields={{
+    'uin': {
+      type: 'int64_t（JS: bigint）',
+      description: '当前账号 QQ 号（未登录时为 0）。',
+    },
+    'uid': {
+      type: 'string',
+      description: '当前账号 NT UID（以 "u_" 开头，未登录时为空字符串）。',
+    },
+    'nickname': {
+      type: 'string',
+      description: '当前账号 QQ 昵称。',
+    },
+    'avatarUrl': {
+      type: 'string',
+      description: '当前账号高清头像下载直链 URL。',
+    },
+    'online': {
+      type: 'bool',
+      description: '当前是否处于在线状态。',
+    },
+  }}
+/>
+
+### `QrCodeInfo`
+
+<StructTable
+  id="struct-qr-code-info"
+  name="QrCodeInfo"
+  kind="struct"
+  summary={"登录二维码信息。"}
+  fields={{
+    'pngBase64': {
+      type: 'string',
+      description: '二维码 PNG 图片字节的纯 Base64 编码字符串（不含 data:image/png;base64, 前缀）。',
+    },
+    'qrcodeUrl': {
+      type: 'string',
+      description: '二维码包含的登录验证 URL 文本，可用于自行渲染二维码图片。',
+    },
+    'expireSeconds': {
+      type: 'int32_t（JS: number）',
+      default: '120',
+      description: '二维码有效时长（单位：秒，默认 120 秒）。',
+    },
+    'pngPath': {
+      type: 'string',
+      description: '保存到本地数据目录的二维码 PNG 文件绝对路径。',
+    },
+    'terminalText': {
+      type: 'string',
+      description: '可直接打印到等宽终端展示的字符二维码文本。',
+    },
+  }}
+/>
+
+### `LoginStateInfo`
+
+<StructTable
+  id="struct-login-state-info"
+  name="LoginStateInfo"
+  kind="struct"
+  summary={"登录状态与当前会话阶段信息。"}
+  fields={{
+    'loggedIn': {
+      type: 'bool',
+      description: '当前会话是否已绑定有效的登录账号身份。',
+    },
+    'online': {
+      type: 'bool',
+      description: '当前网络连接是否处于在线状态。',
+    },
+    'status': {
+      type: 'int32_t（JS: number）',
+      description: '当前在线状态码（例如 10 表示在线）。',
+    },
+    'uin': {
+      type: 'int64_t（JS: bigint）',
+      description: '当前账号 QQ 号（未登录时为 0）。',
+    },
+    'uid': {
+      type: 'string',
+      description: '当前账号 NT UID。',
+    },
+    'nickname': {
+      type: 'string',
+      description: '当前账号昵称。',
+    },
+    'phase': {
+      type: 'string',
+      description: '当前会话阶段标识字符串（例如 "ready"、"connecting"、"offline"）。',
+    },
+  }}
+/>
+
+### `QuickLoginAccount`
+
+<StructTable
+  id="struct-quick-login-account"
+  name="QuickLoginAccount"
+  kind="struct"
+  summary={"本机已保存的快速登录账号信息。"}
+  fields={{
+    'uin': {
+      type: 'int64_t（JS: bigint）',
+      description: '账号 QQ 号。',
+    },
+    'uid': {
+      type: 'string',
+      description: '账号 NT UID。',
+    },
+    'nickname': {
+      type: 'string',
+      description: '账号昵称。',
+    },
+    'avatarPath': {
+      type: 'string',
+      description: '本机缓存的账号头像文件路径。',
+    },
+    'autoLogin': {
+      type: 'bool',
+      description: '该账号是否开启了自动登录。',
+    },
+  }}
+/>
+
+### `ClientKeyInfo`
+
+<StructTable
+  id="struct-client-key-info"
+  name="ClientKeyInfo"
+  kind="struct"
+  summary={"网页快捷登录 ClientKey 票据信息。"}
+  fields={{
+    'clientKey': {
+      type: 'string',
+      description: '短期网页登录跳转凭据十六进制字符串。',
+    },
+    'expireTime': {
+      type: 'int64_t（JS: bigint）',
+      description: '票据过期 Unix 时间戳（单位：秒）。',
+    },
+  }}
+/>
+
+### `WebCredentials`
+
+<StructTable
+  id="struct-web-credentials"
+  name="WebCredentials"
+  kind="struct"
+  summary={"指定腾讯业务域名的网页请求鉴权凭据集合。"}
+  fields={{
+    'uin': {
+      type: 'string',
+      description: '当前登录账号十进制字符串。',
+    },
+    'domain': {
+      type: 'string',
+      description: '凭据对应的目标业务域名（例如 "qun.qq.com"）。',
+    },
+    'skey': {
+      type: 'string',
+      description: '全局网页会话票据 skey。',
+    },
+    'pskey': {
+      type: 'string',
+      description: '目标域名专属的 p_skey 票据。',
+    },
+    'bkn': {
+      type: 'int64_t（JS: bigint）',
+      description: '基于 pskey（无 pskey 时回退使用 skey）计算出的 31 位网页 CSRF Token（bkn / g_tk）。',
+    },
+    'cookies': {
+      type: 'string',
+      description: '可直接放入 HTTP 请求头的完整 Cookie 字符串。',
+    },
+  }}
+/>

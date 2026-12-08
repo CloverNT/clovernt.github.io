@@ -1,0 +1,700 @@
+---
+title: 媒体与群文件
+description: RichMediaService 富媒体传输与翻译接口、FileService 群文件管理与直链获取接口
+icon: FolderOpen
+---
+
+`RichMediaService`（`nt().richMedia()` / `nt.richMedia`）负责下载消息中的富媒体文件、无消息预上传、获取短视频播放地址、跨群搜索文件以及翻译图片文字。
+
+`FileService`（`nt().file()` / `nt.file`）负责上传群文件与私聊文件、管理群文件夹与群文件、查询群文件空间配额、获取文件与图片直链以及清理本地缓存。
+
+<Tabs items={['C++', 'JavaScript / TypeScript']}>
+  <Tab value="C++">
+
+```cpp
+#include <CloverNT/API/Nt/Services/MsgAndMediaService.hpp>
+#include <CloverNT/API/Nt/Services/FileAndUserServices.hpp>
+#include <CloverNT/API/Nt/Types/GroupTypes.hpp>
+#include <CloverNT/API/Nt/Types/MediaAndSystemTypes.hpp>
+```
+
+  </Tab>
+  <Tab value="JavaScript / TypeScript">
+
+```ts
+import { file, richMedia } from 'clover:nt';
+import type {
+    FileUploadResult,
+    GroupFileInfo,
+    GroupFileListResult,
+    GroupFileSpaceInfo,
+    GroupFolderInfo,
+    MediaResourceInfo,
+    OcrResult,
+    OcrTextDetection,
+} from '@clovernt/sdk';
+```
+
+  </Tab>
+</Tabs>
+
+## `RichMediaService` / `nt.richMedia`
+
+<TypeTable
+  id="rich-media-methods"
+  type={{
+    'downloadMessageMedia(peer, msgId, elementId?, downloadType?, thumbSize?, savePath?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '下载聊天消息中的图片、语音、短视频或文件资源并保存到本地文件。',
+      parameters: [
+        { name: 'peer', description: '消息所在的会话标识 Peer。' },
+        { name: 'msgId', description: '消息的原始长 msgId 或短 messageId 字符串（string）。' },
+        { name: 'elementId', description: '指定的媒体元素 ID（string，可选）；传空字符串 "" 时自动选取该消息中的第一个媒体元素。' },
+        { name: 'downloadType', description: '下载规格（int32_t / number，可选）：0 为自动，1 为原图或原文件（默认），2 为缩略图。' },
+        { name: 'thumbSize', description: '缩略图尺寸档位（int32_t / number，可选；0 为原图，常用缩略图档位有 198、720），默认为 0。' },
+        { name: 'savePath', description: '自定义另存为路径（string，可选）；留空时返回客户端媒体缓存目录内的文件绝对路径。' },
+      ],
+      default: 'elementId = "", downloadType = 1, thumbSize = 0, savePath = ""',
+      returns: '下载完成后的本地文件绝对路径（string）。',
+    },
+    'downloadMediaByToken(token, savePath?)': {
+      type: 'Future<MediaResourceInfo>',
+      typeDescription: 'C++: Async::Future<MediaResourceInfo>\nTS:  Promise<MediaResourceInfo>',
+      description: '凭消息段中的媒体标识（fileId、fileUuid、MD5 或直链 URL）下载媒体资源并返回完整元数据。',
+      parameters: [
+        { name: 'token', description: '收到的消息段中的 id、md5 或 url（string）。' },
+        { name: 'savePath', description: '自定义保存目标路径（string，可选），默认为空字符串 ""。' },
+      ],
+      default: 'savePath = ""',
+      returns: '包含本地文件路径、字节大小、MD5、宽高与时长的 MediaResourceInfo。',
+    },
+    'uploadFileWithoutMsg(peer, filePath, bizType?)': {
+      type: 'Future<MediaResourceInfo>',
+      typeDescription: 'C++: Async::Future<MediaResourceInfo>\nTS:  Promise<MediaResourceInfo>',
+      description: '将媒体文件预上传到富媒体服务器而不发送聊天消息。',
+      parameters: [
+        { name: 'peer', description: '关联的目标会话标识 Peer（决定上传至私聊存储桶还是群聊存储桶）。' },
+        { name: 'filePath', description: '本地文件绝对路径、file:// URI、HTTP(S) 链接或 base64:// 数据（string）。' },
+        { name: 'bizType', description: '业务类型编号（int32_t / number，可选）；传 0（默认）时按文件扩展名自动识别。' },
+      ],
+      default: 'bizType = 0',
+      returns: '上传完成后的媒体资源标识与文件元数据 MediaResourceInfo。',
+    },
+    'getVideoPlayUrl(peer, msgId, elementId?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取聊天消息中短视频元素的在线流媒体播放直链 URL。',
+      parameters: [
+        { name: 'peer', description: '视频消息所在的会话标识 Peer。' },
+        { name: 'msgId', description: '视频消息的原始 msgId（string）。' },
+        { name: 'elementId', description: '视频元素 ID（string，可选）；留空时自动匹配该消息的首个视频元素。' },
+      ],
+      default: 'elementId = ""',
+      returns: '带短期鉴权参数的视频播放 HTTPS URL。',
+    },
+    'downloadGroupFile(groupId, fileId, busId?, savePath?)': {
+      type: 'Future<MediaResourceInfo>',
+      typeDescription: 'C++: Async::Future<MediaResourceInfo>\nTS:  Promise<MediaResourceInfo>',
+      description: '下载指定群文件并保存到本地文件。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'fileId', description: '群文件 ID（string，通常以 "/" 开头）。' },
+        { name: 'busId', description: '群文件总线类型（int32_t / number，可选）：102 为永久群文件（默认），104 为临时群文件。' },
+        { name: 'savePath', description: '自定义保存路径（string，可选），默认为空字符串 ""。' },
+      ],
+      default: 'busId = 102, savePath = ""',
+      returns: '下载完成后的本地文件元数据 MediaResourceInfo。',
+    },
+    'downloadPrivateFile(userUin, fileUuid, fileName?, fileSize?, savePath?)': {
+      type: 'Future<MediaResourceInfo>',
+      typeDescription: 'C++: Async::Future<MediaResourceInfo>\nTS:  Promise<MediaResourceInfo>',
+      description: '下载好友私聊离线文件并保存到本地文件。',
+      parameters: [
+        { name: 'userUin', description: '对端好友 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'fileUuid', description: '私聊文件 UUID（string，来自 FileSeg 或 FriendFileUploadEvent 的文件 ID）。' },
+        { name: 'fileName', description: '文件名（string，可选，用于确定本地保存的文件扩展名），默认为空字符串 ""。' },
+        { name: 'fileSize', description: '文件预期大小，单位为字节（C++ 为 int64_t，JS 可传 number 或 bigint，可选），默认为 0。' },
+        { name: 'savePath', description: '自定义保存路径（string，可选），默认为空字符串 ""。' },
+      ],
+      default: 'fileName = "", fileSize = 0, savePath = ""',
+      returns: '下载完成后的本地文件元数据 MediaResourceInfo。',
+    },
+    'renameGroupFile(groupId, fileId, parentFolderId, newFileName, busId?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '重命名群文件。\n需要群主或管理员权限，或当前账号为该文件上传者本人。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'fileId', description: '群文件 ID（string）。' },
+        { name: 'parentFolderId', description: '文件所在的文件夹 ID（string，根目录传 "/"）。' },
+        { name: 'newFileName', description: '新的文件名（string）。' },
+        { name: 'busId', description: '群文件总线类型（int32_t / number，可选），默认为 102。' },
+      ],
+      default: 'busId = 102',
+      returns: '重命名完成时 resolve，无返回值。',
+    },
+    'transGroupFile(groupId, fileId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将带有过期时限的临时群文件（busId = 104）转存为占用群空间配额的永久群文件（busId = 102）。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'fileId', description: '待转存的群文件 ID（string）。' },
+      ],
+      returns: '转存完成时 resolve，无返回值。',
+    },
+    'getGroupFileInfo(groupId, fileId)': {
+      type: 'Future<std::optional<GroupFileInfo>>',
+      typeDescription: 'C++: Async::Future<std::optional<GroupFileInfo>>\nTS:  Promise<GroupFileInfo>',
+      description: '按文件 ID 查询单个群文件的详细元数据。\n桌面模式下需要先解锁 Packet 接口族，无头模式下默认可用。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'fileId', description: '群文件 ID（string）。' },
+      ],
+      returns: '群文件信息 GroupFileInfo；文件不存在时 C++ 返回 std::nullopt，JS 返回错误。',
+    },
+    'searchGroupFiles(groupIds, keyword, count?)': {
+      type: 'Future<std::vector<GroupFileInfo>>',
+      typeDescription: 'C++: Async::Future<std::vector<GroupFileInfo>>\nTS:  Promise<GroupFileInfo[]>',
+      description: '在指定的一个或多个群聊中按文件名关键词检索群文件。',
+      parameters: [
+        { name: 'groupIds', description: '要检索的群号列表（C++ 为 std::vector<std::int64_t>，JS 为 (number | string)[]）。' },
+        { name: 'keyword', description: '文件名搜索关键词（string）。' },
+        { name: 'count', description: '最大返回条数（int32_t / number，可选），默认为 50。' },
+      ],
+      default: 'count = 50',
+      returns: '匹配的群文件数组 GroupFileInfo[]。',
+    },
+    'cancelTransferTask(peer, fileModelIds)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '取消指定会话中正在执行的文件上传或下载传输任务。',
+      parameters: [
+        { name: 'peer', description: '传输任务所属会话标识 Peer。' },
+        { name: 'fileModelIds', description: '传输任务文件模型 ID 数组（string[]）。' },
+      ],
+      returns: '取消完成时 resolve，无返回值。',
+    },
+    'translateImage(imageFile, targetLang?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '识别图片中的文本内容并翻译为目标语言。',
+      parameters: [
+        { name: 'imageFile', description: '图片本地路径、file:// URI、HTTP(S) 链接或 base64:// 数据（string）。' },
+        { name: 'targetLang', description: '目标语言代码（string，可选，例如 "zh"、"en"、"ja"），默认为 "zh"。' },
+      ],
+      default: 'targetLang = "zh"',
+      returns: '翻译后的结果文本（string）。',
+    },
+    'getTempDir(kind?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取当前账号用于存放指定类别富媒体资源的本地缓存目录路径。',
+      parameters: [
+        { name: 'kind', description: '媒体类别（string，可选）："pic"（图片，默认）、"video"（视频）、"ptt" 或 "record"（语音）、"file"（文件）。' },
+      ],
+      default: 'kind = "pic"',
+      returns: '本地缓存目录绝对路径（string）。',
+    },
+  }}
+/>
+
+## `FileService` / `nt.file`
+
+### 文件上传与群文件目录管理
+
+<TypeTable
+  id="file-group-fs-methods"
+  type={{
+    'uploadGroupFile(groupId, file, name?, parentFolderId?)': {
+      type: 'Future<FileUploadResult>',
+      typeDescription: 'C++: Async::Future<FileUploadResult>\nTS:  Promise<FileUploadResult>',
+      description: '上传文件至指定 QQ 群根目录或指定群文件夹。\n当 parentFolderId 不为根目录 "/" 时，上传完成后会自动将文件移动到目标文件夹内。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'file', description: '本地文件路径、file:// URI、HTTP(S) 链接或 base64:// 数据（string）。' },
+        { name: 'name', description: '群文件显示名称（string，可选），留空时默认取源文件名。' },
+        { name: 'parentFolderId', description: '目标群文件夹 ID（string，可选），默认为根目录 "/"。' },
+      ],
+      default: 'name = "", parentFolderId = "/"',
+      returns: '文件上传结果 FileUploadResult，包含 fileId、fileName、fileSize 与 md5。',
+    },
+    'uploadPrivateFile(userUin, file, name?)': {
+      type: 'Future<FileUploadResult>',
+      typeDescription: 'C++: Async::Future<FileUploadResult>\nTS:  Promise<FileUploadResult>',
+      description: '向指定好友上传并发送私聊离线文件。',
+      parameters: [
+        { name: 'userUin', description: '目标好友 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'file', description: '本地文件路径、file:// URI、HTTP(S) 链接或 base64:// 数据（string）。' },
+        { name: 'name', description: '文件显示名称（string，可选），留空时默认取源文件名。' },
+      ],
+      default: 'name = ""',
+      returns: '文件上传结果 FileUploadResult，其中 fileId 为私聊文件 UUID。',
+    },
+    'getGroupRootFiles(groupId)': {
+      type: 'Future<GroupFileListResult>',
+      typeDescription: 'C++: Async::Future<GroupFileListResult>\nTS:  Promise<GroupFileListResult>',
+      description: '获取指定群文件根目录（"/"）下的全部文件与一级子文件夹列表。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '包含根目录下 files 与 folders 数组的 GroupFileListResult。',
+    },
+    'getGroupFolderFiles(groupId, folderId)': {
+      type: 'Future<GroupFileListResult>',
+      typeDescription: 'C++: Async::Future<GroupFileListResult>\nTS:  Promise<GroupFileListResult>',
+      description: '获取指定群文件夹内的全部文件列表。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'folderId', description: '群文件夹 ID（string，取自 getGroupRootFiles 返回的 GroupFolderInfo.folderId）。' },
+      ],
+      returns: '该文件夹内的文件列表结果 GroupFileListResult。',
+    },
+    'getGroupFileSpace(groupId)': {
+      type: 'Future<GroupFileSpaceInfo>',
+      typeDescription: 'C++: Async::Future<GroupFileSpaceInfo>\nTS:  Promise<GroupFileSpaceInfo>',
+      description: '查询指定群聊的群文件空间总容量与已用容量。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+      ],
+      returns: '群文件空间容量信息 GroupFileSpaceInfo（单位：字节）。',
+    },
+    'createGroupFolder(groupId, folderName, parentFolderId?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '在群文件系统中新建文件夹。\nQQ 群文件系统仅支持在根目录 "/" 下创建一级文件夹，通常需要群主或管理员权限。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'folderName', description: '新建文件夹名称（string）。' },
+        { name: 'parentFolderId', description: '父目录 ID（string，可选），默认为 "/"。' },
+      ],
+      default: 'parentFolderId = "/"',
+      returns: '新建群文件夹的 folderId（string）。',
+    },
+    'deleteGroupFolder(groupId, folderId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '删除指定的群文件夹及其内部包含的文件。\n需要群主或管理员权限。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'folderId', description: '待删除的群文件夹 ID（string）。' },
+      ],
+      returns: '删除完成时 resolve，无返回值。',
+    },
+    'renameGroupFolder(groupId, folderId, newName)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '重命名指定的群文件夹。\n需要群主或管理员权限。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'folderId', description: '目标群文件夹 ID（string）。' },
+        { name: 'newName', description: '新的文件夹名称（string）。' },
+      ],
+      returns: '重命名完成时 resolve，无返回值。',
+    },
+    'deleteGroupFile(groupId, fileId, busId?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '删除指定的群文件。\n需要群主或管理员权限，或当前账号为该文件上传者本人。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'fileId', description: '待删除的群文件 ID（string）。' },
+        { name: 'busId', description: '群文件总线类型（int32_t / number，可选；102 为永久文件，104 为临时文件），默认为 102。' },
+      ],
+      default: 'busId = 102',
+      returns: '删除完成时 resolve，无返回值。',
+    },
+    'renameGroupFile(groupId, fileId, parentFolderId, newName, busId?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '重命名指定群文件（功能同 richMedia.renameGroupFile）。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'fileId', description: '群文件 ID（string）。' },
+        { name: 'parentFolderId', description: '所在文件夹 ID（string，根目录传 "/"）。' },
+        { name: 'newName', description: '新的文件名（string）。' },
+        { name: 'busId', description: '群文件总线类型（int32_t / number，可选），默认为 102。' },
+      ],
+      default: 'busId = 102',
+      returns: '重命名完成时 resolve，无返回值。',
+    },
+    'transGroupFile(groupId, fileId)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将临时群文件转存为永久群文件（功能同 richMedia.transGroupFile）。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'fileId', description: '待转存的群文件 ID（string）。' },
+      ],
+      returns: '转存完成时 resolve，无返回值。',
+    },
+    'moveGroupFile(groupId, fileId, srcFolderId, dstFolderId, busId?)': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '将群文件从源文件夹移动至目标文件夹。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'fileId', description: '群文件 ID（string）。' },
+        { name: 'srcFolderId', description: '原所在文件夹 ID（string，根目录传 "/"）。' },
+        { name: 'dstFolderId', description: '目标文件夹 ID（string，根目录传 "/"）。' },
+        { name: 'busId', description: '群文件总线类型（int32_t / number，可选），默认为 102。' },
+      ],
+      default: 'busId = 102',
+      returns: '移动完成时 resolve，无返回值。',
+    },
+  }}
+/>
+
+### 直链获取、媒体解析与缓存清理
+
+<TypeTable
+  id="file-url-and-media-methods"
+  type={{
+    'getGroupFileUrl(groupId, fileId, busId?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取群文件的 HTTP 或 HTTPS 下载直链 URL，无需先把文件下载到本机。\n桌面模式下需要先解锁 Packet 接口族，无头模式下默认可用。',
+      parameters: [
+        { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'fileId', description: '群文件 ID（string）。' },
+        { name: 'busId', description: '群文件总线类型（int32_t / number，可选；102 为永久文件，104 为临时文件），默认为 102。' },
+      ],
+      default: 'busId = 102',
+      returns: '群文件下载直链 URL（string）。',
+    },
+    'getPrivateFileUrl(userUin, fileUuid, fileHash?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取私聊离线文件的 HTTP 或 HTTPS 下载直链 URL。\n桌面模式下需要先解锁 Packet 接口族，无头模式下默认可用。',
+      parameters: [
+        { name: 'userUin', description: '对端好友 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
+        { name: 'fileUuid', description: '私聊文件 UUID（string）。' },
+        { name: 'fileHash', description: '文件校验哈希（string，可选），留空时尝试从当前运行期媒体记录自动补全。' },
+      ],
+      default: 'fileHash = ""',
+      returns: '私聊文件下载直链 URL（string）。',
+    },
+    'getImageInfo(fileIdOrMd5)': {
+      type: 'Future<MediaResourceInfo>',
+      typeDescription: 'C++: Async::Future<MediaResourceInfo>\nTS:  Promise<MediaResourceInfo>',
+      description: '按图片 fileUuid 或 32 位 MD5 解析并获取图片本地路径、下载直链、像素尺寸与文件大小。',
+      parameters: [
+        { name: 'fileIdOrMd5', description: '图片消息段中的 id（fileUuid）或 md5（string）。' },
+      ],
+      returns: '图片资源元数据 MediaResourceInfo。',
+    },
+    'getImageUrl(fileIdOrMd5, isGroup?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取聊天图片带有效访问签名的 HTTPS 下载直链 URL。\n向服务端刷新短期鉴权参数在桌面模式下需要先解锁 Packet 接口族，无头模式下默认可用。',
+      parameters: [
+        { name: 'fileIdOrMd5', description: '图片 fileUuid 或 32 位十六进制 MD5（string）。' },
+        { name: 'isGroup', description: '为 true 时按群聊图片获取签名（默认），为 false 时按私聊图片获取签名（bool，可选）。' },
+      ],
+      default: 'isGroup = true',
+      returns: '可直接通过外部 HTTP 客户端访问的图片直链 URL（string）。',
+    },
+    'getRecordInfo(fileId, outFormat?)': {
+      type: 'Future<MediaResourceInfo>',
+      typeDescription: 'C++: Async::Future<MediaResourceInfo>\nTS:  Promise<MediaResourceInfo>',
+      description: '按语音消息标识获取本地缓存路径与音频元数据（本地未下载时自动拉取）。',
+      parameters: [
+        { name: 'fileId', description: '语音消息段中的 id（fileUuid）或文件标识（string）。' },
+        { name: 'outFormat', description: '期望的音频扩展名提示（string，可选，用于优先检索同目录下已有的同名转码文件，运行时不内置音频转码器），默认为 "mp3"。' },
+      ],
+      default: 'outFormat = "mp3"',
+      returns: '语音资源元数据 MediaResourceInfo。',
+    },
+    'getVideoUrl(peer, msgId)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '获取指定短视频消息的在线播放直链 URL。',
+      parameters: [
+        { name: 'peer', description: '视频消息所在的会话标识 Peer。' },
+        { name: 'msgId', description: '视频消息的原始 msgId（string）。' },
+      ],
+      returns: '视频播放 HTTPS URL（string）。',
+    },
+    'downloadUrl(url, destPath?)': {
+      type: 'Future<std::string>',
+      typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
+      description: '将任意 HTTP 或 HTTPS 链接下载并保存到本地文件。',
+      parameters: [
+        { name: 'url', description: '待下载的 http:// 或 https:// 远程地址（string）。' },
+        { name: 'destPath', description: '目标文件保存路径（string，可选）；留空时自动写入临时缓存目录。' },
+      ],
+      default: 'destPath = ""',
+      returns: '下载完成后的本地文件绝对路径（string）。',
+    },
+    'cleanCache()': {
+      type: 'Future<void>',
+      typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
+      description: '清理本机临时下载文件与聊天媒体缓存。',
+      returns: '清理完成时 resolve，无返回值。',
+    },
+  }}
+/>
+
+## 数据结构
+
+### `MediaResourceInfo`
+
+<StructTable
+  id="struct-media-resource-info"
+  name="MediaResourceInfo"
+  kind="struct"
+  summary={"通用富媒体资源元数据。"}
+  fields={{
+    'fileId': {
+      type: 'string',
+      description: '富媒体文件标识或 UUID。',
+    },
+    'fileName': {
+      type: 'string',
+      description: '文件名称。',
+    },
+    'path': {
+      type: 'string',
+      description: '本机磁盘上的文件绝对路径（未保存到本地文件时为空字符串）。',
+    },
+    'url': {
+      type: 'string',
+      description: '远程下载直链 URL（无直链时为空字符串）。',
+    },
+    'md5': {
+      type: 'string',
+      description: '文件 32 位小写十六进制 MD5。',
+    },
+    'size': {
+      type: 'int64_t（JS: bigint）',
+      description: '文件大小（单位：字节）。',
+    },
+    'width': {
+      type: 'int32_t（JS: number）',
+      description: '图片或视频像素宽度（非图像与视频资源为 0）。',
+    },
+    'height': {
+      type: 'int32_t（JS: number）',
+      description: '图片或视频像素高度（非图像与视频资源为 0）。',
+    },
+    'duration': {
+      type: 'int32_t（JS: number）',
+      description: '语音或视频时长（单位：秒，静态文件为 0）。',
+    },
+  }}
+/>
+
+### `FileUploadResult`
+
+<StructTable
+  id="struct-file-upload-result"
+  name="FileUploadResult"
+  kind="struct"
+  summary={"群文件或私聊文件上传结果。"}
+  fields={{
+    'fileId': {
+      type: 'string',
+      description: '上传生成的群文件 ID（以 "/" 开头）或私聊文件 UUID。',
+    },
+    'fileName': {
+      type: 'string',
+      description: '上传后的显示文件名。',
+    },
+    'fileSize': {
+      type: 'int64_t（JS: bigint）',
+      description: '文件大小（单位：字节）。',
+    },
+    'md5': {
+      type: 'string',
+      description: '文件 32 位十六进制 MD5。',
+    },
+  }}
+/>
+
+### `GroupFileInfo`
+
+<StructTable
+  id="struct-group-file-info"
+  name="GroupFileInfo"
+  kind="struct"
+  summary={"群文件详细元数据。"}
+  fields={{
+    'fileId': {
+      type: 'string',
+      description: '群文件唯一 ID。',
+    },
+    'fileName': {
+      type: 'string',
+      description: '群文件名称。',
+    },
+    'fileSize': {
+      type: 'int64_t（JS: bigint）',
+      description: '文件大小（单位：字节）。',
+    },
+    'busId': {
+      type: 'int32_t（JS: number）',
+      default: '102',
+      description: '群文件总线类型：102 为永久群文件，104 为临时中转群文件。',
+    },
+    'parentFolderId': {
+      type: 'string',
+      description: '所在父文件夹 ID（根目录为 "/"）。',
+    },
+    'uploadTime': {
+      type: 'int64_t（JS: bigint）',
+      description: '上传时间 Unix 时间戳（单位：秒）。',
+    },
+    'deadTime': {
+      type: 'int64_t（JS: bigint）',
+      description: '文件过期 Unix 时间戳（单位：秒；0 表示永久有效）。',
+    },
+    'modifyTime': {
+      type: 'int64_t（JS: bigint）',
+      description: '最后修改时间 Unix 时间戳（单位：秒）。',
+    },
+    'downloadTimes': {
+      type: 'int32_t（JS: number）',
+      description: '累计下载次数。',
+    },
+    'uploaderUin': {
+      type: 'int64_t（JS: bigint）',
+      description: '上传者 QQ 号。',
+    },
+    'uploaderName': {
+      type: 'string',
+      description: '上传者显示名称。',
+    },
+    'sha1': {
+      type: 'string',
+      description: '文件 40 位十六进制 SHA-1 摘要。',
+    },
+    'md5': {
+      type: 'string',
+      description: '文件 32 位十六进制 MD5 摘要。',
+    },
+    'localPath': {
+      type: 'string',
+      description: '如果该文件已下载到本机，则为本地绝对路径；未下载时为空字符串。',
+    },
+  }}
+/>
+
+### `GroupFolderInfo`
+
+<StructTable
+  id="struct-group-folder-info"
+  name="GroupFolderInfo"
+  kind="struct"
+  summary={"群文件夹元数据。"}
+  fields={{
+    'folderId': {
+      type: 'string',
+      description: '群文件夹唯一 ID。',
+    },
+    'parentFolderId': {
+      type: 'string',
+      description: '父目录 ID（根目录为 "/"）。',
+    },
+    'folderName': {
+      type: 'string',
+      description: '群文件夹名称。',
+    },
+    'createTime': {
+      type: 'int64_t（JS: bigint）',
+      description: '文件夹创建 Unix 时间戳（单位：秒）。',
+    },
+    'modifyTime': {
+      type: 'int64_t（JS: bigint）',
+      description: '文件夹最后修改 Unix 时间戳（单位：秒）。',
+    },
+    'creatorUin': {
+      type: 'int64_t（JS: bigint）',
+      description: '创建者 QQ 号。',
+    },
+    'creatorName': {
+      type: 'string',
+      description: '创建者显示名称。',
+    },
+    'totalFileCount': {
+      type: 'int32_t（JS: number）',
+      description: '文件夹内包含的文件总数。',
+    },
+  }}
+/>
+
+### `GroupFileListResult`
+
+<StructTable
+  id="struct-group-file-list-result"
+  name="GroupFileListResult"
+  kind="struct"
+  summary={"群目录文件与子文件夹查询结果。"}
+  fields={{
+    'files': {
+      type: 'GroupFileInfo[]',
+      description: '当前目录下的群文件列表。',
+    },
+    'folders': {
+      type: 'GroupFolderInfo[]',
+      description: '当前目录下的子文件夹列表。',
+    },
+  }}
+/>
+
+### `GroupFileSpaceInfo`
+
+<StructTable
+  id="struct-group-file-space-info"
+  name="GroupFileSpaceInfo"
+  kind="struct"
+  summary={"群文件存储空间配额信息。"}
+  fields={{
+    'totalSpace': {
+      type: 'int64_t（JS: bigint）',
+      description: '群文件空间总配额（单位：字节）。',
+    },
+    'usedSpace': {
+      type: 'int64_t（JS: bigint）',
+      description: '当前已占用的群文件空间（单位：字节）。',
+    },
+  }}
+/>
+
+### `OcrTextDetection`
+
+<StructTable
+  id="struct-ocr-text-detection"
+  name="OcrTextDetection"
+  kind="struct"
+  summary={"图片 OCR 识别出的单行文字结果（由 [emoji.ocrImage](/docs/nt-api/session) 返回）。"}
+  fields={{
+    'text': {
+      type: 'string',
+      description: '识别出的单行文本内容。',
+    },
+    'confidence': {
+      type: 'int32_t（JS: number）',
+      description: '该文本行的识别置信度评分。',
+    },
+  }}
+/>
+
+### `OcrResult`
+
+<StructTable
+  id="struct-ocr-result"
+  name="OcrResult"
+  kind="struct"
+  summary={"图片 OCR 光学字符识别汇总结果（由 [emoji.ocrImage](/docs/nt-api/session) 返回）。"}
+  fields={{
+    'fullText': {
+      type: 'string',
+      description: '按行拼接后的完整识别文本。',
+    },
+    'detections': {
+      type: 'OcrTextDetection[]',
+      description: '逐行文本识别结果列表。',
+    },
+  }}
+/>

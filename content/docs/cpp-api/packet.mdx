@@ -1,0 +1,353 @@
+---
+title: 底层网络包 (Packet)
+description: Nt::Packet、O3Packet 与 Credential 数据结构、二进制编解码、收发调用与接口族锁定查询
+icon: Send
+---
+
+```cpp title="引入"
+#include <CloverNT/API/Nt/Packet.hpp>
+```
+
+<Callout type="info">
+  `Packet.hpp` 提供针对底层原始 SSO 与 O3 网络包以及登录凭据的操作接口。
+
+  常规收发聊天消息、群组管理、好友操作、媒体上传下载与票据获取请优先使用高层 [NT 业务 API（`NtClient`）](/docs/nt-api)，无需手动拼装二进制协议包，在桌面模式下也不需要解锁敏感接口族。
+</Callout>
+
+`CloverNT::Nt` 命名空间中的底层包接口均为纯头文件内联实现，在运行时动态解析底层加载器（`CloverLoader`）导出的 C ABI 符号（详见 [`Nt.h`](/docs/loader/reference/nt)），可在任意线程调用。
+
+使用限制与线程规则参见 [网络包收发与拦截](/docs/core/guides/packets)。
+
+## 基础类型与常量
+
+<TypeTable
+  type={{
+    Bytes: {
+      type: 'std::vector<std::uint8_t>',
+      description: '原始二进制字节缓冲区类型别名。',
+    },
+    'Encryption::None': {
+      type: '0 (std::uint8_t)',
+      description: 'SSO 包体无额外会话密钥加密。',
+    },
+    'Encryption::D2Key': {
+      type: '1 (std::uint8_t)',
+      description: 'SSO 包体使用当前会话 D2Key 加密。',
+    },
+    'Encryption::ZeroKey': {
+      type: '2 (std::uint8_t)',
+      description: 'SSO 包体使用全零密钥加密。',
+    },
+    kDefaultTimeout: {
+      type: 'inline constexpr std::chrono::milliseconds{5000}',
+      description: 'Nt::receive 与 Nt::call 的默认等待超时时间（5000 毫秒）。',
+    },
+  }}
+/>
+
+## 数据结构
+
+### `Packet`
+
+SSO 协议数据包结构。
+
+事件回调以及 `receive`、`call` 返回的 `body` 是解密后的明文字节；调用发送接口或修改事件包体数据时同样填写明文字节，底层会自动完成重加密。
+
+<TypeTable
+  type={{
+    'Packet::seq': {
+      type: 'std::uint32_t',
+      default: '0',
+      description: 'SSO 请求或响应的递增序列号。',
+    },
+    'Packet::command': {
+      type: 'std::string',
+      description: 'SSO 命令字字符串。',
+    },
+    'Packet::uin': {
+      type: 'std::string',
+      description: '数字 QQ 账号字符串（如 "10001"）。',
+    },
+    'Packet::uid': {
+      type: 'std::string',
+      description: 'QQNT 内部账号标识字符串（"u_..."）。',
+    },
+    'Packet::encryption': {
+      type: 'Encryption',
+      default: 'Encryption::None',
+      description: '该包在传输层实际使用的加密模式。',
+    },
+    'Packet::body': {
+      type: 'Bytes',
+      description: '解密后的原始协议包体字节数组（通常为 Protobuf 序列化数据）。',
+    },
+    'Packet::injected': {
+      type: 'bool',
+      default: 'false',
+      description: '为 true 表示该包是由插件通过主动发包接口（Nt::send、Nt::call 或 JS 与 C 的同类接口）发出的请求，或是该请求的响应包；为 false 表示客户端自身的业务流量。',
+    },
+  }}
+/>
+
+<Callout type="warn">
+  `Packet`、`O3Packet` 与 `Credential` 在同进程 C++ 事件（[`Events::PacketSend`、`Events::PacketRecv`](/docs/cpp-api/events) 等）中直接按原生引用传递，它们的内存布局属于二进制 ABI 的一部分。
+
+  编译原生插件时，请使用与运行期 CloverCore 版本一致的公开头文件。
+</Callout>
+
+### `O3Packet`
+
+<StructTable
+  name="O3Packet"
+  kind="struct"
+  summary={"O3 安全通道数据包结构。"}
+  fields={{
+    'O3Packet::command': {
+      type: 'std::string',
+      description: 'O3 通道命令名称。',
+    },
+    'O3Packet::body': {
+      type: 'Bytes',
+      description: 'O3 数据包原始包体字节数组。',
+    },
+  }}
+/>
+
+### `Credential`
+
+<StructTable
+  name="Credential"
+  kind="struct"
+  summary={"当前登录会话的底层认证凭据信息。"}
+  fields={{
+    'Credential::uin': {
+      type: 'std::string',
+      description: '当前登录的数字 QQ 账号字符串。',
+    },
+    'Credential::uid': {
+      type: 'std::string',
+      description: '当前登录的 QQNT 内部账号标识（"u_..."）。',
+    },
+    'Credential::a2': {
+      type: 'Bytes',
+      description: 'A2 长期登录票据字节序列。',
+    },
+    'Credential::d2': {
+      type: 'Bytes',
+      description: 'D2 会话票据字节序列。',
+    },
+    'Credential::d2Key': {
+      type: 'std::array<std::uint8_t, 16>',
+      default: '{}',
+      description: '固定 16 字节的 D2 会话对称密钥。',
+    },
+  }}
+/>
+
+<Callout type="error">
+  `Credential` 中的票据与会话密钥等同于当前登录账号的完整会话权限。
+
+  禁止将其明文写入日志、保存到非受控目录或发送到不受信任的外部网络地址。
+</Callout>
+
+## 底层事件名与二进制编解码（`Nt::Events`、`Nt::Codec`）
+
+`CloverNT::Nt::Events` 定义底层 `CloverLoader` 事件源使用的事件名字符串常量。
+
+常规插件应通过 [`Event::EventBus`](/docs/cpp-api/events) 订阅强类型的 `Event::Events::PacketSend` 等事件，无需直接订阅底层加载器事件名。
+
+<TypeTable
+  type={{
+    'Nt::Events::kSsoSend / kSsoRecv': {
+      type: 'constexpr std::string_view',
+      description: '底层加载器 SSO 发送与接收事件名（"packet::sso::send"、"packet::sso::recv"）。',
+    },
+    'Nt::Events::kO3Send / kO3Recv': {
+      type: 'constexpr std::string_view',
+      description: '底层加载器 O3 发送与接收事件名（"packet::o3::send"、"packet::o3::recv"）。',
+    },
+    'Nt::Events::kCredential': {
+      type: 'constexpr std::string_view',
+      description: '底层加载器凭据捕获事件名（"packet::credential"）。',
+    },
+  }}
+/>
+
+`CloverNT::Nt::Codec` 提供与 `CloverLoader` 二进制传输格式一致的序列化与反序列化函数：
+
+<TypeTable
+  type={{
+    'Codec::kMaxField': {
+      type: 'inline constexpr std::uint32_t{64u * 1024u * 1024u}',
+      description: '反序列化单个变长字符串或字节数组字段的最大允许字节长度（64 MiB）。',
+    },
+    'Codec::encodePacket / decodePacket': {
+      type: 'Bytes encodePacket(const Packet& packet) / std::optional<Packet> decodePacket(std::span<const std::uint8_t> data)',
+      description: '将 Packet 编码为小端长度前缀二进制数据，或从字节视图解码还原 Packet。\n数据过短或字段超过 kMaxField 时返回 std::nullopt。',
+    },
+    'Codec::encodeO3 / decodeO3': {
+      type: 'Bytes encodeO3(const O3Packet& packet) / std::optional<O3Packet> decodeO3(std::span<const std::uint8_t> data)',
+      description: '编码或解码 O3Packet 二进制数据。',
+    },
+    'Codec::encodeCredential / decodeCredential': {
+      type: 'Bytes encodeCredential(const Credential& credential) / std::optional<Credential> decodeCredential(std::span<const std::uint8_t> data)',
+      description: '编码或解码 Credential 二进制数据。',
+    },
+  }}
+/>
+
+## 状态与接口族锁定查询
+
+在桌面模式（Desktop）下，**Packet 族**（收发包与网络包事件）与 **Credential 族**（凭据读取与凭据事件）默认处于锁定状态，需要用户在 [设置界面](/docs/core/getting-started/settings-ui) 的开发者选项中确认解锁后才能调用。
+
+在无头模式（Headless）下两族默认不锁定（`lockedFamilies()` 返回 `0`）。底层状态位定义见 [`Nt.h`](/docs/loader/reference/nt)。
+
+<TypeTable
+  type={{
+    ready: {
+      type: 'bool ready()',
+      description: '查询底层主动发包通道是否已在 wrapper.node 中获取到可用的会话实例并准备就绪。',
+      returns: '可主动发包时返回 true；尚未完成会话初始化或底层不支持时返回 false。',
+    },
+    guardAvailable: {
+      type: 'bool guardAvailable() noexcept',
+      description: '查询当前宿主加载器是否导出了敏感接口锁定状态查询函数（CloverGetLocked）。',
+      returns: '符号可用时返回 true。',
+    },
+    lockedFamilies: {
+      type: 'std::uint32_t lockedFamilies()',
+      description: '读取底层 CloverGetLocked() 返回的原始状态位掩码（bit 0 为 CLOVER_FAMILY_PACKET，bit 1 为 CLOVER_FAMILY_CREDENTIAL，bit 2 ~ 3 为 PatchGuard 状态位）。\n判断单个接口族是否锁定请使用 packetLocked() 或 credentialLocked()，不要直接判断 lockedFamilies() == 0。',
+      returns: '32 位无符号状态位掩码；加载器未导出该符号时返回 0。',
+    },
+    packetLocked: {
+      type: 'bool packetLocked()',
+      description: '查询 Packet 敏感接口族（send、receive、call 以及网络包事件）当前是否处于锁定状态。',
+      returns: '处于锁定状态时返回 true。',
+    },
+    credentialLocked: {
+      type: 'bool credentialLocked()',
+      description: '查询 Credential 敏感接口族（credential() 以及凭据事件）当前是否处于锁定状态。',
+      returns: '处于锁定状态时返回 true。',
+    },
+    patchGuardState: {
+      type: 'std::uint32_t patchGuardState()',
+      description: '提取 lockedFamilies() 中的 2 位 PatchGuard 状态掩码（bit 0 为 CLOVER_PATCHGUARD_ACTIVE，bit 1 为 CLOVER_PATCHGUARD_ENABLED）。',
+      returns: '0 ~ 3 的无符号状态值。',
+    },
+    patchGuardActive: {
+      type: 'bool patchGuardActive()',
+      description: '查询 PatchGuard 完整性保护在当前进程中是否生效。',
+      returns: '当前生效时返回 true。',
+    },
+    patchGuardEnabledNext: {
+      type: 'bool patchGuardEnabledNext()',
+      description: '查询下次启动客户端时是否开启 PatchGuard 完整性保护。',
+      returns: '下次启动开启时返回 true。',
+    },
+    patchGuardRestartPending: {
+      type: 'bool patchGuardRestartPending()',
+      description: '判断 PatchGuard 的当前生效状态（patchGuardActive）与下次启动配置（patchGuardEnabledNext）是否不一致，即开关已修改但需要重启客户端后才能生效。',
+      returns: '需要重启客户端使新设置生效时返回 true。',
+    },
+  }}
+/>
+
+## 凭据读取与网络包收发
+
+<TypeTable
+  type={{
+    credential: {
+      type: 'std::optional<Credential> credential()',
+      description: '读取底层最近一次捕获到的登录凭据信息（不触发事件通知）。',
+      returns: '已登录且 Credential 族未锁定时返回 Credential；未登录、接口不可用或处于锁定时返回 std::nullopt。',
+    },
+    send: {
+      type: 'std::optional<std::uint32_t> send(std::string_view command, std::span<const std::uint8_t> body)',
+      description: '发送一个 SSO 明文请求包，不等待服务端响应。',
+      parameters: [
+        { name: 'command', description: 'SSO 命令字名称。' },
+        { name: 'body', description: '请求包体明文字节视图。' },
+      ],
+      returns: '发送成功时返回捕获到的 SSO 序列号（如果已提交发送但当时未能截到序列号则返回 0）；当 !ready()、Packet 族已锁定或底层拒绝发送时返回 std::nullopt。',
+    },
+    'receive (按命令名)': {
+      type: 'std::optional<Packet> receive(std::string_view command, std::chrono::milliseconds timeout = kDefaultTimeout)',
+      description: '阻塞当前调用线程，等待本次调用发起之后新收到的第一个匹配 command 的 SSO 数据包。',
+      parameters: [
+        { name: 'command', description: '期望等待的 SSO 命令字名称。' },
+        { name: 'timeout', description: '最大阻塞等待时长（毫秒），默认为 5000 毫秒。' },
+      ],
+      returns: '匹配的下行 Packet；超时、Packet 族已锁定、接口不可用或在网络包及凭据事件回调内调用时返回 std::nullopt。',
+    },
+    'receive (按序列号)': {
+      type: 'std::optional<Packet> receive(std::uint32_t seq, std::chrono::milliseconds timeout = kDefaultTimeout)',
+      description: '阻塞当前调用线程，等待序列号等于 seq 的 SSO 响应包。\n如果响应在调用前刚到达，也能从底层近期缓存中匹配返回。',
+      parameters: [
+        { name: 'seq', description: '目标 SSO 序列号（通常来自 send() 的非零返回值）。' },
+        { name: 'timeout', description: '最大阻塞等待时长（毫秒），默认为 5000 毫秒。' },
+      ],
+      returns: '匹配的响应 Packet；超时或不可用时返回 std::nullopt。',
+    },
+    call: {
+      type: 'std::optional<Packet> call(std::string_view command, std::span<const std::uint8_t> body, std::chrono::milliseconds timeout = kDefaultTimeout)',
+      description: '发送一个 SSO 请求包并同步阻塞当前线程，等待该请求对应的响应包或超时。\n如果底层未提供 CloverPacketCall，会自动回退为 send 加 receive。',
+      parameters: [
+        { name: 'command', description: 'SSO 命令字名称。' },
+        { name: 'body', description: '请求包体明文字节视图。' },
+        { name: 'timeout', description: '等待响应的超时时长（毫秒），默认为 5000 毫秒。' },
+      ],
+      returns: '对应的响应 Packet；发送失败、等待超时、Packet 族锁定或在网络包及凭据事件回调内调用时返回 std::nullopt。',
+    },
+  }}
+/>
+
+<Callout type="error">
+  `Nt::receive` 与 `Nt::call` 会同步阻塞当前操作系统线程。禁止在 Electron UI 与 V8 主线程、Hook 的 Detour 函数内或任何网络包及凭据事件的同步回调中调用它们，否则会导致主界面卡死或收包线程死锁（底层检测到重入时会立即返回 `std::nullopt`）。
+
+  请始终在插件自建的后台工作线程或 `Bridge::ExecutionPolicy::WorkerPool` 任务中调用。
+</Callout>
+
+```cpp title="在后台工作线程中发起底层 SSO 请求"
+#include <CloverNT/API/CloverNT.hpp>
+#include <thread>
+
+class PacketProbePlugin : public CloverNT::Plugin::PluginBase {
+public:
+    bool load() {
+        mSub = std::move(*events().on<CloverNT::Event::Events::Ready>(
+            [this](const auto&) { startProbe(); }));
+        return true;
+    }
+
+    bool unload() {
+        mSub.unsubscribe();
+        if (mWorker.joinable()) {
+            mWorker.request_stop();
+            mWorker.join();
+        }
+        return true;
+    }
+
+private:
+    void startProbe() {
+        if (CloverNT::Nt::packetLocked() || mWorker.joinable()) {
+            return;
+        }
+        mWorker = std::jthread([this](std::stop_token stop) {
+            if (!CloverNT::Nt::ready() || stop.stop_requested()) {
+                return;
+            }
+            const CloverNT::Nt::Bytes body{};
+            auto resp = CloverNT::Nt::call("ExampleService.Ping", body, std::chrono::seconds{3});
+            if (resp) {
+                logger().info("收到响应 seq={}, {} 字节", resp->seq, resp->body.size());
+            }
+        });
+    }
+
+    CloverNT::Event::ScopedSubscription mSub;
+    std::jthread                        mWorker;
+};
+
+CloverNT_REGISTER_PLUGIN(PacketProbePlugin)
+```
