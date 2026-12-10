@@ -45,7 +45,7 @@ icon: Server
 
   桌面版链接了 Electron 与 `QQNT.dll` 符号并附带前端脚本。
 
-  无头版链接的是 `libnode`，`CloverCore/` 目录内只包含 `clover.json`、`CloverCore.dll`（Linux 下为 `CloverCore.so`）与 `framework/sdk/`。
+  无头版链接的是 `libnode`，`CloverCore/` 目录内只包含 `clover.json`、`CloverCore.dll`（Linux 下为 `CloverCore.so`）、`framework/clovernt-debug.cjs` 与 `framework/sdk/`。
 
   混放两套产物会导致动态库加载时找不到符号。
 </Callout>
@@ -162,6 +162,7 @@ rm -rf /tmp/qq-unpack
         <File name="clover.json" />
         <File name="CloverCore.dll（Linux 下为 CloverCore.so）" />
         <Folder name="framework">
+          <File name="clovernt-debug.cjs" />
           <Folder name="sdk" />
         </Folder>
       </Folder>
@@ -383,5 +384,6 @@ CloverTools -i <新版安装包或解包目录> -o . -f -v
 
 <Cards>
   <Card title="快速开始" href="/docs/core/getting-started/quick-start" description="编写并构建第一个 Native 插件。" />
+  <Card title="远程调试（WebSocket）" href="/docs/core/guides/remote-debug" description="通过 config/CloverCore/remote-debug.json 启用无头实例的 WebSocket 远程调试。" />
   <Card title="NT 业务 API" href="/docs/nt-api" description="在无头或桌面插件中调用消息、群组管理、好友与富媒体接口。" />
 </Cards>

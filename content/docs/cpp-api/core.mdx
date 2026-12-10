@@ -345,9 +345,9 @@ CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
   }}
 />
 
-### `LogMessage` 与 `LogConsumer`
+### `LogMessage`、`LogRecord` 与 `LogConsumer`
 
-`LogMessage` 表示单条结构化日志记录，`LogConsumer` 是自定义日志输出后端的抽象基类。
+`LogMessage` 表示单条结构化日志记录，`LogRecord` 为全局近期日志环形缓冲中的带序号快照，`LogConsumer` 是自定义日志输出后端的抽象基类。
 
 <TypeTable
   type={{
@@ -355,6 +355,10 @@ CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
     'LogMessage::title': { type: 'std::string', description: '产生该日志的 Logger 标题。' },
     'LogMessage::text': { type: 'std::string', description: '格式化后的日志正文。' },
     'LogMessage::time': { type: 'Utils::System::TimeWithMs', description: '日志产生时的本地时间（精确到毫秒）。' },
+    'LogRecord::seq / timestampMs / level / title / text / time': {
+      type: '结构化缓冲条目',
+      description: '在 LogMessage 字段基础上额外记录全局单调递增序号 seq（uint64_t）与 Unix 毫秒时间戳 timestampMs（int64_t）。',
+    },
     'LogConsumer::consume': {
       type: 'virtual void consume(const LogMessage& message, std::string_view plainLine, std::string_view coloredLine) = 0',
       description: '消费一条已格式化的日志记录。\n该函数在后台日志派发线程上调用。',
@@ -412,6 +416,30 @@ CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
       type: 'std::vector<std::shared_ptr<Logger>> loggers() const',
       description: '列出注册表中当前所有仍存活的日志器实例。',
       returns: '存活 Logger 共享指针数组。',
+    },
+    'LoggerRegistry::addGlobalConsumer': {
+      type: 'Expected<LogConsumerId> addGlobalConsumer(std::shared_ptr<LogConsumer> consumer) const',
+      description: '注册全局日志消费者，接收所有 Logger 实例产生的每一条日志（用于远程调试实时日志流等全局采集场景）。',
+      parameters: [
+        { name: 'consumer', description: '非空的 LogConsumer 共享指针。' },
+      ],
+      returns: '成功返回唯一全局消费者 ID；传入空指针返回 InvalidArgument。',
+    },
+    'LoggerRegistry::removeGlobalConsumer': {
+      type: 'Expected<void> removeGlobalConsumer(LogConsumerId id) const',
+      description: '按 ID 移除已注册的全局日志消费者。',
+      parameters: [
+        { name: 'id', description: 'addGlobalConsumer 返回的消费者标识。' },
+      ],
+      returns: '成功返回空 Expected<void>；ID 不存在时返回 NotFound。',
+    },
+    'LoggerRegistry::recentLogs': {
+      type: 'std::vector<LogRecord> recentLogs(std::size_t maxCount = 200) const',
+      description: '从全局内存环形缓冲中读取最近的日志记录（缓冲上限 500 条），每条 LogRecord 包含 seq、timestampMs、level、title、text 与 time。',
+      parameters: [
+        { name: 'maxCount', description: '最多返回的条数；传 0 返回当前缓冲中的全部记录。' },
+      ],
+      returns: '按时间顺序排列的 LogRecord 数组。',
     },
   }}
 />

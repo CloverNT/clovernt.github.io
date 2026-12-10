@@ -217,6 +217,10 @@ import type { HostEnvironment, PluginConfig, PluginStorage, TypedPluginConfig } 
       type: 'readonly string',
       description: '插件根目录（plugins/）的绝对路径。',
     },
+    configDir: {
+      type: 'readonly string',
+      description: '全局配置根目录（config/）的绝对路径。\n读写单个插件自己的配置文件时，请优先使用 ctx.configDir。',
+    },
     dataDir: {
       type: 'readonly string',
       description: '全局数据根目录（data/）的绝对路径。\n读写单个插件自己的文件时，请优先使用 ctx.dataDir 与 ctx.configDir。',

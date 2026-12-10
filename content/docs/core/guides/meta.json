@@ -6,6 +6,7 @@
     "hooking",
     "memory",
     "packets",
-    "logging"
+    "logging",
+    "remote-debug"
   ]
 }

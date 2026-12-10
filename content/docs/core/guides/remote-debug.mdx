@@ -1,0 +1,231 @@
+---
+title: 远程调试协议
+description: 通过 WebSocket 与 JSON-RPC 2.0 远程访问桌面模式与无头模式的 CloverNT 调试设施
+icon: Terminal
+---
+
+CloverCore 内置零外部依赖的 **WebSocket + JSON-RPC 2.0** 远程调试服务，同时支持**桌面模式（Desktop）**与**无头模式（Headless）**，用于在不修改页面或重启进程的情况下执行插件热重载、订阅实时日志、检查事件总线与 Bridge、调用 NT 业务接口以及运行即时代码求值（REPL）。
+
+<Callout type="info">
+  桌面 QQ 原生移除了 Chromium DevTools，因此远程调试不提供打开 DevTools 的接口，而是通过结构化的运行时设施接口与 `eval.run` 满足主进程和渲染进程的调试需求。
+</Callout>
+
+## 启用与配置
+
+CloverCore 与业务插件一样使用统一配置目录，远程调试配置文件固定位于 `<config_dir>/CloverCore/remote-debug.json`（不读取任何环境变量覆盖）：
+
+```json title="config/CloverCore/remote-debug.json"
+{
+    "enabled": false,
+    "host": "127.0.0.1",
+    "port": 19850,
+    "token": "9f8c2a1b4e7d..."
+}
+```
+
+<Tabs items={['桌面模式（Desktop）', '无头模式（Headless）']}>
+  <Tab value="桌面模式（Desktop）">
+
+1. 打开 QQ 设置窗口中的「关于 QQ」，连续点击 5 次 CloverCore 版本号启用开发者模式。
+2. 进入 **CloverNT → 开发者选项 → 远程调试**。
+3. 打开「启用远程调试」开关即可立即启动服务，开关状态、监听地址、端口与访问令牌会自动持久化到 `<config_dir>/CloverCore/remote-debug.json`，下次启动自动保持。
+4. 在面板中可直接复制连接地址与访问令牌、重新生成令牌（旧连接立即断开）或一键断开全部活动连接。
+
+  </Tab>
+  <Tab value="无头模式（Headless）">
+
+无头版 `CloverCore` 发行包自带 `framework/clovernt-debug.cjs`，在 Node.js 环境附加阶段自动加载。
+
+首次运行后会在 `<config_dir>/CloverCore/remote-debug.json` 自动生成随机访问令牌（默认 `enabled: false`）。将 `enabled` 改为 `true` 并重启无头宿主即可启用：
+
+```json title="config/CloverCore/remote-debug.json"
+{
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 19850,
+    "token": "请使用不少于 32 字符的随机令牌"
+}
+```
+
+在远程服务器上调试无头实例时，推荐保持 `host` 为 `"127.0.0.1"` 并通过 SSH 本地端口转发（`ssh -L 19850:127.0.0.1:19850 user@server`）接入。
+
+  </Tab>
+</Tabs>
+
+## 连接握手与安全边界
+
+- **传输层**：标准 RFC 6455 WebSocket，仅接受 UTF-8 Text Frame（发送 Binary Frame 会以状态码 `1003` 关闭连接；普通 HTTP 请求返回 `426 Upgrade Required`）。
+- **令牌鉴权**（常量时间比对，失败返回 HTTP `401 Unauthorized`）：
+  - **推荐（CLI / 脚本 / IDE 工具）**：HTTP Header `Authorization: Bearer <token>`
+  - **兼容查询参数**：`ws://127.0.0.1:19850/?token=<token>`
+- **跨站连接拦截**：若握手请求携带浏览器 `Origin` 头且不是 QQ 内部 `app://.` 来源，服务端直接返回 HTTP `403 Forbidden`，防止恶意网页探测或连接本机调试端口。
+- **非环回地址约束**：监听非本机环回地址（如 `0.0.0.0`）时强制要求配置非空 `token`。
+- **CloverGuard 边界**：远程调试**不提供**解锁 CloverGuard 的接口，`runtime.guard` 为只读查询；所有 `packet.*` 调用均严格受宿主当前 CloverGuard 锁定状态限制。
+- **连接限流与心跳**：单条消息上限 `4 MiB`，最多允许 `16` 个并发客户端，服务端每 `30s` 发送 WebSocket `Ping` 自动清理无响应连接。
+
+## JSON-RPC 2.0 报文与类型编码
+
+### 请求、响应与推送
+
+```json
+// 客户端请求
+{ "jsonrpc": "2.0", "id": 1, "method": "plugins.reload", "params": { "name": "MyPlugin" } }
+
+// 服务端成功响应
+{ "jsonrpc": "2.0", "id": 1, "result": { "ok": true, "count": 1 } }
+
+// 服务端错误响应
+{ "jsonrpc": "2.0", "id": 1, "error": { "code": -32004, "message": "Packet API is locked by CloverGuard" } }
+
+// 服务端主动推送（无 id 字段）
+{ "jsonrpc": "2.0", "method": "logs.entry", "params": { "subscriptionId": 1, "entry": { ... } } }
+```
+
+### 错误码
+
+<TypeTable
+  type={{
+    '-32700 (ParseError)': { type: 'number', description: 'JSON 解析失败。' },
+    '-32600 (InvalidRequest)': { type: 'number', description: '不符合 JSON-RPC 2.0 请求对象格式。' },
+    '-32601 (MethodNotFound)': { type: 'number', description: '请求的方法名不存在。' },
+    '-32602 (InvalidParams)': { type: 'number', description: '参数类型缺失或不合法。' },
+    '-32603 (InternalError)': { type: 'number', description: '执行过程中抛出未捕获异常。' },
+    '-32001 (Unavailable)': { type: 'number', description: '当前运行模式不支持该能力（例如无头模式下请求渲染进程求值）。' },
+    '-32003 (Timeout)': { type: 'number', description: '代码求值、NT 接口调用或网络包等待超时。' },
+    '-32004 (GuardLocked)': { type: 'number', description: '目标接口当前被 CloverGuard 锁定。' },
+    '-32005 (ActionFailed)': { type: 'number', description: '业务操作失败（如目标插件、窗口或 NT 服务方法不存在）。' },
+  }}
+/>
+
+### 特殊数据类型编解码
+
+为了在 JSON 中无损传递 64 位 UIN（`bigint`）、二进制缓冲区（`Uint8Array`）与异常对象，协议统一使用 `$type` 包装对象；向 `events.emit`、`bridge.call`、`nt.call` 传参时同样支持反向还原：
+
+| JS / C++ 类型 | JSON 编码表示 | 支持作为入参还原 |
+| --- | --- | --- |
+| `bigint` | `{ "$type": "bigint", "value": "123456789" }` | 是 |
+| `Uint8Array` / `Buffer` | `{ "$type": "bytes", "encoding": "base64", "byteLength": 3, "data": "YWJj" }` | 是（支持 `base64` 或 `hex`） |
+| `undefined` | `{ "$type": "undefined" }` | 是 |
+| `Date` | `{ "$type": "date", "value": "2026-12-10T12:00:00.000Z" }` | 是 |
+| `Error` | `{ "$type": "error", "name": "TypeError", "message": "...", "stack": "..." }` | 否（仅出参） |
+
+循环引用、超深层级对象与超长字符串会被安全标记截断（如 `{ "$type": "circular" }`），不会导致序列化崩溃。
+
+## 方法参考
+
+### 1. 元信息与运行时（`debug.*` / `runtime.*`）
+
+- **`debug.hello`**：返回 `{ protocolVersion, mode, hasUI, version, capabilities, methods }`，适合连接后自发现。
+- **`debug.ping`**：应用层心跳，返回 `{ pong: true, timestampMs }`。
+- **`runtime.info`**：返回宿主运行模式（`desktop` / `headless`）、`hasUI`、CloverCore/CloverLoader/QQ 版本、`coreDir`、`pluginsDir`、`configDir`、`dataDir`、`coreConfigDir`、`coreDataDir`、`logsDir`、PID、运行时长、Node/V8/Electron 版本与 `packetReady`。
+- **`runtime.guard`**：只读查询 CloverGuard 状态，返回 `{ available, lockedMask, packetLocked, credentialLocked, patchGuardActive, patchGuardEnabledNext, patchGuardRestartPending }`。
+
+### 2. 插件管理（`plugins.*`）
+
+- **`plugins.list`**：参数 `{ includeLogo?: boolean }`（默认不返回 base64 图标以减小体积），返回全部已发现插件列表。
+- **`plugins.get`**：参数 `{ name: string, includeLogo?: boolean }`，按插件名或完整 ID 查询单个插件详情及当前活跃的 JS 单元（`activeJsUnits`）。
+- **`plugins.load` / `plugins.unload` / `plugins.reload` / `plugins.enable` / `plugins.disable`**：参数 `{ name: string }`，返回 `{ ok, error?, count }`。
+- **`plugins.rescan`**：重新扫描 `plugins/` 目录，返回 `{ ok, error?, count }`。
+- **`plugins.subscribe` / `plugins.unsubscribe`**：订阅或取消订阅插件状态变更通知（推送 `plugins.changed`）。
+
+### 3. 窗口控制（`windows.*`）
+
+- **`windows.list`**：参数 `{ kind?: string }`，列出受信任的 QQ 窗口 `{ id, kind, name, route, url }[]`（无头模式返回 `[]`）。
+- **`windows.reload`**：参数 `{ windowId?: number, kind?: string }`，重载指定窗口或全部受信任窗口，返回 `{ reloaded: number }`（无头模式返回 `{ reloaded: 0 }`）。
+
+### 4. 实时日志（`logs.*`）
+
+CloverCore 内部维护最近 `500` 条跨 C++ 与 JS 的全局日志环形缓冲，即使在连接调试器前打印的启动日志也可直接回溯。
+
+- **`logs.recent`**：参数 `{ limit?: number, minLevel?: number | string, title?: string }`（`limit` 默认 `100`，上限 `500`；`minLevel` 支持 `0..4` 或 `"debug" | "info" | "warn" | "error" | "fatal"`）。
+- **`logs.subscribe`**：参数 `{ minLevel?: number | string, title?: string, titles?: string[] }`，返回 `{ subscriptionId }`，实时推送 `logs.entry`。仅当存在活跃日志订阅者时才会挂载底层 C++ 全局日志回调，无订阅时零额外开销。
+- **`logs.unsubscribe`**：参数 `{ subscriptionId: number }`。
+- **`logs.listLoggers`**：列出当前注册表中所有存活的 `Logger` 及其 `minLevel`。
+- **`logs.setLevel`**：参数 `{ title: string, level: number | string }`，动态调整指定日志器（或传入 `"*"` 调整全部存活日志器）的最低输出级别。
+
+### 5. 远程代码求值（`eval.run`）
+
+参数：
+
+```json
+{
+    "target": "main",
+    "code": "return clovernt.plugins.map(p => p.name)",
+    "windowId": 1,
+    "awaitPromise": true,
+    "timeoutMs": 10000
+}
+```
+
+- `target: "main"`：在主进程 Node.js 上下文执行，作用域内直接注入 `clovernt`、`binding`、`process`、`Buffer`、`require`、`windows`，同时支持单行表达式（如 `1 + 1`）与多语句函数体（含顶层 `await`）。
+- `target: "renderer"`（仅桌面模式）：在 `windowId` 对应的受信任渲染进程窗口中执行，无头模式下调用会返回 `-32001 (Unavailable)`。
+
+### 6. 事件总线（`events.*`）
+
+- **`events.topics`**：列出当前 EventBus 上所有拥有监听器的主题及 `listenerCount`。
+- **`events.subscribe`**：参数 `{ topic: string }`，以只读 `Monitor` 优先级监听指定主题并推送 `events.message`。
+- **`events.unsubscribe`**：参数 `{ subscriptionId: number }`。
+- **`events.emit`**：参数 `{ topic: string, args?: unknown[] }`，向事件总线广播事件并返回 `{ delivered, topic }`。
+
+### 7. 跨语言 Bridge（`bridge.*`）
+
+- **`bridge.inspect`**：列出所有插件命名空间下注册的 `exposed` 值、`rpcs`、`streams` 与 `sharedMemories` 元数据（含可见性、暴露范围、队列容量与订阅数）。
+- **`bridge.get`**：参数 `{ plugin: string, name: string }`，读取目标插件公开暴露的值。
+- **`bridge.call`**：参数 `{ plugin: string, name: string, args?: unknown[] }`，调用目标插件公开的 Bridge RPC。
+- **`bridge.subscribe` / `bridge.unsubscribe`**：参数 `{ plugin: string, name: string }`，订阅目标插件公开的有界数据流，实时推送 `bridge.stream`。
+
+### 8. NT 业务服务（`nt.*`）
+
+- **`nt.services`**：自动枚举 `clovernt.nt` 上的顶层方法与各子服务（如 `msg`、`group`、`friend`、`user`、`file`、`auth`、`system` 等）的方法列表。
+- **`nt.call`**：参数 `{ service?: string, method: string, args?: unknown[], timeoutMs?: number }`，动态调用 `clovernt.nt[service][method](...args)` 并自动等待 Promise 完成。
+
+### 9. 底层网络包（`packet.*`）
+
+- **`packet.status`**：查询 `{ available, ready, guardAvailable, packetLocked, credentialLocked }`。
+- **`packet.send`**：参数 `{ command: string, body: string, encoding?: "base64" | "hex" }`，发送 SSO 包并返回 `{ command, seq }`（受 CloverGuard `Packet` 锁限制）。
+- **`packet.call`**：参数 `{ command: string, body: string, encoding?: "base64" | "hex", timeoutMs?: number }`，发送并等待回包。
+- **`packet.subscribe` / `packet.unsubscribe`**：参数 `{ channel?: "sso-recv" | "sso-send" | "o3-recv" | "o3-send" | "credential", commandPrefix?: string, commands?: string[] }`，按通道与命令过滤订阅底层包事件，推送 `packet.event`。
+
+## 会话级订阅自动回收
+
+所有通过 `*.subscribe` 创建的订阅均绑定在当前 WebSocket 连接会话上。当客户端主动断开、心跳超时或重新生成令牌导致连接关闭时，服务端会自动注销该连接创建的全部日志、插件、事件总线、Bridge 流与网络包监听器，不会残留僵尸回调。
+
+## 客户端接入示例（Node.js）
+
+Node.js 22+ 可直接使用内置 `WebSocket`（或使用 `ws` 库通过 Header 传递 Bearer 令牌）：
+
+```js title="debug-client.mjs"
+const token = '替换为 remote-debug.json 中的 token';
+const ws = new WebSocket(`ws://127.0.0.1:19850/?token=${encodeURIComponent(token)}`);
+
+let nextId = 1;
+const pending = new Map();
+
+function rpc(method, params = {}) {
+    const id = nextId++;
+    ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+    return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+}
+
+ws.addEventListener('message', (ev) => {
+    const msg = JSON.parse(String(ev.data));
+    if (msg.id !== undefined) {
+        const waiter = pending.get(msg.id);
+        if (waiter) {
+            pending.delete(msg.id);
+            msg.error ? waiter.reject(msg.error) : waiter.resolve(msg.result);
+        }
+        return;
+    }
+    if (msg.method === 'logs.entry') {
+        const e = msg.params.entry;
+        console.log(`[${e.time} ${e.levelName}] [${e.title}] ${e.text}`);
+    }
+});
+
+ws.addEventListener('open', async () => {
+    console.log('Connected:', await rpc('debug.hello'));
+    console.log('Plugins:', await rpc('plugins.list'));
+    await rpc('logs.subscribe', { minLevel: 'info' });
+});
+```

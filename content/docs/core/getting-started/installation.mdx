@@ -57,8 +57,9 @@ CloverLoader 默认扫描与 `CloverLoader.dll` 或 `libCloverLoader.so` 同级�
       <Folder name="framework" defaultOpen>
         <Folder name="assets" />
         <Folder name="sdk" />
-        <File name="clovernt-main.js" />
-        <File name="clovernt-preload.js" />
+        <File name="clovernt-main.cjs" />
+        <File name="clovernt-debug.cjs" />
+        <File name="clovernt-preload.cjs" />
         <File name="clovernt-renderer.js" />
       </Folder>
       <File name="clover.json" />
@@ -69,9 +70,9 @@ CloverLoader 默认扫描与 `CloverLoader.dll` 或 `libCloverLoader.so` 同级�
 
 Linux 平台下的动态库文件名为 `CloverCore.so`（不带 `lib` 前缀），其余目录结构一致。
 
-`framework/` 目录必须完整保留，里面包含主进程脚本 `clovernt-main.js`、预加载脚本 `clovernt-preload.js`、设置面板渲染脚本 `clovernt-renderer.js`、静态资源 `assets/` 以及 JavaScript SDK 运行时目录 `sdk/`。
+`framework/` 目录必须完整保留，里面包含主进程脚本 `clovernt-main.cjs`、远程调试模块 `clovernt-debug.cjs`、预加载脚本 `clovernt-preload.cjs`、设置面板渲染脚本 `clovernt-renderer.js`、静态资源 `assets/` 以及 JavaScript SDK 运行时目录 `sdk/`。
 
-修改过字体或界面配置后，`CloverCore/` 下会生成 `config/ui.json`。升级 CloverCore 时保留该文件即可保留原有界面设置。
+CloverCore 的自身配置与其他插件统一存放在 `<config_dir>/CloverCore/` 下（包括界面与字体配置 `ui.json`、远程调试配置 `remote-debug.json`）；升级 `plugins/CloverCore/` 时不会覆盖这些配置。若存在旧版 `plugins/CloverCore/config/ui.json`，首次启动时会自动迁移。
 
 </Step>
 <Step>
