@@ -78,25 +78,33 @@ export function ApiPageToolbar({ forceShow = false }: { forceShow?: boolean }) {
     return [...exactAndPrefix, ...bodyMatches];
   }, [ctx]);
 
+  const topLevelCount = useMemo(() => {
+    if (!ctx) return 0;
+    const primary = ctx.symbols.filter((s) => s.kind !== 'property').length;
+    return primary > 0 ? primary : ctx.symbols.length;
+  }, [ctx]);
+
   if (!ctx) return null;
 
   const shouldRender =
-    forceShow || (ctx.isReferencePage && ctx.symbols.length >= 6);
+    forceShow || (ctx.isReferencePage && topLevelCount >= 4);
   if (!shouldRender) return null;
 
   const hasMethodItems = ctx.symbols.some((s) => s.kind === 'method');
 
   return (
-    <div className="not-prose my-5 rounded-2xl border border-fd-border bg-fd-card/95 p-3 text-sm shadow-xs">
+    <div className="not-prose mt-1 mb-2 rounded-2xl border border-fd-border bg-fd-card/95 p-3 text-sm shadow-xs">
       <div className="flex flex-wrap items-center gap-2.5">
         <div className="relative min-w-56 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-fd-muted-foreground" />
           <input
             ref={inputRef}
-            type="search"
+            type="text"
+            spellCheck={false}
+            autoComplete="off"
             value={ctx.filterQuery}
             onChange={(e) => ctx.setFilterQuery(e.target.value)}
-            placeholder={`在本页 ${ctx.symbols.length} 项定义中检索名称、参数、类型或说明 (Alt+F)...`}
+            placeholder={`检索本页 ${topLevelCount} 项接口与数据结构，支持参数、字段与说明 (Alt+F)...`}
             className="h-9 w-full rounded-xl border border-fd-border bg-fd-background pr-8 pl-9 text-xs text-fd-foreground placeholder:text-fd-muted-foreground focus:border-fd-primary focus:ring-2 focus:ring-fd-primary/20 focus:outline-none"
           />
           {ctx.filterQuery ? (
@@ -107,7 +115,7 @@ export function ApiPageToolbar({ forceShow = false }: { forceShow?: boolean }) {
                 ctx.setFilterQuery('');
                 inputRef.current?.focus();
               }}
-              className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded-md p-1 text-fd-muted-foreground hover:bg-fd-accent hover:text-fd-foreground"
+              className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded-md p-1 text-fd-muted-foreground outline-none hover:bg-fd-accent hover:text-fd-foreground focus-visible:ring-2 focus-visible:ring-fd-ring"
             >
               <X className="size-3.5" />
             </button>
@@ -124,7 +132,7 @@ export function ApiPageToolbar({ forceShow = false }: { forceShow?: boolean }) {
               type="button"
               onClick={() => ctx.setDensity('detailed')}
               className={cn(
-                'inline-flex h-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 font-medium transition-colors',
+                'inline-flex h-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-fd-ring',
                 ctx.density === 'detailed'
                   ? 'bg-fd-primary/12 text-fd-primary'
                   : 'text-fd-muted-foreground hover:text-fd-foreground',
@@ -137,7 +145,7 @@ export function ApiPageToolbar({ forceShow = false }: { forceShow?: boolean }) {
               type="button"
               onClick={() => ctx.setDensity('compact')}
               className={cn(
-                'inline-flex h-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 font-medium transition-colors',
+                'inline-flex h-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-fd-ring',
                 ctx.density === 'compact'
                   ? 'bg-fd-primary/12 text-fd-primary'
                   : 'text-fd-muted-foreground hover:text-fd-foreground',
@@ -158,12 +166,12 @@ export function ApiPageToolbar({ forceShow = false }: { forceShow?: boolean }) {
           </span>
           {ctx.sections.map((sec) => (
             <button
-              key={sec.groupId}
+              key={sec.anchorId}
               type="button"
               onClick={() => ctx.jumpToAnchor(sec.anchorId)}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-fd-border/70 bg-fd-background px-2 py-0.5 text-xs text-fd-foreground/85 transition-colors hover:border-fd-primary/40 hover:bg-fd-accent hover:text-fd-foreground"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-fd-border/75 bg-fd-background px-2.5 py-0.5 text-xs text-fd-foreground/85 outline-none transition-colors hover:border-fd-primary/40 hover:bg-fd-accent hover:text-fd-foreground focus-visible:ring-2 focus-visible:ring-fd-ring"
             >
-              <span className="max-w-44 truncate">{sec.title}</span>
+              <span className="max-w-48 truncate">{sec.title}</span>
               <span className="rounded bg-fd-muted px-1 font-mono text-[10px] text-fd-muted-foreground">
                 {sec.count}
               </span>
@@ -176,14 +184,13 @@ export function ApiPageToolbar({ forceShow = false }: { forceShow?: boolean }) {
         <div className="mt-2.5 border-t border-fd-border/60 pt-2.5">
           <div className="mb-1.5 flex items-center justify-between text-xs text-fd-muted-foreground">
             <span>
-              共匹配 <strong className="text-fd-foreground">{matchedSymbols.length}</strong> /{' '}
-              {ctx.symbols.length} 项（点击可直接跳转，下方表格已同步过滤）
+              共匹配 <strong className="text-fd-foreground">{matchedSymbols.length}</strong> 项（点击可直接跳转，下方表格已同步过滤）
             </span>
             {matchedSymbols.length === 0 ? (
               <button
                 type="button"
                 onClick={() => ctx.setFilterQuery('')}
-                className="cursor-pointer text-fd-primary hover:underline"
+                className="cursor-pointer rounded text-fd-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-fd-ring"
               >
                 重置检索
               </button>
@@ -197,7 +204,7 @@ export function ApiPageToolbar({ forceShow = false }: { forceShow?: boolean }) {
                   type="button"
                   onClick={() => ctx.jumpToAnchor(sym.id)}
                   title={sym.summary}
-                  className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-fd-border bg-fd-background px-2 py-1 text-xs transition-colors hover:border-fd-primary/50 hover:bg-fd-accent"
+                  className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-fd-border bg-fd-background px-2 py-1 text-xs outline-none transition-colors hover:border-fd-primary/50 hover:bg-fd-accent focus-visible:ring-2 focus-visible:ring-fd-ring"
                 >
                   <span
                     className={cn(

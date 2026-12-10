@@ -1,8 +1,16 @@
 'use client';
 
-import { type ReactNode, useEffect, useId, useMemo, useState } from 'react';
+import {
+  type ReactNode,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Check, FileCode, Hash, Search, X } from 'lucide-react';
 import {
+  findEnclosingH2,
   InteractiveTypeExpression,
   type RegisteredFieldPreview,
   useApiPageContext,
@@ -50,6 +58,7 @@ export function StructTable({
   className,
 }: StructTableProps) {
   const reactId = useId().replace(/:/g, '');
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const ctx = useApiPageContext();
   const [localFilter, setLocalFilter] = useState('');
   const [copied, setCopied] = useState(false);
@@ -80,7 +89,22 @@ export function StructTable({
       fields: previewFields,
     });
 
-    const unregisterGroup = ctx.registerGroup(reactId, null, [
+    const enclosingH2 = containerRef.current
+      ? findEnclosingH2(containerRef.current)
+      : null;
+
+    const unregisterGroup = ctx.registerGroup(
+      reactId,
+      enclosingH2
+        ? {
+            groupId: reactId,
+            anchorId: enclosingH2.id,
+            title: enclosingH2.title,
+            kind: 'structs',
+            count: 1,
+          }
+        : null,
+      [
       {
         id: anchorId,
         name,
@@ -131,7 +155,7 @@ export function StructTable({
     filteredEntries.length === 0 &&
     !(summary && summary.toLowerCase().includes(ctx.normalizedQuery))
   ) {
-    return <div id={anchorId} className="hidden" aria-hidden />;
+    return <div ref={containerRef} id={anchorId} className="hidden" aria-hidden />;
   }
 
   const isHighlighted = ctx?.highlightedId === anchorId;
@@ -139,6 +163,7 @@ export function StructTable({
 
   return (
     <div
+      ref={containerRef}
       id={anchorId}
       className={cn(
         'not-prose @container my-5 overflow-hidden rounded-2xl border bg-fd-card text-sm text-fd-card-foreground transition-all scroll-m-24',
@@ -188,7 +213,7 @@ export function StructTable({
               setCopied(true);
               window.setTimeout(() => setCopied(false), 1400);
             }}
-            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-fd-muted-foreground hover:bg-fd-accent hover:text-fd-foreground"
+            className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-fd-muted-foreground outline-none hover:bg-fd-accent hover:text-fd-foreground focus-visible:ring-2 focus-visible:ring-fd-ring"
           >
             {copied ? (
               <Check className="size-3.5 text-emerald-500" />
@@ -202,7 +227,9 @@ export function StructTable({
           <div className="relative w-48 max-w-full">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fd-muted-foreground" />
             <input
-              type="search"
+              type="text"
+              spellCheck={false}
+              autoComplete="off"
               value={localFilter}
               onChange={(e) => setLocalFilter(e.target.value)}
               placeholder="筛选字段..."
@@ -213,7 +240,7 @@ export function StructTable({
                 type="button"
                 aria-label="清除字段筛选"
                 onClick={() => setLocalFilter('')}
-                className="absolute top-1/2 right-1.5 -translate-y-1/2 cursor-pointer rounded p-0.5 text-fd-muted-foreground hover:text-fd-foreground"
+                className="absolute top-1/2 right-1.5 -translate-y-1/2 cursor-pointer rounded p-0.5 text-fd-muted-foreground outline-none hover:text-fd-foreground focus-visible:ring-2 focus-visible:ring-fd-ring"
               >
                 <X className="size-3" />
               </button>

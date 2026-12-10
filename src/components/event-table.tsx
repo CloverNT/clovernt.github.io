@@ -10,6 +10,9 @@ import {
 } from 'react';
 import { Check, Copy, Lock, ShieldAlert } from 'lucide-react';
 import {
+  extractHeadingText,
+  findEnclosingH2,
+  formatSectionPillTitle,
   InteractiveTypeExpression,
   type RegisteredSymbolItem,
   useApiPageContext,
@@ -60,7 +63,7 @@ function CopyTopicButton({ topic }: { topic: string }) {
         setCopied(true);
         window.setTimeout(() => setCopied(false), 1400);
       }}
-      className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-fd-muted-foreground/70 hover:bg-fd-accent hover:text-fd-foreground"
+      className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-fd-muted-foreground/70 outline-none hover:bg-fd-accent hover:text-fd-foreground focus-visible:ring-2 focus-visible:ring-fd-ring"
     >
       {copied ? (
         <Check className="size-3 text-emerald-500" />
@@ -102,17 +105,23 @@ export function EventTable({
     let headingId = baseAnchorId;
     const el = containerRef.current;
 
+    const enclosingH2 = el ? findEnclosingH2(el) : null;
     if (el && !sectionTitle) {
-      let cur: Element | null = el.previousElementSibling;
-      let steps = 0;
-      while (cur && steps < 4) {
-        if (cur.tagName === 'H2' || cur.tagName === 'H3') {
-          sectionTitle = (cur.textContent ?? '').trim();
-          if (cur.id) headingId = cur.id;
-          break;
+      if (enclosingH2) {
+        sectionTitle = enclosingH2.title;
+        headingId = enclosingH2.id;
+      } else {
+        let cur: Element | null = el.previousElementSibling;
+        let steps = 0;
+        while (cur && steps < 4) {
+          if (cur.tagName === 'H2' || cur.tagName === 'H3') {
+            sectionTitle = formatSectionPillTitle(extractHeadingText(cur));
+            if (cur.id) headingId = cur.id;
+            break;
+          }
+          cur = cur.previousElementSibling;
+          steps += 1;
         }
-        cur = cur.previousElementSibling;
-        steps += 1;
       }
     }
 
@@ -137,7 +146,7 @@ export function EventTable({
         ? {
             groupId: reactId,
             anchorId: headingId,
-            title: sectionTitle.replace(/（.*?）/g, '').trim() || sectionTitle,
+            title: formatSectionPillTitle(sectionTitle),
             kind: 'events',
             count: entries.length,
           }
@@ -194,7 +203,7 @@ export function EventTable({
                 type="button"
                 onClick={() => setCapFilter('all')}
                 className={cn(
-                  'cursor-pointer rounded-lg px-2 py-0.5 font-medium transition-colors',
+                  'cursor-pointer rounded-lg px-2 py-0.5 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-fd-ring',
                   capFilter === 'all'
                     ? 'bg-fd-primary/12 text-fd-primary'
                     : 'text-fd-muted-foreground hover:text-fd-foreground',
@@ -207,7 +216,7 @@ export function EventTable({
                   type="button"
                   onClick={() => setCapFilter('cancellable')}
                   className={cn(
-                    'cursor-pointer rounded-lg px-2 py-0.5 font-medium transition-colors',
+                    'cursor-pointer rounded-lg px-2 py-0.5 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-fd-ring',
                     capFilter === 'cancellable'
                       ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
                       : 'text-fd-muted-foreground hover:text-fd-foreground',
@@ -221,7 +230,7 @@ export function EventTable({
                   type="button"
                   onClick={() => setCapFilter('mutable')}
                   className={cn(
-                    'cursor-pointer rounded-lg px-2 py-0.5 font-medium transition-colors',
+                    'cursor-pointer rounded-lg px-2 py-0.5 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-fd-ring',
                     capFilter === 'mutable'
                       ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
                       : 'text-fd-muted-foreground hover:text-fd-foreground',

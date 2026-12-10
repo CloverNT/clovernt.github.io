@@ -11,6 +11,9 @@ import {
 } from 'react';
 import { Check, ChevronDown, Hash, Search, X } from 'lucide-react';
 import {
+  extractHeadingText,
+  findEnclosingH2,
+  formatSectionPillTitle,
   InteractiveTypeExpression,
   type RegisteredFieldPreview,
   type RegisteredSymbolItem,
@@ -111,7 +114,7 @@ function AnchorCopyButton({ anchorId }: { anchorId?: string }) {
         setCopied(true);
         window.setTimeout(() => setCopied(false), 1400);
       }}
-      className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-fd-muted-foreground/60 opacity-0 transition-opacity group-hover/row:opacity-100 hover:bg-fd-accent hover:text-fd-foreground focus-visible:opacity-100"
+      className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-fd-muted-foreground/60 opacity-0 outline-none transition-opacity group-hover/row:opacity-100 hover:bg-fd-accent hover:text-fd-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-fd-ring"
     >
       {copied ? (
         <Check className="size-3 text-emerald-500" />
@@ -429,7 +432,6 @@ export function TypeTable({
     if (!ctx) return;
     const el = containerRef.current;
     let discoveredHeading = title ?? '';
-    let discoveredHeadingId = baseAnchorId;
     let discoveredSummary = summary ?? '';
     let discoveredCodeName = structName ?? '';
 
@@ -442,15 +444,15 @@ export function TypeTable({
           discoveredSummary = (cursor.textContent ?? '').trim();
         }
         if (tag === 'H2' || tag === 'H3' || tag === 'H4') {
+          const cleanText = extractHeadingText(cursor);
           if (!discoveredHeading) {
-            discoveredHeading = (cursor.textContent ?? '').trim();
-          }
-          if (cursor.id && !id) {
-            discoveredHeadingId = cursor.id;
+            discoveredHeading = cleanText;
           }
           if (!discoveredCodeName) {
-            const codeEl = cursor.querySelector('code');
-            const candidate = (codeEl?.textContent ?? cursor.textContent ?? '').trim();
+            const codeEl = cursor.querySelector(
+              ':scope > a[data-card] code, code',
+            );
+            const candidate = (codeEl?.textContent ?? cleanText).trim();
             if (/^[A-Z][A-Za-z0-9_]*$/.test(candidate)) {
               discoveredCodeName = candidate;
             }
@@ -461,6 +463,8 @@ export function TypeTable({
         steps += 1;
       }
     }
+
+    const enclosingH2 = el ? findEnclosingH2(el) : null;
 
     const symbols: RegisteredSymbolItem[] = entries.map(([name, item]) => {
       const itemAnchor = `${baseAnchorId}-${sanitizeAnchorPart(name)}`;
@@ -538,16 +542,20 @@ export function TypeTable({
       });
     }
 
-    const sectionInfo =
-      discoveredHeading && !isNamedType
-        ? {
-            groupId: reactId,
-            anchorId: discoveredHeadingId,
-            title: discoveredHeading.replace(/（.*?）/g, '').trim() || discoveredHeading,
-            kind: resolvedMode,
-            count: entries.length,
-          }
-        : null;
+    const sectionAnchor = enclosingH2?.id ?? baseAnchorId;
+    const sectionLabel =
+      enclosingH2?.title ??
+      (discoveredHeading ? formatSectionPillTitle(discoveredHeading) : '');
+
+    const sectionInfo = sectionLabel
+      ? {
+          groupId: reactId,
+          anchorId: sectionAnchor,
+          title: sectionLabel,
+          kind: isNamedType ? ('structs' as const) : resolvedMode,
+          count: isNamedType ? 1 : entries.length,
+        }
+      : null;
 
     const unregisterGroup = ctx.registerGroup(reactId, sectionInfo, symbols);
 
@@ -665,7 +673,9 @@ export function TypeTable({
             <div className="relative w-48 max-w-full">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fd-muted-foreground" />
               <input
-                type="search"
+                type="text"
+                spellCheck={false}
+                autoComplete="off"
                 value={localFilter}
                 onChange={(e) => setLocalFilter(e.target.value)}
                 placeholder="筛选字段..."
@@ -676,7 +686,7 @@ export function TypeTable({
                   type="button"
                   aria-label="清除字段筛选"
                   onClick={() => setLocalFilter('')}
-                  className="absolute top-1/2 right-1.5 -translate-y-1/2 cursor-pointer rounded p-0.5 text-fd-muted-foreground hover:text-fd-foreground"
+                  className="absolute top-1/2 right-1.5 -translate-y-1/2 cursor-pointer rounded p-0.5 text-fd-muted-foreground outline-none hover:text-fd-foreground focus-visible:ring-2 focus-visible:ring-fd-ring"
                 >
                   <X className="size-3" />
                 </button>

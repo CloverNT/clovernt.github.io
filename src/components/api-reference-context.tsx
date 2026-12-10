@@ -102,6 +102,74 @@ export function useApiPageContext() {
   return useContext(ApiPageContext);
 }
 
+export function extractHeadingText(heading: Element): string {
+  const cardAnchor = heading.querySelector(':scope > a[data-card]');
+  if (cardAnchor) {
+    const clone = cardAnchor.cloneNode(true) as Element;
+    clone
+      .querySelectorAll('button, .sr-only, [aria-hidden="true"]')
+      .forEach((n) => n.remove());
+    return (clone.textContent ?? '').trim();
+  }
+  const clone = heading.cloneNode(true) as Element;
+  clone
+    .querySelectorAll('button, .sr-only, [aria-hidden="true"]')
+    .forEach((n) => n.remove());
+  return (clone.textContent ?? '').trim();
+}
+
+export function formatSectionPillTitle(rawHeading: string): string {
+  return (
+    rawHeading
+      .replace(/（[^）]*）/g, '')
+      .replace(/\([^)]*\)/g, '')
+      .split(/\s+\/\s+/)[0]
+      ?.trim() || rawHeading.trim()
+  );
+}
+
+export function findEnclosingH2(
+  startEl: Element | null,
+): { id: string; title: string } | null {
+  let cursor = startEl?.previousElementSibling ?? null;
+  let fallbackH3: { id: string; title: string } | null = null;
+  let steps = 0;
+
+  while (cursor && steps < 120) {
+    if (cursor.tagName === 'H2') {
+      const text = extractHeadingText(cursor);
+      if (text && cursor.id) {
+        return { id: cursor.id, title: formatSectionPillTitle(text) };
+      }
+    } else if (cursor.tagName === 'H3' && !fallbackH3) {
+      const text = extractHeadingText(cursor);
+      if (text && cursor.id) {
+        fallbackH3 = { id: cursor.id, title: formatSectionPillTitle(text) };
+      }
+    }
+    cursor = cursor.previousElementSibling;
+    steps += 1;
+  }
+
+  return fallbackH3;
+}
+
+function getDocsScrollContainer(): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  let cur: HTMLElement | null = document.getElementById('nd-page')?.parentElement ?? null;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const style = window.getComputedStyle(cur);
+    if (
+      (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+      cur.scrollHeight > cur.clientHeight
+    ) {
+      return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
 const KIND_BADGE_LABELS: Record<ApiTypeKind, string> = {
   struct: 'struct',
   enum: 'enum',
@@ -166,15 +234,18 @@ export function ApiPageProvider({
       }
 
       const nextSections: RegisteredSectionGroup[] = [];
+      const sectionByAnchor = new Map<string, RegisteredSectionGroup>();
       const nextSymbols: RegisteredSymbolItem[] = [];
-      const seenSectionTitles = new Set<string>();
 
       for (const entry of groupsMapRef.current.values()) {
         if (entry.section && entry.section.title) {
-          const dedupeKey = `${entry.section.anchorId}::${entry.section.title}`;
-          if (!seenSectionTitles.has(dedupeKey)) {
-            seenSectionTitles.add(dedupeKey);
-            nextSections.push(entry.section);
+          const existing = sectionByAnchor.get(entry.section.anchorId);
+          if (existing) {
+            existing.count += entry.section.count;
+          } else {
+            const copy = { ...entry.section };
+            sectionByAnchor.set(copy.anchorId, copy);
+            nextSections.push(copy);
           }
         }
         nextSymbols.push(...entry.symbols);
@@ -255,8 +326,9 @@ export function ApiPageProvider({
 
       setPreview(null);
       if (sourceLabel) {
+        const scroller = getDocsScrollContainer();
         setReturnTarget({
-          scrollY: window.scrollY,
+          scrollY: scroller ? scroller.scrollTop : window.scrollY,
           label: sourceLabel,
         });
       }
@@ -352,9 +424,14 @@ export function ApiPageProvider({
             onClick={() => {
               const targetY = returnTarget.scrollY;
               setReturnTarget(null);
-              window.scrollTo({ top: targetY, behavior: 'smooth' });
+              const scroller = getDocsScrollContainer();
+              if (scroller) {
+                scroller.scrollTo({ top: targetY, behavior: 'smooth' });
+              } else {
+                window.scrollTo({ top: targetY, behavior: 'smooth' });
+              }
             }}
-            className="inline-flex cursor-pointer items-center gap-1.5 text-fd-primary hover:underline"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full text-fd-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-fd-ring"
           >
             <CornerUpLeft className="size-3.5 shrink-0" />
             <span>
@@ -365,7 +442,7 @@ export function ApiPageProvider({
             type="button"
             aria-label="关闭返回提示"
             onClick={() => setReturnTarget(null)}
-            className="ms-1 cursor-pointer rounded-full p-0.5 text-fd-muted-foreground hover:bg-fd-accent hover:text-fd-foreground"
+            className="ms-1 cursor-pointer rounded-full p-0.5 text-fd-muted-foreground outline-none hover:bg-fd-accent hover:text-fd-foreground focus-visible:ring-2 focus-visible:ring-fd-ring"
           >
             <X className="size-3" />
           </button>
@@ -435,7 +512,7 @@ function StructPreviewOverlay({
           <button
             type="button"
             onClick={onJump}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-fd-primary/10 px-2 py-0.5 text-[11px] font-medium text-fd-primary transition-colors hover:bg-fd-primary/20"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-fd-primary/10 px-2 py-0.5 text-[11px] font-medium text-fd-primary outline-none transition-colors hover:bg-fd-primary/20 focus-visible:ring-2 focus-visible:ring-fd-ring"
           >
             <span>跳转定义</span>
             <ArrowDownRight className="size-3" />
@@ -444,7 +521,7 @@ function StructPreviewOverlay({
             type="button"
             aria-label="关闭预览"
             onClick={onClose}
-            className="cursor-pointer rounded-md p-1 text-fd-muted-foreground hover:bg-fd-accent hover:text-fd-foreground"
+            className="cursor-pointer rounded-md p-1 text-fd-muted-foreground outline-none hover:bg-fd-accent hover:text-fd-foreground focus-visible:ring-2 focus-visible:ring-fd-ring"
           >
             <X className="size-3.5" />
           </button>
@@ -587,7 +664,7 @@ export function InteractiveTypeExpression({
                 ctx.scheduleClosePreview();
               }}
               title={`悬停预览 ${localStruct.name} 字段，点击跳转至定义`}
-              className="cursor-pointer rounded-xs border-b border-dashed border-fd-primary/65 px-0.5 font-medium text-fd-primary transition-colors hover:border-fd-primary hover:bg-fd-primary/10"
+              className="cursor-pointer rounded-xs border-b border-dashed border-fd-primary/65 px-0.5 font-medium text-fd-primary outline-none transition-colors hover:border-fd-primary hover:bg-fd-primary/10 focus-visible:ring-2 focus-visible:ring-fd-ring"
             >
               {seg.value}
             </button>
@@ -612,7 +689,7 @@ export function InteractiveTypeExpression({
                     ctx.jumpToAnchor(hashPart, sourceLabel);
                   }}
                   title={globalType.summary}
-                  className="cursor-pointer rounded-xs border-b border-dashed border-fd-primary/60 px-0.5 font-medium text-fd-primary hover:bg-fd-primary/10"
+                  className="cursor-pointer rounded-xs border-b border-dashed border-fd-primary/60 px-0.5 font-medium text-fd-primary outline-none hover:bg-fd-primary/10 focus-visible:ring-2 focus-visible:ring-fd-ring"
                 >
                   {seg.value}
                 </button>
