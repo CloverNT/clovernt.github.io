@@ -98,7 +98,7 @@ ctx.ipcMain.handle('demo:ping', (event) => {
 
 ## 入口导出约定
 
-推荐使用 ESM 默认导出，并用 `@clovernt/sdk` 的 `definePlugin` 辅助函数包裹（运行时是恒等函数，用于让 TypeScript 自动推断 `ctx: CloverContext` 类型）：
+推荐使用 ESM 默认导出，并按入口所在执行环境分别使用 `@clovernt/sdk` 的 `definePlugin`（主进程 `entry`）、`definePreloadPlugin`（预加载 `preloadEntry`）与 `defineRendererPlugin`（渲染层 `rendererEntry`）辅助函数包裹（运行时均为恒等函数，用于让 TypeScript 精确推断对应环境的 `ctx` 类型）：
 
 ```ts title="main.js"
 import { definePlugin } from '@clovernt/sdk';
@@ -144,7 +144,8 @@ export default definePlugin({
 
 - 主进程 ESM 入口支持顶层 `await`；顶层同步抛错或顶层 `await` Promise 拒绝会直接判定为加载失败并自动回滚已注册资源。
 - 如果异步函数式入口返回的 Promise 在插件已被提前卸载后才解析出清理函数，框架会在 Promise 完成时立即执行该清理函数。
-- 在 ESM 模式的 `rendererEntry` 中，入口函数收到的参数为 `window.clovernt`（即 `cloverntRenderer`），模块执行期间通过 `clover:renderer`（或入参 `ctx`）注册的路由监听、DOM 观察器、注入样式、Webpack / Store / Vue / 聊天钩子以及 `ui.registerSettingsPage` 设置页都会自动记在当前插件名下，并在卸载或热重载时自动移除。
+- 在 `preloadEntry` 中，入口函数收到的 `ctx` 类型为 `CloverPreloadContext`（包含 `name`、`logger`、`bridge`、`log`、`invoke`、`send`、`on`，也可直接导入 `clover:preload`）。
+- 在 ESM 模式的 `rendererEntry` 中，入口函数收到的 `ctx` 类型为 `CloverRendererContext`（在 `window.clovernt` / `cloverntRenderer` 基础上额外附带当前插件的 `name`、`logger` 与 `onUnload`），模块执行期间通过 `clover:renderer`（或入参 `ctx`）注册的路由监听、DOM 观察器、注入样式、Webpack / Store / Vue / 聊天钩子以及 `ui.registerSettingsPage` 设置页都会自动记在当前插件名下，并在卸载或热重载时自动移除。
 
 ## `ctx` 上下文内容
 

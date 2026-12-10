@@ -9,10 +9,10 @@ icon: Braces
 JavaScript 插件的目录结构与配置方式见 [JavaScript 插件开发](/docs/core/plugins/javascript)。
 
 ```ts title="引入"
-import { clovernt, cloverntRenderer, definePlugin } from '@clovernt/sdk';
+import { clovernt, cloverntPreload, cloverntRenderer, definePlugin, definePreloadPlugin, defineRendererPlugin } from '@clovernt/sdk';
 import { group, msg } from 'clover:nt';
 import { chat, dom, page, ui, webpack } from 'clover:renderer';
-import type { CloverContext, PluginDefinition } from '@clovernt/sdk';
+import type { CloverContext, CloverPreloadContext, CloverRendererContext, PluginDefinition } from '@clovernt/sdk';
 ```
 
 `@clovernt/sdk` 由 CloverCore 从 `framework/` 构建，发布在 [clovernt-sdk](https://github.com/CloverNT/clovernt-sdk) 仓库。
@@ -25,8 +25,8 @@ import type { CloverContext, PluginDefinition } from '@clovernt/sdk';
 
 SDK 在运行时导出的值包括：
 
-- 全局运行时代理：`clovernt`、`cloverntRenderer`
-- 插件入口与事件优先级：`definePlugin`、`EventPriority`
+- 全局运行时代理：`clovernt`、`cloverntPreload`、`cloverntRenderer`
+- 插件入口与事件优先级：`definePlugin`、`definePreloadPlugin`、`defineRendererPlugin`、`EventPriority`
 - QQNT 业务客户端与消息构建器：`nt`、`seg`、`MessageBuilder`、`Peers`、`ChatType`（详见 [NT 业务 API](/docs/nt-api)）
 - CloverWire 二进制编解码器：`Wire`、`encodeWire`、`decodeWire`、`encodeWireArgs`、`decodeWireArgs`、`encodeWireVoid`、`encodeWireError`、`fnv1a64`、`WireWriter`、`WireReader`、`WireError`、`WireErrorCode`、`WireFlags`
 
@@ -38,20 +38,20 @@ CloverCore 运行时原生注册的内建模块如下。
   type={{
     'clover:core': {
       type: '主进程、无头宿主、preload、渲染进程 ESM',
-      description: '具名导出 clovernt 与 cloverntRenderer，默认导出 clovernt。',
+      description: '具名导出 clovernt、cloverntPreload 与 cloverntRenderer，默认导出 clovernt。',
     },
     'clover:nt': {
-      type: '主进程、无头宿主、preload',
+      type: '主进程、无头宿主',
       description: '具名导出 nt 的全部 23 个业务子服务（auth、ticket、msg、richMedia、group、friend、file、user、onlineStatus、recent、avatar、emoji、search、collection、album、fileAssistant、flashTransfer、setting、storage、robot、guild、vas、system）以及 isReady、invokeKernel、callWrapperService，默认导出 nt。\n各服务的详细接口见 NT 业务 API。',
       typeDescriptionLink: '/docs/nt-api',
     },
     'clover:events': {
-      type: '主进程、无头宿主、preload',
+      type: '主进程、无头宿主',
       description: '具名导出 events、on、once、monitor、off、emit、EventPriority，默认导出 events。',
       typeDescriptionLink: '/docs/js-api/events',
     },
     'clover:bridge': {
-      type: '主进程、无头宿主、preload',
+      type: '主进程、无头宿主',
       description: '具名导出 bridge、expose、unexpose、has、get、handle、unhandle、call、callSync、callWire、callWireSync、createStream、pushStream、closeStream、subscribe、unsubscribe、sharedMemory、peer，默认导出 bridge。',
       typeDescriptionLink: '/docs/js-api/bridge',
     },
@@ -65,9 +65,14 @@ CloverCore 运行时原生注册的内建模块如下。
       description: '具名导出 storage(pluginName?) 与 config(defaults?)、config(pluginName, defaults?)，默认导出 { storage, config }。',
       typeDescriptionLink: '/docs/js-api/storage',
     },
+    'clover:preload': {
+      type: 'preload、渲染进程 ESM',
+      description: '具名导出 bridge、log、invoke、send、on、definePreloadPlugin、cloverntPreload，默认导出 cloverntPreload。',
+      typeDescriptionLink: '/docs/js-api/context',
+    },
     'clover:renderer': {
-      type: '渲染进程 ESM、preload',
-      description: '具名导出 ui、runtime、fonts、bridge、page、dom、webpack、stores、vue、chat、log、invoke、send、on、cloverntRenderer，默认导出 cloverntRenderer。',
+      type: '渲染进程 ESM',
+      description: '具名导出 ui、runtime、fonts、bridge、page、dom、webpack、stores、vue、chat、log、invoke、send、on、defineRendererPlugin、cloverntRenderer，默认导出 cloverntRenderer。',
       typeDescriptionLink: '/docs/js-api/hooks',
     },
   }}
@@ -80,9 +85,9 @@ CloverCore 运行时原生注册的内建模块如下。
 
 ## 运行上下文与全局对象
 
-`clovernt` 与 `cloverntRenderer` 是转发到 `globalThis.clovernt` 的惰性 `Proxy`，类型分别对应 `MainCloverApi` 与 `RendererCloverApi`。
+`clovernt`、`cloverntPreload` 与 `cloverntRenderer` 是转发到 `globalThis.clovernt` 的惰性 `Proxy`，类型分别对应 `MainCloverApi`、`PreloadCloverApi` 与 `RendererCloverApi`。
 
-联合类型 `CloverApi` 定义为 `MainCloverApi | RendererCloverApi`。
+联合类型 `CloverApi` 定义为 `MainCloverApi | PreloadCloverApi | RendererCloverApi`。
 
 导入模块时不会立即读取 `globalThis.clovernt`，只有实际访问属性时才会解析全局对象。
 
@@ -101,12 +106,12 @@ CloverCore 运行时原生注册的内建模块如下。
       description: '完整的后端运行时接口，包含运行环境信息 env、业务客户端 nt、NT IPC 拦截 ipc、窗口管理 windows、配置与键值存储 config 和 storage、事件总线 events、跨语言通信 bridge、底层网络包 packet、事件循环辅助 deasync、日志器 log 与插件管理方法。\n桌面模式与无头模式通用。',
     },
     preload: {
-      type: 'Pick<RendererCloverApi, "log" | "invoke" | "send" | "on">',
-      description: '隔离上下文中的基础 IPC 接口，包含 log、invoke、send、on 四个方法。\n仅在来源为 app://. 的 QQ 自身页面中提供。',
+      type: 'PreloadCloverApi（cloverntPreload）',
+      description: '隔离上下文中的 IPC 与跨进程 Bridge 接口，包含 bridge、log、invoke、send、on。\n仅在来源为 app://. 的 QQ 自身页面中提供；preloadEntry 入口函数收到的 ctx 为带插件身份的 CloverPreloadContext（额外增加 name 与 logger）。',
     },
     '渲染进程（main world）': {
       type: 'RendererCloverApi（cloverntRenderer）',
-      description: '在 preload 四个方法之上增加 page、dom、webpack、stores、vue、chat、ui、runtime、fonts 与 bridge。\n仅在来源为 app://. 的顶层页面中提供；内置浏览器打开的外部网页、频道 webview 与子 frame 中均不注入。',
+      description: '继承 PreloadCloverApi，并在其之上增加 page、dom、webpack、stores、vue、chat、ui、runtime 与 fonts。\n仅在来源为 app://. 的顶层页面中提供；ESM rendererEntry 入口函数收到的 ctx 为带插件身份的 CloverRendererContext（额外增加 name、logger 与 onUnload）。内置浏览器打开的外部网页、频道 webview 与子 frame 中均不注入。',
     },
   }}
 />
@@ -378,11 +383,11 @@ CloverCore 运行时原生注册的内建模块如下。
   }}
 />
 
-## `RendererCloverApi`
+## `PreloadCloverApi` 与 `RendererCloverApi`
 
-渲染进程顶层页面（`cloverntRenderer` / `window.clovernt`）与 `preload` 脚本中的运行时对象接口。
+`PreloadCloverApi` 是 `preload` 隔离上下文中的全局运行时对象接口（`cloverntPreload` / `clover:preload`）；`RendererCloverApi` 继承自 `PreloadCloverApi`，表示渲染进程顶层主世界中的运行时对象接口（`cloverntRenderer` / `window.clovernt`）。
 
-`log`、`invoke`、`send`、`on` 在顶层页面与 `preload` 中均可调用；其余前端行为修改与界面管理命名空间仅在顶层页面（main world）中可用。
+`bridge`、`log`、`invoke`、`send`、`on` 在顶层页面与 `preload` 中均可调用；其余前端行为修改与界面管理命名空间仅在顶层页面（main world）中可用。
 
 <TypeTable
   type={{
@@ -433,7 +438,7 @@ CloverCore 运行时原生注册的内建模块如下。
     },
     bridge: {
       type: 'readonly CloverRendererBridgeApi',
-      description: '仅顶层页面可用。跨进程调用开放了 exposure: "renderer" 的主进程或 C++ Bridge RPC 端点，或订阅数据流。',
+      description: '顶层页面与 preload 均可用。跨进程调用开放了 exposure: "renderer" 的主进程或 C++ Bridge RPC 端点，或订阅数据流。',
       typeDescriptionLink: '/docs/js-api/bridge',
     },
     'log(scope)': {
@@ -521,9 +526,9 @@ CloverCore 运行时原生注册的内建模块如下。
 
 用到日志级别的参数直接传数字：`Debug = 0`、`Info = 1`、`Warning = 2`、`Error = 3`、`Fatal = 4`。
 
-## 插件入口（`definePlugin`）
+## 插件入口（`definePlugin` / `definePreloadPlugin` / `defineRendererPlugin`）
 
-主进程与无头宿主的插件入口辅助函数与类型定义。完整的 `ctx` 属性和方法见 [插件上下文](/docs/js-api/context)。
+分别对应主进程（及无头宿主）、`preload` 隔离上下文与渲染进程顶层主世界的插件入口辅助函数与类型定义。完整的 `ctx` 属性和方法见 [插件上下文](/docs/js-api/context)。
 
 <TypeTable
   type={{
@@ -545,7 +550,15 @@ CloverCore 运行时原生注册的内建模块如下。
     },
     PluginDefinition: {
       type: 'PluginHooks | PluginSetup',
-      description: 'definePlugin 接受的插件入口联合类型。',
+      description: 'definePlugin 接受的主进程插件入口联合类型。',
+    },
+    'definePreloadPlugin(plugin)': {
+      type: '<T extends PreloadPluginDefinition>(plugin: T) => T',
+      description: '声明 preloadEntry 入口并为 ctx 推导 CloverPreloadContext 类型（继承 PreloadCloverApi 并提供 name 与 logger）。',
+    },
+    'defineRendererPlugin(plugin)': {
+      type: '<T extends RendererPluginDefinition>(plugin: T) => T',
+      description: '声明 ESM rendererEntry 入口并为 ctx 推导 CloverRendererContext 类型（继承 RendererCloverApi 并提供 name、logger 与 onUnload）。',
     },
   }}
 />

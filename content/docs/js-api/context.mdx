@@ -1,6 +1,6 @@
 ---
 title: 插件上下文
-description: definePlugin 入口定义与 CloverContext 上下文接口参考
+description: definePlugin / definePreloadPlugin / defineRendererPlugin 入口定义与各进程上下文参考
 icon: Package
 ---
 
@@ -20,7 +20,7 @@ export default definePlugin({
 
 ## 插件入口定义
 
-`definePlugin` 与插件入口相关的类型定义如下。
+`definePlugin`、`definePreloadPlugin` 与 `defineRendererPlugin` 分别用于声明主进程、`preload` 与渲染进程入口，使 TypeScript 精确推导对应执行环境的 `ctx` 类型。
 
 <TypeTable
   type={{
@@ -42,7 +42,23 @@ export default definePlugin({
     },
     PluginDefinition: {
       type: 'PluginHooks | PluginSetup',
-      description: '插件入口联合类型，通常配合 export default 使用。',
+      description: '主进程插件入口联合类型，通常配合 export default 使用。',
+    },
+    'definePreloadPlugin(plugin)': {
+      type: '<T extends PreloadPluginDefinition>(plugin: T) => T',
+      description: '声明 preloadEntry 入口并推导 ctx: CloverPreloadContext 类型，运行时原样返回传入的对象或函数。',
+    },
+    'PreloadPluginHooks / PreloadPluginSetup / PreloadPluginDefinition': {
+      type: '{ onLoad: (ctx: CloverPreloadContext) => unknown } | ((ctx: CloverPreloadContext) => unknown)',
+      description: 'preload 入口定义类型。CloverPreloadContext 继承 PreloadCloverApi（bridge、log、invoke、send、on），并额外提供当前插件的 name 与预绑定作用域的 logger。',
+    },
+    'defineRendererPlugin(plugin)': {
+      type: '<T extends RendererPluginDefinition>(plugin: T) => T',
+      description: '声明 ESM rendererEntry 入口并推导 ctx: CloverRendererContext 类型，运行时原样返回传入的对象或函数。',
+    },
+    'RendererPluginHooks / RendererPluginSetup / RendererPluginDefinition': {
+      type: '{ onLoad: (ctx: CloverRendererContext) => unknown; onUnload?: () => unknown } | ((ctx: CloverRendererContext) => unknown | (() => unknown))',
+      description: '渲染进程入口定义类型。CloverRendererContext 继承 RendererCloverApi，并额外提供当前插件的 name、预绑定作用域的 logger 以及随无刷新热卸载执行的 onUnload(fn)。',
     },
   }}
 />

@@ -181,7 +181,7 @@ CloverCore 内部维护最近 `500` 条跨 C++ 与 JS 的全局日志环形缓�
 
 ### 9. 底层网络包（`packet.*`）
 
-- **`packet.status`**：查询 `{ available, ready, guardAvailable, packetLocked, credentialLocked }`。
+- **`packet.status`**：查询 `{ ready, guardAvailable, packetLocked, credentialLocked }`。
 - **`packet.send`**：参数 `{ command: string, body: string, encoding?: "base64" | "hex" }`，发送 SSO 包并返回 `{ command, seq }`（受 CloverGuard `Packet` 锁限制）。
 - **`packet.call`**：参数 `{ command: string, body: string, encoding?: "base64" | "hex", timeoutMs?: number }`，发送并等待回包。
 - **`packet.subscribe` / `packet.unsubscribe`**：参数 `{ channel?: "sso-recv" | "sso-send" | "o3-recv" | "o3-send" | "credential", commandPrefix?: string, commands?: string[] }`，按通道与命令过滤订阅底层包事件，推送 `packet.event`。
