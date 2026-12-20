@@ -14,7 +14,7 @@ CloverCore 是面向 QQNT 的插件加载与开发框架，同时支持**桌面�
 
 ### 桌面模式与无头模式统一接口
 
-框架基于 [libcxx-build](https://github.com/CloverNT/libcxx-build) 统一 ABI 命名空间（`__Cr`）的 `libc++` 预构建包，结合桌面端 [qqnt-sdk](https://github.com/CloverNT/qqnt-sdk) 与无头端 [libnode](https://github.com/CloverNT/libnode) 头文件构建。
+框架在 Windows 与 Linux 上基于 [libcxx-build](https://github.com/CloverNT/libcxx-build) 统一 ABI 命名空间（`__Cr`）的 `libc++` 预构建包，在 macOS 上统一使用系统 `libc++`（`__1`），结合桌面端 [qqnt-sdk](https://github.com/CloverNT/qqnt-sdk) 与无头端 [libnode](https://github.com/CloverNT/libnode) 头文件构建，覆盖 Windows、Linux 与 macOS（x64 / ARM64）。
 
 C++ 插件可以直接调用 Node.js 与 V8 接口，并共用 `CloverNT::Nt` 业务服务（消息、群组管理、好友、富媒体、票据等）、事件总线与配置存储，不会产生跨模块 STL ABI 冲突。
 

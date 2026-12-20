@@ -76,7 +76,7 @@ CloverCore 遍历 `plugins/` 下的每个一级子目录并读取 `clover.json`�
 加载 `native` 插件（或 `mixed` 中的 `native` 子插件）时按以下步骤执行：
 
 1. 检查 `entry` 是否为指向插件目录内普通文件的相对路径，不合法则报告 `invalid entry path`。
-2. 加载动态库：Windows 上加载的是入口 DLL 的影子副本，同目录下的依赖库仍从原路径加载（插件目录保留在 DLL 搜索路径中）；Linux 上原地调用 `dlopen`，插件自带的依赖库通过 ELF `RUNPATH`（`$ORIGIN`）定位。
+2. 加载动态库：Windows 上加载的是入口 DLL 的影子副本，同目录下的依赖库仍从原路径加载（插件目录保留在 DLL 搜索路径中）；Linux 与 macOS 上原地调用 `dlopen`，插件自带的依赖库分别通过 ELF `RUNPATH`（`$ORIGIN`）或 Mach-O `LC_RPATH`（`@loader_path`）定位（macOS 上加载前会自动移除隔离扩展属性，并在代码签名校验不通过时重新执行 ad-hoc 代码签名）。
 3. 查找导出函数 `clovernt_plugin_load`，未找到时报告 `does not export clovernt_plugin_load`。
 4. 将 `PluginManager::currentPlugin()` 设为当前插件，在异常捕获保护下调用 `load()`：
 
@@ -169,7 +169,7 @@ Native 插件主动卸载的执行顺序如下：
 
 JS 插件热重载时，框架会销毁该插件在主进程专属的 `v8::Module` 模块图并清除关联的 CommonJS 缓存，同时递增渲染侧重载代数（`@v<epoch>`）。
 
-仅包含 `rendererEntry` 的插件会直接通知已打开窗口热更新，无需刷新窗口；包含 `preloadEntry` 的插件在重载完成后会自动刷新窗口。
+仅包含 `rendererEntry` 的插件会直接通知已打开窗口热更新，无需刷新窗口；包含 `preloadEntry` 的插件在卸载或重载时，主进程会先通知已打开的顶层窗口执行 `preloadEntry` 注册的清理回调，随后刷新窗口。
 
 ### Native 插件的重载
 
@@ -205,7 +205,7 @@ Windows 在加载 DLL 期间会锁定磁盘原文件，导致重新编译时无�
 - 只有入口 DLL 会复制影子副本，同目录下的其他依赖 DLL 仍从原位置加载并在加载期间被系统锁定，更新依赖 DLL 前需先卸载插件；
 - 调用 `GetModuleFileName` 拿到的是 `%TEMP%` 下的副本路径，读取插件自身目录里的文件请使用 `PluginBase::directory()`。
 
-Linux 的 `dlopen` 不会锁定磁盘文件，因此直接原地加载。替换运行中的 `.so` 时应采用写入新文件后重命名覆盖的方式（链接器默认行为），不要直接原地改写正在被内存映射的文件。
+Linux 与 macOS 的 `dlopen` 不会锁定磁盘文件，因此直接原地加载。替换运行中的 `.so` 或 `.dylib` 时应采用写入新文件后重命名覆盖的方式（链接器默认行为；macOS 上新生成的二进制文件需包含有效的代码签名），不要直接原地改写正在被内存映射的文件。
 
 ## 资源清理职责划分
 
@@ -223,7 +223,7 @@ Linux 的 `dlopen` 不会锁定磁盘文件，因此直接原地加载。替换�
     },
     'CloverContext 与渲染层托管项': {
       type: 'js',
-      description: '主进程的 ctx.ipc、ctx.windows、ctx.setTimeout、ctx.setInterval、ctx.app.on、ctx.ipcMain.on 与 handle、ctx.onHeadersReceived、ctx.events.on、ctx.onUnload、入口返回清理函数（按注册的相反顺序执行），以及 ESM rendererEntry 注册的 page、dom、webpack、stores、vue、chat 钩子与 ui.registerSettingsPage 设置页。',
+      description: '主进程的 ctx.ipc、ctx.windows、ctx.setTimeout、ctx.setInterval、ctx.app.on、ctx.ipcMain.on 与 handle、ctx.onHeadersReceived、ctx.events.on、ctx.onUnload、入口返回清理函数（按注册的相反顺序执行），preloadEntry 返回的清理函数与 onUnload，以及 ESM rendererEntry 注册的 page、dom、webpack、stores、vue、chat 钩子与 ui.registerSettingsPage 设置页。',
     },
     'JS 模块图与缓存': {
       type: 'js',

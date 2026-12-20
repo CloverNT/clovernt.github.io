@@ -5,93 +5,326 @@ icon: Download
 ---
 
 <Callout type="info">
-  桌面模式（Desktop）挂载在系统已安装的官方桌面 QQ 客户端中运行。
+  桌面模式（Desktop）挂载在系统已安装的官方桌面 QQ 客户端中运行，支持 Windows、Linux 与 macOS（x64 / ARM64）。
 
   如果需要在服务器、Docker 容器或无图形界面的环境中运行纯后端服务，请参阅 **[无头模式部署](/docs/core/getting-started/headless)**。
 </Callout>
 
-## 前置条件
+## 前置准备
+
+桌面模式运行环境由底层加载器 `CloverLoader` 与插件框架 `CloverCore` 两部分组成。
+
+### 1. 获取 CloverLoader
 
 <Callout type="warn">
   CloverCore 依赖桌面版 CloverLoader（`CloverLoader-Desktop-<Platform>-<Arch>`）。
 
-  CloverLoader 不公开源码，请先获取与操作系统及 CPU 架构匹配的构建版本。
+  CloverLoader 不公开源码，请先获取与当前操作系统及 CPU 架构匹配的桌面版构建产物，注意不要与带有 `-Headless-` 标识的无头版混用。
 </Callout>
 
-桌面版 CloverLoader 目录包含启动器与注入运行时两个文件：
+解压 `CloverLoader-Desktop-<Platform>-<Arch>` 后包含以下文件：
 
-- **Windows**：`CloverLoader.exe` 与 `CloverLoader.dll`
-- **Linux**：`CloverLoader` 与 `libCloverLoader.so`
+- **Windows**：`CloverLoader.exe`（启动器）、`CloverLoader.dll`（运行时动态库）
+- **Linux**：`CloverLoader`（启动器）、`libCloverLoader.so`（运行时动态库）
+- **macOS**：`CloverLoader`（启动器）、`libCloverLoader.dylib`（运行时动态库）、`CloverTools`（应用打包与代码签名工具）
 
-首次运行后，运行时会在同目录下自动创建加密状态文件 `CloverLoader.dat`，用于保存敏感接口锁与完整性保护的开关状态。
+### 2. 获取 CloverCore
 
-CloverLoader 默认扫描与 `CloverLoader.dll` 或 `libCloverLoader.so` 同级的 `plugins/` 目录。
+可通过以下渠道下载桌面版 `CloverCore` 发行包：
 
-如果需要更改插件目录位置，可以设置环境变量 `CLOVERNT_PLUGINS_DIR`。
-
-## 获取 CloverCore
-
-可通过以下渠道下载桌面版发行包：
-
-- [GitHub Releases](https://github.com/CloverNT/CloverCore/releases)：定期发布的版本构建
+- [GitHub Releases](https://github.com/CloverNT/CloverCore/releases)：定期发布的稳定版本构建
 - [GitHub Actions](https://github.com/CloverNT/CloverCore/actions)：最新提交对应的自动构建产物（下载需登录 GitHub 账号）
 
-桌面模式发行包的命名格式为 `CloverCore-<Platform>-<Arch>`，其中 `<Platform>` 为 `windows` 或 `linux`，`<Arch>` 为 `x64` 或 `arm64`。
+桌面版发行包命名格式为 `CloverCore-<Platform>-<Arch>`（支持 `windows-x64`、`windows-arm64`、`linux-x64`、`linux-arm64`、`macos-x64`、`macos-arm64`），切勿混用带有 `-Headless-` 标识的无头版产物。
 
-注意不要与带有 `-Headless-` 标识的无头模式产物混用。
+### 3. 数据与插件目录
+
+CloverNT 的运行时数据根目录用于存放 `plugins/`、`config/`、`data/`、`logs/`、`config.toml` 以及加密安全状态文件 `CloverLoader.dat`，各平台默认路径如下：
+
+| 操作系统 | 数据根目录 | 默认插件目录 |
+| --- | --- | --- |
+| **Windows / Linux** | `CloverLoader` 所在目录 | `<CloverLoader目录>/plugins/` |
+| **macOS** | `~/Library/Application Support/CloverLoader/` | `~/Library/Application Support/CloverLoader/plugins/` |
+
+在 macOS 上，如果不使用重打包生成的 `QQ-Clover.app`，而是通过 `CloverLoader -m` 从外部目录注入，且 `libCloverLoader.dylib` 同级目录已存在 `plugins/` 或 `config.toml`，运行时会优先以该目录作为数据根目录。
+
+各平台均可通过环境变量 `CLOVERNT_PLUGINS_DIR` 或 `config.toml` 中的 `loader.plugins_dir` 自定义插件目录路径。
 
 ## 部署步骤
+
+<Tabs items={['macOS', 'Windows', 'Linux']}>
+  <Tab value="macOS">
+
+macOS 对应用包启用了严格的代码签名校验与 App Sandbox 沙盒限制，直接修改 `/Applications/QQ.app` 会破坏原有签名，并导致系统频繁弹出跨应用容器的数据访问授权提示。
+
+桌面版随附的 `CloverTools` 会基于官方客户端生成独立的 `~/Applications/QQ-Clover.app`，不修改原有的 `/Applications/QQ.app`，并与官方客户端共用本地聊天记录与登录状态。
 
 <Steps>
 <Step>
 
-### 放入插件目录
+### 确认芯片架构并准备官方客户端
 
-解压下载的发行包，将其中的 `CloverCore` 文件夹整体放入 `plugins/` 目录。
+1. 安装官方桌面版 `/Applications/QQ.app`（若正在运行请先退出），或准备好官方 `QQ.dmg` 安装包。
+2. 根据本机处理器架构下载对应的 `CloverLoader-Desktop-macos-<arch>` 与 `CloverCore-macos-<arch>`：
+   - **Apple Silicon（M 系列芯片）**：选择 `macos-arm64`
+   - **Intel 处理器**：选择 `macos-x64`
+   - 如不确定架构，可打开「终端（Terminal）」执行 `uname -m`：输出 `arm64` 选择 `macos-arm64`，输出 `x86_64` 选择 `macos-x64`。
 
-部署完成后的目录结构如下：
+</Step>
+<Step>
+
+### 解压 CloverLoader 并移除隔离属性
+
+将 `CloverLoader-Desktop-macos-<arch>` 解压到普通用户目录（例如 `~/CloverLoader`）。
+
+通过浏览器下载的文件会被 macOS 附加 `com.apple.quarantine` 隔离扩展属性，直接运行会被 Gatekeeper 拦截并提示「无法打开」或「已损坏」。打开「终端」应用：
+
+1. 输入 `cd `（`cd` 后带一个空格），将解压出的 `CloverLoader` 文件夹拖入终端窗口，按回车切换至该目录；
+2. 执行以下命令移除隔离扩展属性并添加可执行权限：
+
+```bash
+xattr -cr .
+chmod +x CloverLoader CloverTools
+```
+
+</Step>
+<Step>
+
+### 生成 `QQ-Clover.app`
+
+在同一终端目录中执行以下命令：
+
+```bash
+# 基于已安装的 /Applications/QQ.app 生成 ~/Applications/QQ-Clover.app
+./CloverTools -p -f
+
+# 若未安装 QQ.app，也可直接指定下载的官方 .dmg 安装包：
+# ./CloverTools -p -i ~/Downloads/QQ.dmg -f
+```
+
+终端输出 `Signed : ... (verified --deep --strict)` 表示构建完成。该命令会自动完成以下操作：
+
+- 复制官方客户端生成 `~/Applications/QQ-Clover.app`，保留应用包内辅助应用（Helper App）的原始签名，避免触发「QQ 想要访问其他 App 的数据」授权提示；
+- 将运行时写入 `QQ-Clover.app/Contents/Frameworks/CloverLoader.dylib` 并注册为主程序的 Mach-O 依赖库（`LC_LOAD_DYLIB`），此后直接双击打开 `QQ-Clover.app` 也会自动加载 CloverLoader；
+- 创建数据根目录 `~/Library/Application Support/CloverLoader/`（包含 `plugins/`、`config/`、`data/`、`logs/` 与默认 `config.toml`）。
+
+</Step>
+<Step>
+
+### 部署 CloverCore 并执行代码签名
+
+1. macOS 访达（Finder）默认隐藏用户目录下的 `~/Library`。在终端执行以下命令即可在访达中打开插件目录：
+
+```bash
+open ~/Library/Application\ Support/CloverLoader/plugins
+```
+
+<Callout type="info">
+  也可以在访达顶部菜单栏点击「前往 → 前往文件夹…」（快捷键 `⇧⌘G`），输入 `~/Library/Application Support/CloverLoader/plugins` 并按回车打开。
+</Callout>
+
+2. 解压下载的 `CloverCore-macos-<arch>`，将其中的 `CloverCore` 文件夹整体放入刚打开的 `plugins` 目录中（确认路径为 `plugins/CloverCore/clover.json`）：
 
 <Files>
-  <Folder name="plugins" defaultOpen>
-    <Folder name="CloverCore" defaultOpen>
-      <Folder name="framework" defaultOpen>
-        <Folder name="assets" />
-        <Folder name="sdk" />
-        <File name="clovernt-main.cjs" />
-        <File name="clovernt-debug.cjs" />
-        <File name="clovernt-preload.cjs" />
-        <File name="clovernt-renderer.js" />
+  <Folder name="~/Library/Application Support/CloverLoader" defaultOpen>
+    <Folder name="plugins" defaultOpen>
+      <Folder name="CloverCore" defaultOpen>
+        <Folder name="framework" defaultOpen>
+          <Folder name="assets" />
+          <Folder name="sdk" />
+          <File name="clovernt-main.cjs" />
+          <File name="clovernt-debug.cjs" />
+          <File name="clovernt-preload.cjs" />
+          <File name="clovernt-renderer.js" />
+        </Folder>
+        <File name="clover.json" />
+        <File name="CloverCore.dylib" />
       </Folder>
-      <File name="clover.json" />
-      <File name="CloverCore.dll" />
     </Folder>
+    <Folder name="config" />
+    <Folder name="data" />
+    <Folder name="logs" />
+    <File name="config.toml" />
   </Folder>
 </Files>
 
-Linux 平台下的动态库文件名为 `CloverCore.so`（不带 `lib` 前缀），其余目录结构一致。
+3. 回到 `CloverLoader` 所在终端目录，执行以下命令移除插件文件的隔离扩展属性并进行 ad-hoc 代码签名：
 
-`framework/` 目录必须完整保留，里面包含主进程脚本 `clovernt-main.cjs`、远程调试模块 `clovernt-debug.cjs`、预加载脚本 `clovernt-preload.cjs`、设置面板渲染脚本 `clovernt-renderer.js`、静态资源 `assets/` 以及 JavaScript SDK 运行时目录 `sdk/`。
-
-CloverCore 的自身配置与其他插件统一存放在 `<config_dir>/CloverCore/` 下（包括界面与字体配置 `ui.json`、远程调试配置 `remote-debug.json`）；升级 `plugins/CloverCore/` 时不会覆盖这些配置。
+```bash
+./CloverTools -s
+```
 
 </Step>
 <Step>
 
 ### 启动客户端
 
-运行 `CloverLoader` 启动 QQ 并加载运行时与 CloverCore。
+可通过以下任一方式启动：
 
-首次部署时建议加上 `--console` 参数，或在同目录 `config.toml` 中开启控制台输出，方便观察加载日志与排查问题：
+- **从访达或程序坞启动**：在访达中按 `⇧⌘G` 打开 `~/Applications`（或在终端执行 `open ~/Applications`），双击打开 `QQ-Clover.app`（可将其拖入程序坞方便日常启动）。
+- **从终端启动并输出日志**：首次验证或排查问题时，可在 `CloverLoader` 目录执行：
+
+```bash
+./CloverLoader --console
+```
+
+`CloverLoader` 会在启动前检查并为 `plugins/` 下的动态库执行代码签名，随后启动 `~/Applications/QQ-Clover.app` 并将日志转发到当前终端。
+
+<Callout type="info" title="升级官方 QQ 客户端">
+  官方 `/Applications/QQ.app` 更新版本后，回到 `CloverLoader` 目录重新执行一次 `./CloverTools -p -f` 更新 `QQ-Clover.app` 即可。
+
+  存放在 `~/Library/Application Support/CloverLoader/` 下的 `CloverCore`、业务插件、配置文件以及本地聊天数据均会保留。
+</Callout>
+
+</Step>
+</Steps>
+
+  </Tab>
+  <Tab value="Windows">
+
+<Steps>
+<Step>
+
+### 解压 CloverLoader
+
+1. 确认本机已安装官方桌面版 QQNT。
+2. 将 `CloverLoader-Desktop-windows-x64`（ARM64 设备选用 `windows-arm64`）解压到具有普通用户读写权限的独立目录（例如 `D:\CloverNT\`，避免放在需要管理员权限的 `C:\Program Files\` 下），目录内包含 `CloverLoader.exe` 与 `CloverLoader.dll`。
+
+</Step>
+<Step>
+
+### 部署 CloverCore
+
+在 `CloverLoader.exe` 同级目录新建 `plugins` 文件夹，将 `CloverCore-windows-<arch>` 解压出的 `CloverCore` 文件夹整体放入 `plugins\` 下：
+
+<Files>
+  <Folder name="CloverNT" defaultOpen>
+    <Folder name="plugins" defaultOpen>
+      <Folder name="CloverCore" defaultOpen>
+        <Folder name="framework" defaultOpen>
+          <Folder name="assets" />
+          <Folder name="sdk" />
+          <File name="clovernt-main.cjs" />
+          <File name="clovernt-debug.cjs" />
+          <File name="clovernt-preload.cjs" />
+          <File name="clovernt-renderer.js" />
+        </Folder>
+        <File name="clover.json" />
+        <File name="CloverCore.dll" />
+      </Folder>
+    </Folder>
+    <File name="CloverLoader.exe" />
+    <File name="CloverLoader.dll" />
+  </Folder>
+</Files>
+
+`framework\` 目录必须完整保留，里面包含主进程脚本、远程调试模块、预加载脚本、设置界面渲染脚本以及 JavaScript SDK 运行时目录 `sdk\`。
+
+</Step>
+<Step>
+
+### 启动客户端
+
+日常使用可直接双击 `CloverLoader.exe` 启动 QQ（也可为其创建桌面快捷方式）。
+
+首次部署时建议在 PowerShell 或命令提示符中附加 `--console` 参数运行，便于查看加载日志：
+
+```powershell
+.\CloverLoader.exe --console
+```
+
+</Step>
+</Steps>
+
+  </Tab>
+  <Tab value="Linux">
+
+<Steps>
+<Step>
+
+### 解压 CloverLoader
+
+1. 确认系统已安装官方 Linux 版 QQNT（默认安装路径通常为 `/usr/bin/qq` 或 `/opt/QQ/qq`）。
+2. 将 `CloverLoader-Desktop-linux-x64`（ARM64 设备选用 `linux-arm64`）解压到用户目录下的独立文件夹（如 `~/clovernt/`），并添加可执行权限：
+
+```bash
+cd ~/clovernt
+chmod +x CloverLoader
+```
+
+</Step>
+<Step>
+
+### 部署 CloverCore
+
+在 `CloverLoader` 同级创建 `plugins/` 目录，将 `CloverCore-linux-<arch>` 解压出的 `CloverCore` 文件夹整体放入 `plugins/` 下：
+
+<Files>
+  <Folder name="clovernt" defaultOpen>
+    <Folder name="plugins" defaultOpen>
+      <Folder name="CloverCore" defaultOpen>
+        <Folder name="framework" defaultOpen>
+          <Folder name="assets" />
+          <Folder name="sdk" />
+          <File name="clovernt-main.cjs" />
+          <File name="clovernt-debug.cjs" />
+          <File name="clovernt-preload.cjs" />
+          <File name="clovernt-renderer.js" />
+        </Folder>
+        <File name="clover.json" />
+        <File name="CloverCore.so" />
+      </Folder>
+    </Folder>
+    <File name="CloverLoader" />
+    <File name="libCloverLoader.so" />
+  </Folder>
+</Files>
+
+Linux 平台下的动态库文件名为 `CloverCore.so`（不带 `lib` 前缀）。
+
+</Step>
+<Step>
+
+### 启动客户端
+
+在终端运行 `./CloverLoader` 启动 QQ 并注入运行时。首次部署建议加上 `--console` 参数查看日志输出；如需向客户端传递附加启动参数（如 Wayland 配置），可在 `--` 之后传入：
 
 ```bash
 # 开启控制台日志转发
-CloverLoader --console
+./CloverLoader --console
 
-# 指定 QQ 路径、附加环境变量，并在 `--` 之后向 QQ 透传启动参数（例如 Linux Wayland）
-CloverLoader -t /usr/bin/qq --env ELECTRON_OZONE_PLATFORM_HINT=wayland --console -- --ozone-platform-hint=auto
+# 指定 QQ 路径、附加环境变量，并在 `--` 之后向 QQ 透传启动参数
+./CloverLoader -t /usr/bin/qq --env ELECTRON_OZONE_PLATFORM_HINT=wayland --console -- --ozone-platform-hint=auto
 ```
 
-桌面版 `CloverLoader` 支持的命令行参数如下：
+</Step>
+</Steps>
+
+  </Tab>
+</Tabs>
+
+## 验证加载状态
+
+使用 `--console` 启动时，终端出现如下日志即表示 `CloverLoader` 已成功加载 `CloverCore`（若此前解锁过敏感接口或关闭过完整性保护，启动时还会输出一条 `WRN` 级别提醒）：
+
+```text
+[12:30:44.910 INF] [Storage] Loading runtime data...
+[12:30:44.925 INF] [RawPluginLoader] Loaded CloverCore v0.x.x
+```
+
+待宿主 Node.js 环境初始化完成后，`CloverCore` 开始加载业务插件并输出汇总日志：
+
+```text
+[12:30:45.123 INF] [CloverCore] Loading plugins...
+[12:30:45.130 INF] [CloverCore] Loaded MyPlugin v0.1.0
+[12:30:45.131 INF] [CloverCore] Loaded 1 plugin(s).
+```
+
+登录并打开 QQ 设置窗口，左侧导航栏底部出现 **CloverNT** 一项，即表示前端设置界面加载完成。各项功能说明见[设置界面](/docs/core/getting-started/settings-ui)。
+
+## 命令行参数与配置文件
+
+### `CloverLoader` 命令行参数
 
 <TypeTable
   type={{
@@ -101,11 +334,11 @@ CloverLoader -t /usr/bin/qq --env ELECTRON_OZONE_PLATFORM_HINT=wayland --console
     },
     '-t, --target <path>': {
       type: 'string',
-      description: '指定 QQ 可执行文件路径。\n省略时自动探测（Windows 读取卸载注册表，Linux 查找 /usr/bin/qq）。',
+      description: '指定 QQ 可执行文件路径（macOS 下也可传入 .app 应用包目录）。\n省略时自动探测：Windows 读取卸载注册表，Linux 查找 /usr/bin/qq 与 /opt/QQ/qq，macOS 优先使用 ~/Applications/QQ-Clover.app（不存在时自动基于 /Applications/QQ.app 生成）。',
     },
     '-m, --module <path>': {
       type: 'string',
-      description: '指定注入的运行时动态库路径。\n省略时默认使用当前工作目录下的 CloverLoader.dll 或 libCloverLoader.so。',
+      description: '指定注入的运行时动态库路径。\n省略时查找当前工作目录或 CloverLoader 所在目录下的 CloverLoader.dll、libCloverLoader.so 或 libCloverLoader.dylib（macOS 下若目标应用包已写入 CloverLoader.dylib 依赖项且未显式传入 -m，会自动跳过环境变量重复注入）。',
     },
     '--console': {
       type: 'flag',
@@ -122,18 +355,62 @@ CloverLoader -t /usr/bin/qq --env ELECTRON_OZONE_PLATFORM_HINT=wayland --console
   }}
 />
 
-也可以在 `CloverLoader` 同目录下创建 `config.toml` 保存常用启动参数（命令行参数优先级高于配置文件）：
+### `CloverTools` 命令行参数（macOS）
+
+macOS 桌面版发行包附带 `CloverTools`，用于构建 `QQ-Clover.app` 以及对插件动态库执行隔离属性清理与代码签名：
+
+<TypeTable
+  type={{
+    '-p, --prepare-app': {
+      type: 'flag',
+      description: '基于官方客户端构建并重签名写入 CloverLoader 依赖项的应用包（默认输出到 ~/Applications/QQ-Clover.app），同时初始化 ~/Library/Application Support/CloverLoader/ 目录。',
+    },
+    '-s, --sign': {
+      type: 'flag',
+      description: '移除隔离扩展属性（com.apple.quarantine / com.apple.provenance）并执行 ad-hoc 代码签名。\n未指定路径参数时，默认处理 CloverLoader 所在目录以及 ~/Library/Application Support/CloverLoader/plugins 下的全部 Mach-O 二进制文件。',
+    },
+    '-i, --installer <path>': {
+      type: 'string',
+      description: '配合 -p 时指定来源 QQ.app 或官方 QQ.dmg 磁盘映像路径（省略时默认读取 /Applications/QQ.app）；配合 -s 时指定待签名的文件或目录。',
+    },
+    '-o, --output <path>': {
+      type: 'string',
+      description: '配合 -p 时指定输出 .app 应用包路径（默认为 ~/Applications/QQ-Clover.app）。',
+    },
+    '-m, --module <dylib>': {
+      type: 'string',
+      description: '配合 -p 时指定写入应用包的桌面版 libCloverLoader.dylib 路径（省略时查找同目录的 libCloverLoader.dylib）。',
+    },
+    '--no-embed': {
+      type: 'flag',
+      description: '仅重签名应用包，不向主程序写入 CloverLoader.dylib 依赖项。\n启用后必须通过 CloverLoader 命令行启动才能注入运行时；直接从访达启动将不会加载 CloverLoader。',
+    },
+    '--in-place': {
+      type: 'flag',
+      description: '原地修改指定的 .app 应用包而不复制新副本（仅适用于自行复制的应用包副本，请勿直接作用于 /Applications/QQ.app）。',
+    },
+    '-f, --force': {
+      type: 'flag',
+      description: '允许覆盖已存在的输出 .app 应用包（客户端版本更新后重新生成时使用）。',
+    },
+  }}
+/>
+
+### `config.toml` 配置文件
+
+可在数据根目录下（Windows 与 Linux 为 `CloverLoader` 所在目录，macOS 为 `~/Library/Application Support/CloverLoader/config.toml`）编辑 `config.toml` 保存常用启动配置，命令行参数的优先级高于配置文件：
 
 ```toml title="config.toml"
 [loader]
 # target = "/usr/bin/qq"
 # module = "CloverLoader.dll"
-console = true
-wait_for_key = false    # 启动后暂停等待按键再恢复进程（便于附加调试器）
+console = false
+wait_for_key = false     # 启动后暂停等待按键再恢复进程（便于附加调试器）
 log_level = "info"       # debug | info | warning | error | fatal
 config_dir = "config"    # 插件统一配置目录
 data_dir = "data"        # 插件统一数据目录
 logs_dir = "logs"        # 日志目录
+# plugins_dir = "plugins" # 自定义插件目录（优先级低于环境变量 CLOVERNT_PLUGINS_DIR）
 args = []                # 追加给 QQ 的启动参数
 
 # [loader.env]
@@ -144,83 +421,66 @@ packet_log = false       # 打印底层 SSO 网络包收发摘要
 event_log = true         # 打印消息、通知与请求事件日志
 ```
 
-</Step>
-<Step>
-
-### 验证加载状态
-
-控制台出现如下日志，表示 CloverLoader 已成功加载 CloverCore（若此前解锁过敏感接口或关闭过完整性保护，启动时还会输出一条 `WRN` 级别提醒）：
-
-```text
-[12:30:44.910 INF] [Storage] Loading runtime data...
-[12:30:44.925 INF] [RawPluginLoader] loaded raw plugin: <path>/plugins/CloverCore/CloverCore.dll
-```
-
-待宿主 Node.js 环境初始化完成后，CloverCore 开始加载业务插件并输出汇总日志：
-
-```text
-[12:30:45.123 INF] [CloverCore] Loading plugins...
-[12:30:45.130 INF] [CloverCore] Loaded MyPlugin v0.1.0
-[12:30:45.131 INF] [CloverCore] Loaded 1 plugin(s).
-```
-
-打开 QQ 设置窗口，左侧导航栏底部出现 **CloverNT** 一项，即表示前端设置界面加载完成。
-
-界面各项功能说明见[设置界面](/docs/core/getting-started/settings-ui)。
-
-</Step>
-</Steps>
+CloverCore 自身的配置与其他插件统一存放在 `<config_dir>/CloverCore/` 下（包括界面与字体配置 `ui.json`、远程调试配置 `remote-debug.json`）；替换升级 `plugins/CloverCore/` 目录时不会覆盖这些配置文件。
 
 ## 安装其他插件
 
-将下载或编译好的插件目录（内含 `clover.json` 与对应入口文件）直接放入 `plugins/` 一级子目录即可。
+将下载或编译好的插件目录（内含 `clover.json` 与对应入口文件）放入当前平台的 `plugins/` 一级子目录即可：
 
-如果 QQ 正在运行，可以在 CloverNT 设置界面的插件管理页点击「重新扫描」并打开开关启用，或直接重启客户端生效。
+- **Windows / Linux**：`<CloverLoader目录>/plugins/<插件名>/`
+- **macOS**：`~/Library/Application Support/CloverLoader/plugins/<插件名>/`（也可在 QQ 设置窗口的 **CloverNT** 概览页底部点击「打开插件目录」在访达中定位；`CloverCore` 加载 `.dylib` 原生插件时会自动移除隔离扩展属性并按需执行 ad-hoc 代码签名，也可手动运行 `./CloverTools -s` 处理）
+
+如果 QQ 正在运行，可以在 **CloverNT** 设置界面的「插件管理」页点击「重新扫描」并打开开关启用，或重启客户端生效。
 
 ## 故障排查
 
 <Accordions>
-<Accordion title="未出现 loaded raw plugin 日志">
+<Accordion title="未出现 Loaded CloverCore 日志或设置窗口中没有 CloverNT">
 
-CloverLoader 只扫描 `plugins/` 下的一级子目录，且只加载 `clover.json` 中 `type` 为 `raw` 的插件。
+CloverLoader 只扫描 `plugins/` 下的一级子目录，且只直接加载 `clover.json` 中 `type` 为 `raw` 的插件。请依次检查以下项目：
 
-请依次检查以下项目：
-
-- 目录层级是否多套了一层子目录（应为 `plugins/CloverCore/clover.json`）
-- `clover.json` 中的 `type` 是否为 `"raw"`
-- `clover.json` 是否填写了 `main` 字段（缺失时会输出 `has no "main"; skipped` 警告）
-- `main` 指向的动态库文件是否确实存在于 `CloverCore/` 目录中
+- **插件目录位置是否正确**：在 macOS 上运行 `QQ-Clover.app` 时，默认扫描路径为 `~/Library/Application Support/CloverLoader/plugins/CloverCore/`，而非 `CloverLoader` 解压目录下的 `plugins/`；
+- **目录层级是否多套了一层**：确认路径下直接存在 `plugins/CloverCore/clover.json`（常见错误是解压后多出了一层外层目录）；
+- **文件是否完整**：确认 `CloverCore/` 目录内同时包含动态库文件（`.dll`、`.so` 或 `.dylib`）与完整的 `framework/` 子目录；
+- **macOS 代码签名是否有效**：若日志提示 `code signature not valid`，请在 `CloverLoader` 目录下执行 `./CloverTools -s` 后重新启动客户端。
 
 </Accordion>
-<Accordion title="提示 failed to load raw plugin">
+<Accordion title="提示 Failed to load CloverCore">
 
-日志末尾通常会附带操作系统的加载错误码，最常见的原因是平台或架构不匹配。
+日志末尾会附带操作系统的动态库加载错误信息，常见原因包括：
 
-请确认未在 ARM64 客户端中放入 `x64` 构建产物，也未误用无头版 `CloverCore-Headless-*` 发行包。
+- **CPU 架构不匹配**：例如在 Apple Silicon（`arm64`）环境中使用了 `x64` 构建产物，或在 `x64` 客户端中使用了 `arm64` 产物；
+- **混用了无头版产物**：桌面客户端必须使用 `CloverCore-<Platform>-<Arch>`，不能使用 `CloverCore-Headless-*`（无头版链接的是 `libnode` 且不包含桌面渲染层 `framework/` 脚本）。
+
+</Accordion>
+<Accordion title="macOS 提示「无法打开 / 已损坏」或频繁弹出「QQ 想要访问其他 App 的数据」">
+
+- **提示「无法打开」或「已损坏」**：macOS Gatekeeper 拦截了带有 `com.apple.quarantine` 隔离扩展属性的下载文件，进入 `CloverLoader` 目录执行 `xattr -cr . && ./CloverTools -s` 即可解决。
+- **频繁弹出「QQ 想要访问其他 App 的数据」**：请勿手动对 `/Applications/QQ.app` 或 `QQ-Clover.app` 执行 `codesign --force --deep --sign -`。`--deep` 参数会覆盖应用包内辅助应用（Helper App）的原始签名与容器标识，从而触发 macOS 跨应用容器访问提示。请恢复官方原版 `/Applications/QQ.app`，统一通过 `./CloverTools -p -f` 生成 `~/Applications/QQ-Clover.app`。
 
 </Accordion>
 <Accordion title="CloverCore 已加载，但业务插件未加载">
 
-加上 `--console` 启动并查看 CloverCore 输出的错误原因，常见报错如下：
+加上 `--console` 启动并查看 CloverCore 输出的错误日志，常见原因如下：
 
 - `plugin name must match directory name`：插件目录名与 `clover.json` 中的 `name` 字段不一致
-- `invalid entry path` 或 `invalid JS entry path(s)`：入口文件不存在、写成了绝对路径或越出了插件目录
-- `skipped because platform is not compatible`：`platform` 字段不包含当前操作系统
-- `skipped because dependency ... is missing`：缺少前置依赖插件，或已安装版本不满足依赖范围
+- `invalid entry path` 或 `invalid JS entry path(s)`：入口文件不存在、写成了绝对路径或超出了插件目录范围
+- `skipped because platform is not compatible`：`platform` 字段不包含当前操作系统（`"windows"`、`"linux"`、`"macos"`）
+- `skipped because dependency ... is missing`：缺少前置依赖插件，或已安装版本不满足依赖版本范围
 
 </Accordion>
 <Accordion title="启动即退出，日志提示 signature mismatch">
 
 CloverLoader 默认开启严格特征码校验（strict mode）。
 
-当客户端升级导致内部特征码变化、触发 `signature mismatch on this QQ build` 的 `FATAL` 日志时，运行时会立即终止进程。
+当客户端版本更新导致内部特征码变化、触发 `signature mismatch on this QQ build` 的 `FATAL` 日志时，运行时会立即终止进程。
 
-遇到该情况请更新适配新版本客户端的 CloverLoader，或回退到受支持的客户端版本。
+请更新适配该客户端版本的 CloverLoader（macOS 更新 `CloverLoader` 后需重新执行 `./CloverTools -p -f` 更新写入 `QQ-Clover.app` 内的 `CloverLoader.dylib`），或回退到受支持的客户端版本。
 
 </Accordion>
 <Accordion title="Node.js 与 V8 符号版本兼容性">
 
-CloverCore 桌面端编译期使用的 Node.js 与 V8 头文件基准版本为 QQNT `9.9.32-50969`。
+CloverCore 桌面端编译期使用的 Node.js 与 V8 头文件基准版本为 QQNT `9.9.38-55723`（macOS 对应 `7.0.6-55723`）。
 
 不同版本客户端的导出符号发生轻微变动时，CloverCore 内建的[`符号兼容层（Shim）`](/docs/cpp-api/shim)会自动解析符号并生成调用中转函数（Thunk）。
 
@@ -232,6 +492,6 @@ CloverCore 桌面端编译期使用的 Node.js 与 V8 头文件基准版本为 Q
 ## 下一步
 
 <Cards>
-  <Card title="快速开始" href="/docs/core/getting-started/quick-start" description="从模板构建并运行第一个 Native 插件。" />
-  <Card title="设置界面" href="/docs/core/getting-started/settings-ui" description="查看运行状态、管理插件、配置字体与开发者选项。" />
+  <Card title="设置界面" href="/docs/core/getting-started/settings-ui" description="在桌面 QQ 设置窗口中查看运行状态、管理插件、配置字体与开发者选项。" />
+  <Card title="快速开始" href="/docs/core/getting-started/quick-start" description="从模板构建并部署第一个 Native 插件。" />
 </Cards>

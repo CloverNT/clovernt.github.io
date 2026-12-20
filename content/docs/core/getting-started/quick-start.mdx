@@ -7,12 +7,12 @@ icon: Rocket
 ## 环境准备
 
 - 已完成[桌面模式部署](/docs/core/getting-started/installation)或[无头模式部署](/docs/core/getting-started/headless)
-- Clang 22+（Windows 平台使用 `clang-cl`）
+- Clang（Windows 使用 `clang-cl` 22+，Linux 使用 `clang-22` / `clang++-22`，macOS 使用 Xcode Command Line Tools 自带 `clang` / `clang++`）
 - CMake 4.0+
 - Ninja（或其他 CMake 支持的构建生成器）
 
 <Callout type="warn">
-  C++ 标准库必须使用 CloverNT 提供的 `libc++`（ABI 命名空间 `__Cr`），不能混用 MSVC STL 或系统自带的 `libstdc++` 与 `libc++`。
+  Windows 与 Linux 平台上的 C++ 标准库必须使用 CloverNT 提供的 `libc++`（ABI 命名空间 `__Cr`），不能混用 MSVC STL 或系统自带的 `libstdc++` 与 `libc++`；macOS 平台直接使用系统默认 `libc++`（`Libc++.cmake` 自动适配）。
 
   官方模板的 `CMakeLists.txt` 已内置该配置，具体原因见[编译工具链](/docs/core/getting-started/toolchain)。
 </Callout>
@@ -139,6 +139,9 @@ cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=cla
 # Linux（默认 desktop 模式；构建无头插件时追加 -D CLOVER_RUNTIME_MODE=headless）
 cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang-22 -D CMAKE_CXX_COMPILER=clang++-22
 
+# macOS（默认 desktop 模式；构建无头插件时追加 -D CLOVER_RUNTIME_MODE=headless）
+cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang -D CMAKE_CXX_COMPILER=clang++
+
 cmake --build build
 ```
 
@@ -170,11 +173,11 @@ cmake --build build
 <Files>
   <Folder name="MyNativePlugin" defaultOpen>
     <File name="clover.json" />
-    <File name="MyNativePlugin.dll" />
+    <File name="MyNativePlugin.dll（Linux 为 .so，macOS 为 .dylib）" />
   </Folder>
 </Files>
 
-将 `MyNativePlugin` 目录整体复制到 CloverNT 的 `plugins/` 目录下并启动 `CloverLoader`，日志中会输出：
+将 `MyNativePlugin` 目录整体复制到 CloverNT 的 `plugins/` 目录下（macOS 桌面模式下默认为 `~/Library/Application Support/CloverLoader/plugins/`）并启动客户端，日志中会输出：
 
 ```text
 [12:30:45.130 INF] [MyNativePlugin] loaded from <path>/plugins/MyNativePlugin

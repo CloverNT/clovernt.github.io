@@ -54,6 +54,12 @@ icon: Layers
       "platform": "linux"
     },
     {
+      "id": "core-macos",
+      "type": "native",
+      "entry": "bin/ExampleCore.dylib",
+      "platform": "macos"
+    },
+    {
       "id": "ui",
       "type": "js",
       "format": "esm",
@@ -98,8 +104,8 @@ icon: Layers
       description: '仅适用于 js 或外部加载器子插件（native 子插件禁止声明）。\n省略时继承顶层 clover.json 的 format；若顶层也未声明，则按扩展名、package.json 或源码语法自动识别。',
     },
     platform: {
-      type: '"windows" | "linux" | "any"',
-      description: '子插件级操作系统过滤。\n不匹配当前系统的子插件在解析阶段自动忽略，可用于在同一份清单中并列声明 Windows（.dll）与 Linux（.so）原生子插件。',
+      type: '"windows" | "linux" | "macos" | "any"',
+      description: '子插件级操作系统过滤。\n不匹配当前系统的子插件在解析阶段自动忽略，可用于在同一份清单中并列声明 Windows（.dll）、Linux（.so）与 macOS（.dylib）原生子插件。',
     },
     environments: {
       type: 'string | string[]',

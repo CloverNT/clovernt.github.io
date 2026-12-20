@@ -9,7 +9,7 @@ icon: Wrench
 <TypeTable
   type={{
     编译器: {
-      type: 'Clang 22+（Windows 使用 clang-cl）',
+      type: 'Clang（Windows 使用 clang-cl 22+，Linux 使用 clang 22+，macOS 使用 Xcode AppleClang 或 LLVM Clang）',
       description: 'CMake 配置阶段会检查编译器类型，检测到 MSVC cl.exe 或 GCC 时直接报错退出。',
     },
     'C++ 标准': {
@@ -17,8 +17,8 @@ icon: Wrench
       description: '公开头文件使用了 std::expected、std::format 与 consteval 等 C++20 与 C++23 语言特性。',
     },
     标准库: {
-      type: 'CloverNT 预构建 libc++（ABI 命名空间 __Cr）',
-      description: '禁止使用 MSVC STL 或系统自带的 libstdc++ 与 libc++。',
+      type: 'Windows / Linux 使用 CloverNT 预构建 libc++（__Cr）；macOS 使用系统 SDK libc++（__1）',
+      description: 'Windows 与 Linux 禁止混用 MSVC STL 或系统自带的 libstdc++ 与 libc++；macOS 使用系统自带的 libc++，与官方 QQ.app 及 libnode 保持一致。',
     },
     构建系统: {
       type: 'CMake 4.0+',
@@ -27,13 +27,13 @@ icon: Wrench
   }}
 />
 
-## 为什么必须使用自带的 `libc++ (__Cr)`
+## 为什么必须统一 `libc++` ABI 命名空间
 
 CloverNT 的 C++ 公开接口直接在跨模块边界传递标准库类型：`Expected<T>` 基于 `std::expected`，`PluginBase::directory()` 返回 `std::filesystem::path`。
 
 事件总线与跨语言反射直接传递 `std::string`、`std::vector` 与 `std::shared_ptr`，`Logger` 接收 `std::format_string`，同时 Node.js 与 V8 头文件接口也大量依赖标准库容器。
 
-桌面端的 `QQNT.dll` 与无头端的定制版 `libnode` 均使用 LLVM `libc++` 编译，并将 [LIBCXX_ABI_NAMESPACE](https://releases.llvm.org/19.1.0/projects/libcxx/docs/BuildingLibcxx.html#cmdoption-arg-LIBCXX_ABI_NAMESPACE-STRING) 固定为 `std::__Cr::`。
+在 Windows 与 Linux 平台上，桌面端 QQNT 宿主与无头端 `libnode` 均基于 LLVM `libc++` 构建，并将 [LIBCXX_ABI_NAMESPACE](https://releases.llvm.org/19.1.0/projects/libcxx/docs/BuildingLibcxx.html#cmdoption-arg-LIBCXX_ABI_NAMESPACE-STRING) 固定为 `std::__Cr::`。在 macOS 平台上，官方 `QQ.app`、`CloverLoader`、`CloverCore` 与 `libnode` 统一链接系统 `/usr/lib/libc++.1.dylib`（ABI 命名空间为 `std::__1::`），`Libc++.cmake` 在 `APPLE` 目标下不会替换系统标准库。
 
 `CloverLoader`、`CloverCore`、`libnode` 与所有 Native 插件统一使用相同 ABI 命名空间的 `libc++`，才能保证标准库对象在不同动态库之间拥有一致的内存布局与重整符号名。
 
@@ -41,7 +41,7 @@ CloverNT 的 C++ 公开接口直接在跨模块边界传递标准库类型：`Ex
   混用不同标准库或不同 ABI 命名空间通常会导致两类问题：
 
   - 链接阶段出现大量 `std::` 符号未定义错误；
-  - 链接通过，但在运行期跨 DLL 或 SO 传递、析构 `std::string` 或 `std::vector` 时触发堆损坏或访问违例。
+  - 链接通过，但在运行期跨动态库传递、析构 `std::string` 或 `std::vector` 时触发堆损坏或内存访问异常。
 </Callout>
 
 Native 插件只需在 `CMakeLists.txt` 中引入以下脚本绑定 `libc++`（官方模板的 `CMakeLists.txt` 已默认包含）：
@@ -57,13 +57,15 @@ target_use_libcxx(my-plugin)
 
 ## 目标平台与宏
 
-<PlatformMatrix caption="四个平台与架构组合均在 CI 中持续构建验证。" />
+<PlatformMatrix
+  caption="CloverLoader 与 CloverCore 在 CI 中持续构建并验证的全部六个平台与架构组合（Desktop 与 Headless 双模式）。"
+/>
 
 编写与平台或运行模式相关的代码时，可使用以下编译期宏：
 
 | 宏 | 触发条件 |
 | --- | --- |
-| `CloverNT_SYSTEM_WINDOWS` / `CloverNT_SYSTEM_LINUX` | 目标操作系统为 Windows 或 Linux |
+| `CloverNT_SYSTEM_WINDOWS` / `CloverNT_SYSTEM_LINUX` / `CloverNT_SYSTEM_MACOS` | 目标操作系统为 Windows、Linux 或 macOS |
 | `CloverNT_ARCH_X64` / `CloverNT_ARCH_ARM64` | 目标处理器架构为 x64 或 ARM64 |
 | `CloverNT_HEADLESS_MODE` | 仅在 `-D CLOVER_RUNTIME_MODE=headless` 构建配置下定义 |
 
@@ -79,17 +81,17 @@ CMake 配置阶段会根据 `CLOVER_RUNTIME_MODE`（`desktop` 或 `headless`）�
   type={{
     'libcxx-build': {
       type: 'CloverNT/libcxx-build',
-      description: '固定 __Cr ABI 命名空间的 libc++ 预构建包，全平台以及桌面模式与无头模式共用。',
+      description: 'Windows 与 Linux 使用的固定 __Cr ABI 命名空间 libc++ 预构建包（桌面模式与无头模式共用；macOS 直接使用系统 libc++，无需下载）。',
       typeDescriptionLink: 'https://github.com/CloverNT/libcxx-build',
     },
     'qqnt-sdk': {
       type: 'CloverNT/qqnt-sdk',
-      description: '桌面模式（CLOVER_RUNTIME_MODE=desktop）使用的 QQNT Node.js 与 V8 头文件及导入库（基准版本 9.9.32-50969）。',
+      description: '桌面模式（CLOVER_RUNTIME_MODE=desktop）使用的 QQNT Node.js 与 V8 头文件及导入库（基准版本 9.9.38-55723，macOS 对应 7.0.6-55723）。',
       typeDescriptionLink: 'https://github.com/CloverNT/qqnt-sdk',
     },
     libnode: {
       type: 'CloverNT/libnode',
-      description: '无头模式（CLOVER_RUNTIME_MODE=headless）使用的 libc++ (__Cr) 版 Node.js 共享库与头文件（v26.14.0）。',
+      description: '无头模式（CLOVER_RUNTIME_MODE=headless）使用的 Node.js 共享库与头文件（v26.15.0，Windows/Linux 为 libc++ __Cr，macOS 为系统 libc++）。',
       typeDescriptionLink: 'https://github.com/CloverNT/libnode',
     },
     Mortis: {
@@ -111,6 +113,7 @@ CMake 配置阶段会根据 `CLOVER_RUNTIME_MODE`（`desktop` 或 `headless`）�
 | --- | --- | --- | --- |
 | Windows 默认缓存路径 | `%LOCALAPPDATA%\libcxx-build` | `%LOCALAPPDATA%\qqnt-sdk` | `%LOCALAPPDATA%\libnode` |
 | Linux 默认缓存路径 | `$XDG_CACHE_HOME/libcxx-build` 或 `~/.cache/libcxx-build` | `$XDG_CACHE_HOME/qqnt-sdk` 或 `~/.cache/qqnt-sdk` | `$XDG_CACHE_HOME/libnode` 或 `~/.cache/libnode` |
+| macOS 默认缓存路径 | 使用系统 SDK `libc++`（无需下载） | `~/.cache/qqnt-sdk` | `~/.cache/libnode` |
 | 自定义缓存路径 | 环境变量 `LIBCXX_CACHE_DIR` | 环境变量或 CMake 变量 `QQNT_SDK_CACHE_DIR` | 环境变量或 CMake 变量 `LIBNODE_CACHE_DIR` |
 | 强制更新或指定版本 | `-D LIBCXX_UPDATE=ON` | `-D QQNT_SDK_UPDATE=ON` | `-D LIBNODE_VERSION=<tag>` |
 
@@ -119,7 +122,7 @@ CMake 配置阶段会根据 `CLOVER_RUNTIME_MODE`（`desktop` 或 `headless`）�
 
 ## CMake 构建命令示例
 
-<Tabs items={['Windows (clang-cl)', 'Linux (clang)']}>
+<Tabs items={['Windows (clang-cl)', 'Linux (clang)', 'macOS (AppleClang)']}>
   <Tab value="Windows (clang-cl)">
 
 ```bash
@@ -134,6 +137,15 @@ cmake --build build
 ```bash
 # 默认构建桌面模式（CLOVER_RUNTIME_MODE=desktop）；构建无头模式请加 -D CLOVER_RUNTIME_MODE=headless
 cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang-22 -D CMAKE_CXX_COMPILER=clang++-22
+cmake --build build
+```
+
+  </Tab>
+  <Tab value="macOS (AppleClang)">
+
+```bash
+# 默认按宿主机架构构建桌面模式；交叉构建另一架构可追加 -D CMAKE_OSX_ARCHITECTURES=x86_64 或 arm64
+cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang -D CMAKE_CXX_COMPILER=clang++
 cmake --build build
 ```
 
@@ -156,9 +168,9 @@ cmake --build build
 </Accordion>
 <Accordion title="链接阶段出现大量 std:: 符号未定义">
 
-通常是因为标准库未切换到 `__Cr` 命名空间的 `libc++`。
+Windows 与 Linux 平台上通常是因为标准库未切换到 `__Cr` 命名空间的 `libc++`。
 
-请确认 CMake 中对目标调用了 `target_use_libcxx`，且当前编译器确实为 Clang。
+请确认 CMake 中对目标调用了 `target_use_libcxx`，且当前编译器为 Clang（macOS 上直接使用系统默认 `libc++`）。
 
 </Accordion>
 <Accordion title="报错提示 CMake 版本过低">

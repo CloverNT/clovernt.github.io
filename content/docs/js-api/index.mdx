@@ -9,10 +9,10 @@ icon: Braces
 JavaScript 插件的目录结构与配置方式见 [JavaScript 插件开发](/docs/core/plugins/javascript)。
 
 ```ts title="引入"
-import { clovernt, cloverntPreload, cloverntRenderer, definePlugin, definePreloadPlugin, defineRendererPlugin } from '@clovernt/sdk';
+import { clovernt, cloverntPreload, cloverntRenderer, definePlugin, definePreload, definePreloadPlugin, defineRendererPlugin } from '@clovernt/sdk';
 import { group, msg } from 'clover:nt';
 import { chat, dom, page, ui, webpack } from 'clover:renderer';
-import type { CloverContext, CloverPreloadContext, CloverRendererContext, PluginDefinition } from '@clovernt/sdk';
+import type { CloverContext, CloverPreloadContext, CloverRendererContext, PluginDefinition, PreloadDefinition } from '@clovernt/sdk';
 ```
 
 `@clovernt/sdk` 由 CloverCore 从 `framework/` 构建，发布在 [clovernt-sdk](https://github.com/CloverNT/clovernt-sdk) 仓库。
@@ -21,12 +21,12 @@ import type { CloverContext, CloverPreloadContext, CloverRendererContext, Plugin
 
 运行阶段 CloverCore 已经内置了同一份 `framework/sdk/`，插件不需要打包 SDK，直接 `import` 或 `require` 即可。
 
-除顶层 `@clovernt/sdk` 外，插件也可以导入 `clover:*` 内建模块，或按子路径导入（包括 `@clovernt/sdk/nt`、`@clovernt/sdk/msg`、`@clovernt/sdk/events`、`@clovernt/sdk/plugin`、`@clovernt/sdk/runtime`、`@clovernt/sdk/manifest` 与 `@clovernt/sdk/builtins/*`）。
+除顶层 `@clovernt/sdk` 外，插件也可以导入 `clover:*` 内建模块，或按子路径导入（包括 `@clovernt/sdk/nt`、`@clovernt/sdk/msg`、`@clovernt/sdk/events`、`@clovernt/sdk/plugin`、`@clovernt/sdk/preload`、`@clovernt/sdk/runtime`、`@clovernt/sdk/manifest` 与 `@clovernt/sdk/builtins/*`）。
 
 SDK 在运行时导出的值包括：
 
 - 全局运行时代理：`clovernt`、`cloverntPreload`、`cloverntRenderer`
-- 插件入口与事件优先级：`definePlugin`、`definePreloadPlugin`、`defineRendererPlugin`、`EventPriority`
+- 插件入口与事件优先级：`definePlugin`、`definePreload`、`definePreloadPlugin`、`defineRendererPlugin`、`EventPriority`
 - QQNT 业务客户端与消息构建器：`nt`、`seg`、`MessageBuilder`、`Peers`、`ChatType`（详见 [NT 业务 API](/docs/nt-api)）
 - CloverWire 二进制编解码器：`Wire`、`encodeWire`、`decodeWire`、`encodeWireArgs`、`decodeWireArgs`、`encodeWireVoid`、`encodeWireError`、`fnv1a64`、`WireWriter`、`WireReader`、`WireError`、`WireErrorCode`、`WireFlags`
 
@@ -378,7 +378,7 @@ CloverCore 运行时原生注册的内建模块如下。
     entry: { type: 'readonly string | undefined', description: '子插件主入口路径；未配置时为 undefined。' },
     preloadEntry: { type: 'readonly string | undefined', description: '子插件 preload 入口路径；未配置时为 undefined。' },
     rendererEntry: { type: 'readonly string | undefined', description: '子插件渲染进程入口路径；未配置时为 undefined。' },
-    platform: { type: 'readonly string | undefined', description: '平台过滤条件（如 "windows"、"linux"、"any"）。' },
+    platform: { type: 'readonly string | undefined', description: '平台过滤条件（如 "windows"、"linux"、"macos"、"any"）。' },
     extraInfo: { type: 'readonly Record<string, string>', description: '清单中声明的附加键值属性。' },
   }}
 />
@@ -526,7 +526,7 @@ CloverCore 运行时原生注册的内建模块如下。
 
 用到日志级别的参数直接传数字：`Debug = 0`、`Info = 1`、`Warning = 2`、`Error = 3`、`Fatal = 4`。
 
-## 插件入口（`definePlugin` / `definePreloadPlugin` / `defineRendererPlugin`）
+## 插件入口（`definePlugin` / `definePreload` / `definePreloadPlugin` / `defineRendererPlugin`）
 
 分别对应主进程（及无头宿主）、`preload` 隔离上下文与渲染进程顶层主世界的插件入口辅助函数与类型定义。完整的 `ctx` 属性和方法见 [插件上下文](/docs/js-api/context)。
 
@@ -551,6 +551,10 @@ CloverCore 运行时原生注册的内建模块如下。
     PluginDefinition: {
       type: 'PluginHooks | PluginSetup',
       description: 'definePlugin 接受的主进程插件入口联合类型。',
+    },
+    'definePreload(entry)': {
+      type: '(setup: PreloadSetup) => PreloadSetup | <T extends PreloadHooks>(hooks: T) => T',
+      description: '声明带卸载清理回调支持的 preloadEntry 入口（也可从 @clovernt/sdk/preload 导入），支持返回 PreloadCleanup（或 Promise<PreloadCleanup>）及定义 onUnload。',
     },
     'definePreloadPlugin(plugin)': {
       type: '<T extends PreloadPluginDefinition>(plugin: T) => T',

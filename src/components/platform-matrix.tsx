@@ -3,6 +3,7 @@ import { Check, Minus } from 'lucide-react';
 const SYSTEMS = [
   { key: 'windows', label: 'Windows' },
   { key: 'linux', label: 'Linux' },
+  { key: 'macos', label: 'macOS' },
 ] as const;
 
 const ARCHES = [
@@ -18,6 +19,8 @@ const ALL: PlatformKey[] = [
   'windows-arm64',
   'linux-x64',
   'linux-arm64',
+  'macos-x64',
+  'macos-arm64',
 ];
 
 export function PlatformMatrix({

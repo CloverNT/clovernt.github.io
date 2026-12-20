@@ -47,7 +47,7 @@ icon: Server
     },
     CLOVER_HOST_CAP_VIRTUAL_ENV: {
       type: '1u << 1 (0x2)',
-      description: '无头模式 VirtualEnv 虚拟硬件指纹、注册表与文件系统隔离处于启用状态。',
+      description: '无头模式 VirtualEnv 虚拟硬件指纹、系统属性（注册表 / IOKit / sysctl）与文件系统隔离处于启用状态。',
     },
     CLOVER_HOST_CAP_API_GUARD: {
       type: '1u << 2 (0x4)',
@@ -98,7 +98,7 @@ icon: Server
   type={{
     CloverHostGetBuildId: {
       type: 'const char* CloverHostGetBuildId(void)',
-      description: '查询当前 QQNT 构建号字符串（如 "50969"）。',
+      description: '查询当前 QQNT 构建号字符串（如 "55723"）。',
       returns: '以 NUL 结尾的构建号字符串；未知时为空字符串 ""。',
     },
     CloverHostGetAppId: {
@@ -113,22 +113,22 @@ icon: Server
     },
     CloverHostGetConfigDirectory: {
       type: 'const char* CloverHostGetConfigDirectory(void)',
-      description: '查询统一配置根目录路径（对应 config.toml 的 loader.config_dir 或无头命令行 -c 参数）。',
+      description: '查询统一配置根目录路径（对应 config.toml 的 loader.config_dir 或无头命令行 -c 参数；相对路径基于数据根目录解析，macOS 桌面模式下默认为 ~/Library/Application Support/CloverLoader/config）。',
       returns: '以 NUL 结尾的配置根目录路径。',
     },
     CloverHostGetDataDirectory: {
       type: 'const char* CloverHostGetDataDirectory(void)',
-      description: '查询统一持久化数据根目录路径（对应 config.toml 的 loader.data_dir 或无头命令行 -d 参数）。',
+      description: '查询统一持久化数据根目录路径（对应 config.toml 的 loader.data_dir 或无头命令行 -d 参数；macOS 桌面模式下默认为 ~/Library/Application Support/CloverLoader/data）。',
       returns: '以 NUL 结尾的数据根目录路径。',
     },
     CloverHostGetLogsDirectory: {
       type: 'const char* CloverHostGetLogsDirectory(void)',
-      description: '查询日志根目录路径（对应 config.toml 的 loader.logs_dir）。',
+      description: '查询日志根目录路径（对应 config.toml 的 loader.logs_dir；macOS 桌面模式下默认为 ~/Library/Application Support/CloverLoader/logs）。',
       returns: '以 NUL 结尾的日志根目录路径。',
     },
     CloverHostGetAppDirectory: {
       type: 'const char* CloverHostGetAppDirectory(void)',
-      description: '查询宿主应用目录路径（桌面模式为客户端 resources/app 目录，无头模式为提取后的 backend 目录）。',
+      description: '查询宿主应用目录路径（桌面模式为客户端 resources/app 目录，macOS 下为 QQ.app/Contents/Resources/app；无头模式为提取后的 backend 目录）。',
       returns: '以 NUL 结尾的应用目录路径。',
     },
     CloverHostGetNodeVersion: {
@@ -201,8 +201,8 @@ icon: Server
     buildId: { type: 'const char*', description: '提取来源的官方构建号。' },
     appId: { type: 'const char*', description: '解析出的协议 AppID。' },
     qua: { type: 'const char*', description: '解析出的协议 QUA 字符串。' },
-    platform: { type: 'const char*', description: '后端目标操作系统标识（"windows" 或 "linux"）。' },
-    arch: { type: 'const char*', description: '后端目标 CPU 架构标识（"x64" 或 "arm64"）。' },
+    platform: { type: 'const char*', description: '后端目标操作系统标识（"windows"、"win32"、"linux" 或 "darwin"）。' },
+    arch: { type: 'const char*', description: '后端目标 CPU 架构标识（"x64"、"arm64" 或 macOS 通用二进制的 "universal"）。' },
     wrapperFile: { type: 'const char*', description: 'wrapper.node 相对文件名。' },
     wrapperSha256: { type: 'const char*', description: 'wrapper.node 文件的小写十六进制 SHA-256 校验值。' },
     builtinScriptCount: { type: 'uint32_t', description: '清单记录的内建脚本条目数量。' },

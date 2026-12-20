@@ -31,7 +31,7 @@ icon: Blocks
 <TypeTable
   type={{
     native: {
-      type: '原生动态链接库（.dll / .so）',
+      type: '原生动态链接库（.dll / .so / .dylib）',
       description: '使用 C++23 编写并由 CloverCore 加载。\n导出 clovernt_plugin_load 入口函数，可调用完整的 C++ API。',
     },
     js: {
@@ -44,7 +44,7 @@ icon: Blocks
     },
     raw: {
       type: '底层共享库（由 CloverLoader 直接加载）',
-      description: '由 CloverLoader 通过 LoadLibraryW 或 dlopen 直接加载进进程地址空间，入口为 DllMain 或 ELF constructor，入口字段名为 main。',
+      description: '由 CloverLoader 通过 LoadLibraryW 或 dlopen 直接加载进进程地址空间（.dll / .so / .dylib），入口为 DllMain 或 ELF / Mach-O constructor，入口字段名为 main。',
     },
   }}
 />

@@ -20,7 +20,7 @@ Native 插件可通过 `<CloverNT/API/Memory/Hook.hpp>` 安装类型安全的 In
     },
     'Import Hook': {
       type: 'Memory::Hook::Import::create',
-      description: '改写指定模块导入表（Windows IAT 或 Linux GOT）中的函数指针。\n只拦截该模块经由导入表发出的跨模块调用，模块内部直接调用拦不到，但不依赖目标函数的开头指令形态，稳定性更高。',
+      description: '改写指定模块导入表（Windows PE IAT、Linux ELF GOT 或 macOS Mach-O 外部符号指针表）中的函数指针。\n只拦截该模块经由导入表发出的跨模块调用，模块内部直接调用拦不到，但不依赖目标函数的开头指令形态，稳定性更高。',
     },
   }}
 />
@@ -152,7 +152,7 @@ auto hook = Memory::Hook::Import::create<int(int)>(
 三个字符串参数从前到后依次为：
 
 1. **调用方模块名**：要改写哪个模块的 IAT（即拦截哪个模块内部发出的调用）；
-2. **来源模块名**：Windows 下对应导入表中登记的导出 DLL 名称（不区分大小写）；Linux 下改写目标模块的 GOT，仅按调用方模块与函数名定位，但该参数仍不能传空；
+2. **来源模块名**：Windows 下对应导入表中登记的导出 DLL 名称（不区分大小写）；macOS 下匹配 Mach-O 二级命名空间绑定记录中的依赖动态库名（不区分大小写）；Linux 下改写目标模块的 GOT，仅按调用方模块与函数名定位，但该参数仍不能传空；
 3. **目标函数名**：按名称导入的导出符号名。
 
 `Import::create` 不支持从 detour 自动推导签名，必须显式写出模板参数 `<Sig>`。

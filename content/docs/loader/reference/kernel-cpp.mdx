@@ -143,7 +143,7 @@ void install() {
       description: '改写指定模块导入表中的目标符号并原地构造句柄。禁止拷贝与移动。',
       parameters: [
         { name: 'module', description: '待改写导入表的调用方模块名（nullptr 或空字符串表示主程序）。' },
-        { name: 'importModule', description: 'Windows IAT 中的来源模块名；Linux 下不使用。' },
+        { name: 'importModule', description: '来源模块名（Windows 匹配 IAT 中的 DLL 名；macOS 非空时匹配依赖动态库名；Linux 下不使用）。' },
         { name: 'symbol', description: '导入的函数名称。' },
         { name: 'detour', description: '无捕获替换函数指针。' },
         { name: 'priority', description: '调用链优先级，默认 0。' },

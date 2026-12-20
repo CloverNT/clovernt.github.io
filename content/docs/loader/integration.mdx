@@ -14,10 +14,10 @@ SDK 自身的 `CMakeLists.txt` 最低要求 CMake 3.19。
 
 - **编译器**：Clang（Windows 上使用 `clang-cl`，不能使用 MSVC `cl.exe`）
 - **语言标准**：C++23 或更高（仅调用纯 C 头文件 `Kernel.h`、`Nt.h`、`Host.h` 的纯 C 目标不受此限制）
-- **C++ 标准库**：`CloverNT/libcxx-build` 预构建 `libc++`（ABI 命名空间 `__Cr`）
+- **C++ 标准库**：Windows 与 Linux 使用 `CloverNT/libcxx-build` 预构建 `libc++`（ABI 命名空间 `__Cr`）；macOS 直接使用系统 `libc++`（`/usr/lib/libc++.1.dylib`，ABI 命名空间 `std::__1`，与官方 `QQ.app` 及 `libnode` 一致）
 
 <Callout type="warn">
-  凡是在跨模块边界传递 `std::string`、`std::vector` 等标准库对象的目标，必须统一使用 `__Cr` ABI 命名空间的 `libc++`。
+  Windows 与 Linux 上凡是在跨模块边界传递 `std::string`、`std::vector` 等标准库对象的目标，必须统一使用 `__Cr` ABI 命名空间的 `libc++`（macOS 上则统一使用系统默认 `libc++`）。
 
   具体配置方式见[编译工具链](/docs/core/getting-started/toolchain)。
 </Callout>
@@ -80,8 +80,8 @@ void probe() {
       description: 'SDK 的 CMakeLists.txt 会按当前操作系统与处理器架构自动选择链接文件，并将包含目录与平台宏设为 INTERFACE 属性。\n如果工程内已经定义了同名目标（如同时引入了 CloverCore），脚本会直接返回，不会重复定义。',
     },
     IMPORTED_LOCATION: {
-      type: 'lib/<os>-<arch>/ 下的 .lib 或 .so',
-      description: 'MSVC 生成器下优先按 CMAKE_GENERATOR_PLATFORM 判断，其余生成器按 CMAKE_SYSTEM_PROCESSOR（回退 CMAKE_HOST_SYSTEM_PROCESSOR）判断；匹配 arm64 或 aarch64 时选用 arm64 目录，否则选用 x64 目录。',
+      type: 'lib/<os>-<arch>/ 下的 .lib、.so 或 .dylib',
+      description: 'MSVC 生成器下优先按 CMAKE_GENERATOR_PLATFORM 判断，macOS（APPLE）下优先读取 CMAKE_OSX_ARCHITECTURES，其余情况按 CMAKE_SYSTEM_PROCESSOR（回退 CMAKE_HOST_SYSTEM_PROCESSOR）判断；匹配 arm64 或 aarch64 时选用 arm64 目录，否则选用 x64 目录。',
     },
     INTERFACE_INCLUDE_DIRECTORIES: {
       type: 'SDK 的 include/ 目录',
@@ -89,14 +89,14 @@ void probe() {
     },
     INTERFACE_COMPILE_DEFINITIONS: {
       type: 'CloverNT_SYSTEM_* 与 CloverNT_ARCH_*',
-      description: '操作系统宏为 CloverNT_SYSTEM_WINDOWS 或 CloverNT_SYSTEM_LINUX；架构宏为 CloverNT_ARCH_X64 或 CloverNT_ARCH_ARM64。',
+      description: '操作系统宏为 CloverNT_SYSTEM_WINDOWS、CloverNT_SYSTEM_LINUX 或 CloverNT_SYSTEM_MACOS；架构宏为 CloverNT_ARCH_X64 或 CloverNT_ARCH_ARM64。',
     },
   }}
 />
 
 ## 平台链接差异
 
-<Tabs items={['Windows', 'Linux']}>
+<Tabs items={['Windows', 'Linux', 'macOS']}>
   <Tab value="Windows">
 
 编译期链接的是 `CloverLoader.lib` 导入库，符号在运行时由已注入进程的 `CloverLoader.dll` 提供。
@@ -106,9 +106,16 @@ void probe() {
   </Tab>
   <Tab value="Linux">
 
-编译期链接的是 `libCloverLoader.so` 导入桩库（stub library），只包含公开头文件（`Kernel.h`、`Nt.h`、`Host.h`）导出的 `Clover*` 符号，不含具体实现代码。
+编译期链接的是 `libCloverLoader.so` 桩库（stub library），仅包含公开头文件（`Kernel.h`、`Nt.h`、`Host.h`）导出的 `Clover*` 符号表，不包含实现代码。
 
 使用方编译时 `CloverNT_KERNEL_CALL` 与 `CloverNT_KERNEL_API` 均展开为空，运行时从已加载进进程的 CloverLoader 运行时解析符号。
+
+  </Tab>
+  <Tab value="macOS">
+
+编译期链接的是 `libCloverLoader.dylib` 桩库（stub library，install name 为 `@rpath/libCloverLoader.dylib`），仅包含公开头文件导出的 `Clover*` 符号表，不包含实现代码；也可以配置 `-undefined dynamic_lookup` 在加载时动态解析符号。
+
+使用方编译时 `CloverNT_KERNEL_CALL` 与 `CloverNT_KERNEL_API` 均展开为空。加载 `raw` 插件前 CloverLoader 运行时已加载进宿主进程，动态链接器可直接完成符号绑定。构建出的 `.dylib` 需具备有效的代码签名（可通过 `codesign --force --sign -` 或 `CloverTools -s` 执行 ad-hoc 代码签名）。
 
   </Tab>
 </Tabs>
@@ -118,18 +125,16 @@ void probe() {
 <Accordions>
 <Accordion title="CMake 配置报错：no link artifact for ...">
 
-SDK 仅分发已构建的四个平台目录（如 `lib/windows-arm64/CloverLoader.lib`）。
+SDK 仅分发已构建的六个平台目录（如 `lib/windows-arm64/CloverLoader.lib`、`lib/macos-arm64/libCloverLoader.dylib`）。
 
-请确认 CMake 探测到的目标架构是否正确：MSVC 生成器下读取 `CMAKE_GENERATOR_PLATFORM`，其他生成器读取 `CMAKE_SYSTEM_PROCESSOR`。
+请确认 CMake 探测到的目标架构是否正确：MSVC 生成器下读取 `CMAKE_GENERATOR_PLATFORM`，macOS 下优先读取 `CMAKE_OSX_ARCHITECTURES`，其他生成器读取 `CMAKE_SYSTEM_PROCESSOR`。
 
-交叉编译时需要在工具链文件中显式指定这两个变量。
+交叉编译时需要在工具链文件或命令行中显式指定对应变量（macOS 下按单一目标架构分别配置 `x86_64` 或 `arm64`）。
 
 </Accordion>
 <Accordion title="链接阶段出现大量 std:: 符号未定义">
 
-通常是因为标准库未切换到 `__Cr` 命名空间的 `libc++`。
-
-请检查是否已调用 `target_use_libcxx`，并确认当前编译器为 Clang。
+在 Windows 与 Linux 上，通常是因为标准库未切换到 `__Cr` 命名空间的 `libc++`；请检查是否已调用 `target_use_libcxx` 并确认当前编译器为 Clang（macOS 上直接使用系统默认 `libc++` 即可）。
 
 </Accordion>
 <Accordion title="运行时提示找不到 CloverLoader 动态库">

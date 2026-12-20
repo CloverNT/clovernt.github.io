@@ -25,8 +25,8 @@ icon: Send
 
 桌面模式安全锁规则如下：
 
-- **系统级风险确认框**：每次解锁都会由 CloverLoader 弹出系统级确认框（Windows 下需勾选确认项并等待满 3 秒后才能点击确定；Linux 下通过 `zenity` 弹窗确认，60 秒未操作按拒绝处理）。
-- **本机加密保存**：开关状态加密保存在 `CloverLoader.dat` 中并与当前机器绑定，重启后依然有效；文件缺失或损坏时按全部锁定处理。重新上锁无需确认且立即生效。
+- **系统级风险确认框**：每次解锁都会由 CloverLoader 弹出系统级确认框（Windows 下需勾选确认项并等待满 3 秒后才能点击确定；Linux 下通过 `zenity` 弹出确认框；macOS 下通过 `CFUserNotification` 弹出系统确认框，超过 60 秒未操作均按拒绝处理）。
+- **本机加密保存**：开关状态加密保存在 `CloverLoader.dat` 中（Windows 与 Linux 位于运行时同目录，macOS 桌面模式下默认位于 `~/Library/Application Support/CloverLoader/CloverLoader.dat`）并与当前机器绑定，重启后依然有效；文件缺失或损坏时按全部锁定处理。重新上锁无需确认且立即生效。
 - **锁定状态检查**：插件拿不到数据时应先检查接口是否处于上锁状态，并提示用户前往开发者选项解锁，不要循环重试：
   - **C++**：调用 `Nt::packetLocked()`、`Nt::credentialLocked()`（见[底层网络包 (Packet)](/docs/cpp-api/packet)）
   - **JavaScript**：调用 `ctx.packet.packetLocked()`、`ctx.packet.credentialLocked()`（见[底层网络包（JS SDK）](/docs/js-api/packet)）

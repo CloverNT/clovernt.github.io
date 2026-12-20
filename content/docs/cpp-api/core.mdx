@@ -663,9 +663,9 @@ try {
 
 <TypeTable
   type={{
-    'CloverNT_SYSTEM_WINDOWS / CloverNT_SYSTEM_LINUX': {
+    'CloverNT_SYSTEM_WINDOWS / CloverNT_SYSTEM_LINUX / CloverNT_SYSTEM_MACOS': {
       type: '编译期平台宏',
-      description: '由 CMake 构建目标定义，标识当前目标操作系统为 Windows 或 Linux。',
+      description: '由 CMake 构建目标定义，标识当前目标操作系统为 Windows、Linux 或 macOS。',
     },
     'CloverNT_ARCH_X64 / CloverNT_ARCH_ARM64': {
       type: '编译期架构宏',
@@ -677,34 +677,34 @@ try {
     },
     CloverNT_EXPORT: {
       type: '符号导出属性',
-      description: 'Windows 下展开为 __declspec(dllexport)，Linux 下展开为 __attribute__((visibility("default")))。',
+      description: 'Windows 下展开为 __declspec(dllexport)，Linux 与 macOS 下展开为 __attribute__((visibility("default")))。',
     },
     CloverNT_IMPORT: {
       type: '符号导入属性',
-      description: 'Windows 下展开为 __declspec(dllimport)，Linux 下展开为空。',
+      description: 'Windows 下展开为 __declspec(dllimport)，Linux 与 macOS 下展开为空。',
     },
     CloverNT_API: {
       type: '公开符号修饰宏',
       description: 'CloverCore 公开类与函数导出修饰宏。\n构建 CloverCore 本体（定义 CloverNT_EXPORTS）时为 CloverNT_EXPORT；静态链接测试（定义 CloverNT_API_STATIC）时为空；插件引入头文件时默认为 CloverNT_IMPORT。',
     },
     ModuleHandle: {
-      type: 'HMODULE (Windows) / void* (Linux)',
+      type: 'HMODULE (Windows) / void* (Linux & macOS)',
       description: '原生动态库模块句柄类型别名。',
     },
     UnloadReason: {
       type: 'enum class : std::uint8_t',
-      description: '动态库卸载原因枚举：DynamicUnload（运行期动态卸载，如 FreeLibrary 或 dlclose）、ProcessExit（进程正常退出）、ProcessTerminating（进程终止阶段的退出通知，例如 Windows DllMain 中 reserved != nullptr 或 Linux fork 子进程退出）。',
+      description: '动态库卸载原因枚举：DynamicUnload（运行期动态卸载，如 FreeLibrary 或 dlclose）、ProcessExit（进程正常退出）、ProcessTerminating（进程终止阶段的退出通知，例如 Windows DllMain 中 reserved != nullptr 或 POSIX fork 子进程退出）。',
     },
     'CloverNT_PLUGIN_DSO_ATEXIT()': {
       type: 'DSO 析构追踪宏',
-      description: 'Linux 下拦截当前动态库的局部 __cxa_atexit 注册表，确保插件动态卸载（dlclose）时按后进先出顺序析构函数内静态对象，并在进程退出时避免重复析构。\nWindows 下展开为空，已由 CloverNT_REGISTER_PLUGIN 自动包含。',
+      description: 'Linux 与 macOS 下拦截当前动态库的局部 __cxa_atexit 注册表，确保插件动态卸载（dlclose）时按后进先出顺序析构函数内静态对象，并在进程退出时避免重复析构。\nWindows 下展开为空，已由 CloverNT_REGISTER_PLUGIN 自动包含。',
     },
     'LIBRARY_ENTRYPOINT(NAMESPACE, LOAD_FUNC, UNLOAD_FUNC)': {
       type: '原生动态库入口生成宏',
       description: '为不使用 clovernt_plugin_load 入口的 raw 原生动态库生成跨平台加载与卸载入口。',
       parameters: [
         { name: 'NAMESPACE', description: '入口函数所在的命名空间名。' },
-        { name: 'LOAD_FUNC', description: '加载回调，签名为 void LOAD_FUNC(ModuleHandle)（Linux 下参数为 nullptr）。' },
+        { name: 'LOAD_FUNC', description: '加载回调，签名为 void LOAD_FUNC(ModuleHandle)（Linux 与 macOS 下参数为 nullptr）。' },
         { name: 'UNLOAD_FUNC', description: '卸载回调，支持两种签名：void UNLOAD_FUNC(ModuleHandle)（当原因为 ProcessTerminating 时自动跳过调用）或 void UNLOAD_FUNC(ModuleHandle, CloverNT::UnloadReason)（接收所有卸载原因）。' },
       ],
     },

@@ -60,10 +60,10 @@ icon: Binary
     },
     CloverHookImport: {
       type: 'CloverHook CloverHookImport(const char* module, const char* importModule, const char* symbol, void* detour, int32_t priority, void** outOriginal)',
-      description: '改写指定模块导入表中的目标符号指针（Windows 改写 IAT，Linux 改写 GOT）。\n只拦截该模块经过导入表发出的调用，其他模块或通过 GetProcAddress 获取的指针不受影响。',
+      description: '改写指定模块导入表中的目标符号指针（Windows 改写 PE IAT，Linux 改写 ELF GOT，macOS 改写 Mach-O 外部符号指针表）。\n只拦截该模块经过导入表发出的调用，其他模块或通过 GetProcAddress / dlsym 获取的指针不受影响。',
       parameters: [
         { name: 'module', description: '待改写导入表的调用方模块名；传 NULL 或空字符串表示主程序模块。' },
-        { name: 'importModule', description: '导入表中登记的来源模块名（如 "KERNEL32.dll"，不区分大小写）；Linux 下不使用该参数。' },
+        { name: 'importModule', description: '来源模块名（不区分大小写）。Windows 匹配导入表中登记的 DLL 名称；macOS 非空时按 Mach-O 绑定记录中的依赖动态库名过滤，传空字符串时匹配任意来源库；Linux 下不使用该参数。' },
         { name: 'symbol', description: '导入的函数名（只支持按名称导入的项，不支持按序号导入或延迟加载导入项）。' },
         { name: 'detour', description: '替换函数指针，调用约定必须与被导入函数一致。' },
         { name: 'priority', description: '同一导入项上多条 Hook 的执行优先级，数值越小的越先执行。' },
@@ -116,7 +116,7 @@ void installHook(void) {
       type: 'CloverAddress CloverModuleBase(const char* module)',
       description: '查询已加载模块的起始基址。',
       parameters: [
-        { name: 'module', description: '模块名（如 "QQNT.dll" 或 "wrapper.node"）。Windows 按模块名不区分大小写匹配（同 GetModuleHandle），Linux 按已加载对象路径的子串匹配。' },
+        { name: 'module', description: '模块名（如 "QQNT.dll" 或 "wrapper.node"）。Windows 按模块名不区分大小写匹配（同 GetModuleHandle），Linux 与 macOS 按已加载映像路径的子串匹配。' },
       ],
       returns: '返回模块起始虚拟地址；未找到或 module 为 NULL 时返回 0。',
     },
@@ -198,7 +198,7 @@ void installHook(void) {
   type={{
     CloverDllLoadCallback: {
       type: 'typedef void (CloverNT_KERNEL_CALL* CloverDllLoadCallback)(const char* baseName, const char* fullPath, CloverAddress base, size_t size, void* user)',
-      description: '动态库加载完成时，在加载该模块的线程上同步执行的回调函数类型。\nWindows 基于 LdrRegisterDllNotification（回调期间常处于系统加载器锁内，size 为映像大小）；Linux 基于 dlopen Hook（size 传入 0，需要大小时可调用 CloverModuleSize）。',
+      description: '动态库加载完成时，在加载该模块的线程上同步执行的回调函数类型。\nWindows 基于 LdrRegisterDllNotification（回调期间常处于系统加载器锁内，size 为映像大小）；Linux 基于 dlopen Hook（size 传入 0，需要大小时可调用 CloverModuleSize）；macOS 基于 _dyld_register_func_for_add_image（size 为除 __PAGEZERO 段外的模块虚拟地址映射大小）。',
       parameters: [
         { name: 'baseName', description: '模块文件名（不含目录路径，如 "wrapper.node"）。' },
         { name: 'fullPath', description: '模块完整文件系统路径。' },
@@ -319,12 +319,12 @@ void installHook(void) {
   type={{
     CloverPluginsDirectory: {
       type: 'const char* CloverPluginsDirectory(void)',
-      description: '查询当前插件根目录路径（优先取无头命令行 --plugins-dir 或非空环境变量 CLOVERNT_PLUGINS_DIR，否则取运行时所在目录下的 plugins）。',
+      description: '查询当前插件根目录路径（优先取无头命令行 --plugins-dir、启动前设置的非空环境变量 CLOVERNT_PLUGINS_DIR 或 config.toml 的 loader.plugins_dir；否则取数据根目录下的 plugins，macOS 桌面模式下默认为 ~/Library/Application Support/CloverLoader/plugins）。',
       returns: '由运行时静态持有的以 NUL 结尾的 UTF-8 路径字符串（调用方不要释放）。',
     },
     CloverQQVersion: {
       type: 'const char* CloverQQVersion(void)',
-      description: '查询当前 QQNT 版本号，形如 "9.9.32-50969"（桌面模式从 resources/app/package.json 解析，无头模式从 backend/manifest.json 解析）。',
+      description: '查询当前 QQNT 版本号，形如 "9.9.38-55723"（桌面模式从 resources/app/package.json 解析，macOS 下位于 QQ.app/Contents/Resources/app/package.json；无头模式从 backend/manifest.json 解析）。',
       returns: '由运行时静态持有的以 NUL 结尾的版本字符串；未找到时返回空字符串 ""。',
     },
     CloverSelfVersion: {
@@ -345,4 +345,4 @@ void installHook(void) {
 | 平台条件 | 定义了 `CloverNT_KERNEL_EXPORTS` | 默认（未定义 `CloverNT_KERNEL_EXPORTS`） |
 | --- | --- | --- |
 | `CloverNT_SYSTEM_WINDOWS` | `__declspec(dllexport)` | `__declspec(dllimport)` |
-| 非 Windows（Linux） | `__attribute__((visibility("default")))` | 空 |
+| 非 Windows（Linux / macOS） | `__attribute__((visibility("default")))` | 空 |

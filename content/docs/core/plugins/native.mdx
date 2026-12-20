@@ -205,12 +205,15 @@ project(my-plugin LANGUAGES C CXX)
 ```cmake title="CMakeLists.txt"
 if (WIN32)
     target_link_libraries(my-plugin PRIVATE CloverCore)
+elseif (APPLE)
+    set_target_properties(my-plugin PROPERTIES BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path")
+    target_link_options(my-plugin PRIVATE "LINKER:-undefined,dynamic_lookup")
 else ()
     target_link_options(my-plugin PRIVATE "LINKER:--exclude-libs,ALL")
 endif ()
 ```
 
-<Tabs items={['Windows', 'Linux']}>
+<Tabs items={['Windows', 'Linux', 'macOS']}>
   <Tab value="Windows">
 
 Windows 下需要链接 `CloverCore` 的导入库（`.lib`），符号在加载时由已在进程中的 `CloverCore.dll` 提供。
@@ -221,6 +224,11 @@ Windows 下需要链接 `CloverCore` 的导入库（`.lib`），符号在加载�
 Linux 下无需显式链接 `CloverCore.so`，插件在 `dlopen` 时直接从进程全局符号表解析 `CloverCore.so` 导出的符号。
 
 `--exclude-libs,ALL` 用于避免重导出静态库内部符号。
+
+  </Tab>
+  <Tab value="macOS">
+
+macOS 下无需显式链接 `CloverCore.dylib`，通过 `-undefined dynamic_lookup` 在 `dlopen` 时直接从进程已加载的 `CloverCore.dylib` 解析符号，并将 `RPATH` 设为 `@loader_path` 以解析同目录依赖库。
 
   </Tab>
 </Tabs>
@@ -281,6 +289,8 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
 
 if (WIN32)
     set(PLUGIN_PLATFORM "windows")
+elseif (APPLE)
+    set(PLUGIN_PLATFORM "macos")
 else ()
     set(PLUGIN_PLATFORM "linux")
 endif ()
@@ -290,7 +300,7 @@ configure_file("${CLOVER_MANIFEST_IN}" "${PLUGIN_DIST}/clover.json" @ONLY)
 
 配置要点：
 
-- Linux 下必须给目标设置 `PROPERTIES PREFIX ""`，否则编译产物名为 `libMyPlugin.so`，与填进清单的 `MyPlugin.so` 对不上。
+- Linux 与 macOS 下必须给目标设置 `PROPERTIES PREFIX ""`，否则默认编译产物名为 `libMyPlugin.so` 或 `libMyPlugin.dylib`，与填进清单的 `MyPlugin.so` / `MyPlugin.dylib` 对不上。
 - 如果工程可能作为子项目被其他仓库通过 `FetchContent` 或 `add_subdirectory` 引入，请将 `CMAKE_BINARY_DIR` 替换为 `CMAKE_CURRENT_BINARY_DIR`。
 
 </Step>

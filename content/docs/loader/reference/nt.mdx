@@ -28,7 +28,7 @@ CloverCore 的 [`CloverNT::Nt` 底层网络包](/docs/cpp-api/packet) 基于本�
 
 ## 默认上锁与安全状态
 
-- **桌面模式（Desktop）**：`Packet` 与 `Credential` 两族接口**默认上锁**，只有用户本人在系统确认框中确认后才会解锁；锁定状态与 `PatchGuard` 配置加密保存在运行时同目录的 `CloverLoader.dat` 中。
+- **桌面模式（Desktop）**：`Packet` 与 `Credential` 两族接口**默认上锁**，只有用户本人在系统确认框中确认后才会解锁；锁定状态与 `PatchGuard` 配置加密保存在 `CloverLoader.dat` 中（Windows 与 Linux 位于运行时同目录，macOS 桌面模式下默认位于 `~/Library/Application Support/CloverLoader/CloverLoader.dat`）。
 - **无头模式（Headless）**：不创建 `CloverLoader.dat`，不锁定敏感接口（`CloverGetLocked()` 恒返回 `0`）。
 
 ### 安全族与 PatchGuard 掩码宏

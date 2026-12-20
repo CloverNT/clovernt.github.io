@@ -12,7 +12,7 @@ icon: Server
 
 | 维度 | 桌面模式（Desktop） | 无头模式（Headless） |
 | --- | --- | --- |
-| 宿主进程 | 注入系统已安装的官方桌面 QQ | 由 `CloverLoader` 内嵌 `libnode`（`libc++ __Cr`）加载并运行提取出的 `wrapper.node` |
+| 宿主进程 | 注入系统已安装的官方桌面 QQ | 由 `CloverLoader` 加载随附的 `libnode` 运行时并启动提取出的 `wrapper.node` |
 | 图形界面与渲染层 | 完整 Electron 窗口，支持 `preloadEntry`、`rendererEntry` 与设置面板 | 无窗口依赖，仅运行 `native` 插件与 JS 主进程 `entry` |
 | 环境隔离 | 使用宿主机真实系统环境 | 内建虚拟环境隔离（独立硬件指纹、虚拟注册表与文件系统重定向） |
 | 敏感接口锁 | 默认锁定 `Packet` 与 `Credential` 接口，需在图形确认框中解锁 | 不创建 `CloverLoader.dat`，不锁定敏感接口（`CloverGetLocked()` 恒为 `0`） |
@@ -21,31 +21,32 @@ icon: Server
 
 ### 1. 获取无头版 CloverLoader
 
-无头版发行包命名格式为 `CloverLoader-Headless-<os>-<arch>-<ver>.7z`（支持 `windows-x64`、`windows-arm64`、`linux-x64`、`linux-arm64`）。
+无头版发行包命名格式为 `CloverLoader-Headless-<os>-<arch>-<ver>.7z`（支持 `windows-x64`、`windows-arm64`、`linux-x64`、`linux-arm64`、`macos-x64`、`macos-arm64`）。
 
 解压到独立工作目录后包含以下文件：
 
 - **Windows**：`CloverLoader.exe`、`CloverLoader.dll`、`CloverTools.exe`、`libnode.dll`、`config.toml`
-- **Linux**：`CloverLoader`、`libCloverLoader.so`、`CloverTools`、`libnode.so.147`（随构建版本匹配）、`config.toml`
+- **Linux**：`CloverLoader`、`libCloverLoader.so`、`CloverTools`、`libnode.so.147`（版本号随 Node.js ABI 变化）、`config.toml`
+- **macOS**：`CloverLoader`、`libCloverLoader.dylib`、`CloverTools`、`QQNT`（占位动态库）、`libnode.147.dylib`（版本号随 Node.js ABI 变化）、`config.toml`
 
 <Callout type="warn">
   桌面版 `CloverLoader-Desktop-*` 与无头版 `CloverLoader-Headless-*` 的二进制文件不能混用。
 
-  无头版额外包含后端提取工具 `CloverTools` 与统一 `libc++ (__Cr)` ABI 的 `libnode` 动态库。
+  无头版额外包含后端提取工具 `CloverTools` 与匹配当前平台 C++ 标准库 ABI 的 `libnode` 动态库（Windows 与 Linux 为 `libc++ __Cr`，macOS 为系统 `libc++`）。
 </Callout>
 
 ### 2. 获取无头版 CloverCore
 
 前往 [CloverCore Releases](https://github.com/CloverNT/CloverCore/releases) 或 [GitHub Actions](https://github.com/CloverNT/CloverCore/actions) 下载带有 `Headless` 标识的发行包。
 
-产物命名格式为 `CloverCore-Headless-<Platform>-<Arch>`（例如 `CloverCore-Headless-windows-x64` 或 `CloverCore-Headless-linux-x64`）。
+产物命名格式为 `CloverCore-Headless-<Platform>-<Arch>`（支持 `windows`、`linux`、`macos` 的 `x64` 与 `arm64`，例如 `CloverCore-Headless-windows-x64`、`CloverCore-Headless-linux-x64` 或 `CloverCore-Headless-macos-arm64`）。
 
 <Callout type="error">
   必须下载 `CloverCore-Headless-*`，不能使用桌面版 `CloverCore-<Platform>-<Arch>`。
 
-  桌面版链接了 Electron 与 `QQNT.dll` 符号并附带前端脚本。
+  桌面版链接了 Electron 与桌面宿主符号并附带前端脚本。
 
-  无头版链接的是 `libnode`，`CloverCore/` 目录内只包含 `clover.json`、`CloverCore.dll`（Linux 下为 `CloverCore.so`）、`framework/clovernt-debug.cjs` 与 `framework/sdk/`。
+  无头版链接的是 `libnode`，`CloverCore/` 目录内只包含 `clover.json`、`CloverCore.dll`（Linux 下为 `CloverCore.so`，macOS 下为 `CloverCore.dylib`）、`framework/clovernt-debug.cjs` 与 `framework/sdk/`。
 
   混放两套产物会导致动态库加载时找不到符号。
 </Callout>
@@ -56,6 +57,7 @@ icon: Server
 
 - **Windows**：官方 `.exe` 安装包（如 `QQ_9.9.x_x64_01.exe` 或 ARM64 安装包），或直接指向本机已安装的 QQNT 目录。
 - **Linux**：官方 `.deb` 安装包（如 `linuxqq_3.2.x_amd64.deb` 或 `arm64.deb`），或已安装的 `/opt/QQ` 目录。
+- **macOS**：官方 `.dmg` 磁盘映像安装包，或已解包、已安装的 `QQ.app` 应用包目录（如 `/Applications/QQ.app`）。
 
 <Callout type="info" title="Linux 系统运行库依赖">
   无头模式不需要启动 X11 或 Wayland 显示服务，但官方 Linux 版 `wrapper.node` 及其依赖库动态链接了一些基础系统共享库。
@@ -80,7 +82,7 @@ icon: Server
 
 在无头版 `CloverLoader` 所在目录运行 `CloverTools`，从官方安装包中提取 `wrapper.node`、依赖的动态库与运行时清单到 `./backend` 目录，并加上 `-v` 执行加载自检：
 
-<Tabs items={['Windows', 'Linux']}>
+<Tabs items={['Windows', 'Linux', 'macOS']}>
   <Tab value="Windows">
 
 ```powershell
@@ -105,6 +107,20 @@ rm -rf /tmp/qq-unpack
 ```
 
   </Tab>
+  <Tab value="macOS">
+
+```bash
+# 首次运行前移除下载文件的隔离扩展属性并添加可执行权限
+xattr -cr . && chmod +x CloverLoader CloverTools
+
+# 从官方 .dmg 磁盘映像提取后端文件（自动只读挂载映像、提取文件并执行 ad-hoc 代码签名）
+./CloverTools -i ~/Downloads/QQ.dmg -o . -v
+
+# 若本机已安装 QQ.app，也可直接指定应用包目录
+./CloverTools -i /Applications/QQ.app -o . -v
+```
+
+  </Tab>
 </Tabs>
 
 终端末尾输出 `[INF] [Tools] Verification succeeded.` 即表示后端提取、特征码匹配与加载自检通过。
@@ -115,7 +131,7 @@ rm -rf /tmp/qq-unpack
   type={{
     '-i, --installer <path>': {
       type: 'string（必填）',
-      description: '官方 QQ 安装包路径，或已解包、已安装的 QQ 目录路径（如 /opt/QQ）。',
+      description: '官方 QQ 安装包路径（如 Windows .exe、macOS .dmg），或已解包、已安装的 QQ 目录路径（如 /opt/QQ、/Applications/QQ.app）。',
     },
     '-o, --output <dir>': {
       type: 'string（必填）',
@@ -160,7 +176,7 @@ rm -rf /tmp/qq-unpack
     <Folder name="plugins" defaultOpen>
       <Folder name="CloverCore" defaultOpen>
         <File name="clover.json" />
-        <File name="CloverCore.dll（Linux 下为 CloverCore.so）" />
+        <File name="CloverCore.dll（Linux 为 CloverCore.so，macOS 为 CloverCore.dylib）" />
         <Folder name="framework">
           <File name="clovernt-debug.cjs" />
           <Folder name="sdk" />
@@ -171,10 +187,10 @@ rm -rf /tmp/qq-unpack
         <File name="main.js" />
       </Folder>
     </Folder>
-    <File name="CloverLoader.exe（Linux 下为 CloverLoader）" />
-    <File name="CloverLoader.dll（Linux 下为 libCloverLoader.so）" />
-    <File name="CloverTools.exe（Linux 下为 CloverTools）" />
-    <File name="libnode.dll（Linux 下为 libnode.so.*）" />
+    <File name="CloverLoader.exe（Linux / macOS 下为 CloverLoader）" />
+    <File name="CloverLoader.dll（Linux 下为 libCloverLoader.so，macOS 下为 libCloverLoader.dylib）" />
+    <File name="CloverTools.exe（Linux / macOS 下为 CloverTools）" />
+    <File name="libnode.dll（Linux 下为 libnode.so.*，macOS 下为 libnode.*.dylib）" />
     <File name="config.toml" />
   </Folder>
 </Files>
@@ -228,7 +244,7 @@ exit_on_kicked = false
 login_delay = 3
 
 [environment]
-# 启用无头虚拟环境隔离（Windows 虚拟注册表、硬件指纹、WMI 与文件系统重定向，Linux 环境隔离）
+# 启用无头虚拟环境隔离（Windows 虚拟注册表/WMI/文件系统重定向，Linux 环境隔离，macOS dyld/IOKit/sysctl 隔离）
 enabled = true
 # 自定义虚拟设备主机名与系统用户名（非空时优先级高于 data/env/device.json 中的同名字段）
 host_name = ""
@@ -245,7 +261,7 @@ hide_hypervisor = true
 
 - **后续启动复用**：只要 `data/env/device.json` 存在，每次启动都会按原文件读取而不会重新随机生成，保持设备指纹稳定。
 - **字段覆盖优先级**：可直接手动编辑 `data/env/device.json` 中的字段（支持 `//` 注释）；若 `config.toml` 的 `[environment]` 中配置了非空的 `host_name` 或 `user_name`，运行期会覆盖 `device.json` 内的 `identity.host_name` 与 `identity.user_name`（不会改写磁盘上的原文件）。
-- **跨机器迁移**：开启 `portable_dpapi = true` 时，将整个工作区（含 `data/` 与 `config/`）迁移到另一台同架构主机后，既有登录态凭据可以直接解密复用。
+- **跨机器迁移**：开启 `portable_dpapi = true` 时，将整个工作区（含 `data/` 与 `config/`）迁移到另一台同架构主机后，已保存的登录凭据可以直接解密复用。
 
 </Step>
 <Step>
@@ -255,7 +271,7 @@ hide_hypervisor = true
 运行 `CloverLoader` 启动无头宿主：
 
 ```bash
-# 按 config.toml 启动（无已保存登录态时在终端渲染字符二维码）
+# 按 config.toml 启动（未保存登录凭据时在终端输出字符二维码）
 ./CloverLoader
 
 # 通过命令行参数覆盖账号、数据目录、配置目录与日志级别
@@ -343,12 +359,13 @@ hide_hypervisor = true
 ## 常见问题
 
 <Accordions>
-<Accordion title="启动报错 failed to load raw plugin: .../CloverCore.dll (.so)">
+<Accordion title="启动报错 Failed to load CloverCore">
 
-请检查以下两项常见原因：
+请检查以下常见原因：
 
 - **发行包类型不匹配**：确认下载的是 `CloverCore-Headless-<Platform>-<Arch>`，而非桌面版 `CloverCore-<Platform>-<Arch>`。
-- **架构或依赖库缺失**：确认目标机器 CPU 架构与构建产物一致，且工作区同目录下存在 `libnode.dll` 或 `libnode.so.*`。
+- **架构或依赖库缺失**：确认目标机器 CPU 架构与构建产物一致，且工作区同目录下存在 `libnode.dll`、`libnode.so.*` 或 `libnode.*.dylib`。
+- **macOS 隔离属性与代码签名**：下载的 `CloverCore` 或第三方 `.dylib` 插件若带有 `com.apple.quarantine` 隔离扩展属性，或提示 `code signature not valid`，可在工作区目录执行 `xattr -cr . && ./CloverTools -s` 移除隔离属性并重新执行 ad-hoc 代码签名。
 
 </Accordion>
 <Accordion title="如何升级无头后端的 QQNT 版本">

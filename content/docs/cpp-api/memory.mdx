@@ -117,7 +117,7 @@ icon: MemoryStick
     },
     'Module::findSection': {
       type: 'Expected<std::pair<Address, std::size_t>> findSection(std::string_view sectionName) const',
-      description: '按节区名称（如 ".text"、".rdata"）查找 PE 或 ELF 映像节区的起始虚拟地址与字节大小。',
+      description: '按节区名称（如 ".text"、".rdata" 或 Mach-O "__text"）查找映像节区的起始虚拟地址与字节大小。',
       parameters: [
         { name: 'sectionName', description: '目标节区名称。' },
       ],
@@ -125,7 +125,7 @@ icon: MemoryStick
     },
     findModule: {
       type: 'Expected<Module> findModule(std::string_view moduleName = {})',
-      description: '在当前进程已加载模块中查找目标模块。\nWindows 按模块名不区分大小写匹配；Linux 按已加载对象路径子串匹配第一个命中项。',
+      description: '在当前进程已加载模块中查找目标模块。\nWindows 按模块名不区分大小写匹配；Linux 与 macOS 按已加载映像路径子串匹配第一个命中项。',
       parameters: [
         { name: 'moduleName', description: '模块文件名（如 "QQNT.dll"、"wrapper.node"）；传空字符串返回宿主主程序模块。' },
       ],
@@ -447,10 +447,10 @@ Detour 可以是普通函数、函数对象或带捕获状态的 Lambda，调用
   type={{
     'Import::create<Sig>': {
       type: 'template <Detail::FunctionSignature Sig, typename Detour> Expected<ImportHandle<Sig>> create(std::string_view moduleName, std::string_view importModule, std::string_view functionName, Detour&& detour, Options options = {})',
-      description: '改写目标模块导入表（Windows PE IAT 或 Linux ELF GOT）中的指定外部函数项，支持多个插件按 priority 组成调用链。',
+      description: '改写目标模块导入表（Windows PE IAT、Linux ELF GOT 或 macOS Mach-O 外部符号指针表）中的指定外部函数项，支持多个插件按 priority 组成调用链。',
       parameters: [
         { name: 'moduleName', description: '要改写导入表的目标模块名（传空字符串表示宿主主程序模块）。' },
-        { name: 'importModule', description: '导出该函数的来源模块名（如 "KERNEL32.dll"，不能为空；Linux GOT 定位只按 moduleName 与 functionName 匹配，但此参数仍需非空）。' },
+        { name: 'importModule', description: '导出该函数的来源模块名（如 "KERNEL32.dll"，不能为空；macOS 下匹配 Mach-O 绑定记录中的依赖动态库名，Linux GOT 定位只按 moduleName 与 functionName 匹配但此参数仍需非空）。' },
         { name: 'functionName', description: '导入函数名称（不能为空）。' },
         { name: 'detour', description: '签名为 R(OriginalFunction<Sig>&, Args...) 的可调用对象。' },
         { name: 'options', description: '所属插件与优先级配置。' },

@@ -26,6 +26,7 @@ clovernt_target_enable_shim(${PROJECT_NAME})
 
 - **Windows**：链接 `delayimp`，并为目标添加 `/DELAYLOAD:QQNT.dll`、`/DELAYLOAD:QQ.exe` 与 `/ignore:4199`，防止系统加载器在 `LoadLibrary` 阶段因单个 V8 导出名变化而加载失败。
 - **Linux**：添加 `-z lazy` 链接选项，并在构建后通过 `CloverWeakenSym` 工具把插件 ELF 动态符号表中的 V8 与 Node 未定义符号改为弱符号（`STB_WEAK`）。
+- **macOS**：添加 `-undefined dynamic_lookup` 链接选项，并在构建后通过 `CloverWeakenSym` 将 Mach-O 中的 V8 与 Node 未定义符号标记为弱引用（`N_WEAK_REF`），随后重新执行 ad-hoc 代码签名。
 
 CloverCore 在加载每个原生插件（或混合插件中的原生子插件）时，会在调用 `clovernt_plugin_load` 之前自动对该模块执行 `Shim::bindModule` 完成重绑定。
 

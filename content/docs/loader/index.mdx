@@ -38,7 +38,7 @@ CloverLoader 是 CloverNT 的底层运行时，负责启动桌面 QQ 客户端�
 
 ## 支持平台
 
-<PlatformMatrix caption="四个平台与架构的导入库随 CloverLoader-Release 一同分发。" />
+<PlatformMatrix caption="六个平台与架构的导入库随 CloverLoader-Release 一同分发。" />
 
 ## 分发目录结构
 
@@ -64,11 +64,17 @@ CloverLoader 是 CloverNT 的底层运行时，负责启动桌面 QQ 客户端�
     <Folder name="linux-arm64">
       <File name="libCloverLoader.so" />
     </Folder>
+    <Folder name="macos-x64">
+      <File name="libCloverLoader.dylib" />
+    </Folder>
+    <Folder name="macos-arm64">
+      <File name="libCloverLoader.dylib" />
+    </Folder>
   </Folder>
   <File name="CMakeLists.txt" />
 </Files>
 
-Windows 下的 `CloverLoader.lib` 是 PE 导入库，Linux 下的 `libCloverLoader.so` 是只包含公开导出符号表的导入桩库（stub library），两者都不包含运行时实现代码。
+Windows 下的 `CloverLoader.lib` 是 PE 导入库，Linux 下的 `libCloverLoader.so` 与 macOS 下的 `libCloverLoader.dylib`（install name 为 `@rpath/libCloverLoader.dylib`）是仅包含公开导出符号表的桩库（stub library），三者都不包含运行时实现代码。
 
 仓库根目录的 `CMakeLists.txt` 定义了导入目标 `CloverNT::Runtime`，直接通过 `target_link_libraries` 链接即可。
 

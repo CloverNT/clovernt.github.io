@@ -89,6 +89,8 @@ icon: Braces
   "format": "esm",
   "plugins": [
     { "id": "core", "type": "native", "entry": "bin/ExampleCore.dll", "platform": "windows" },
+    { "id": "core-linux", "type": "native", "entry": "bin/ExampleCore.so", "platform": "linux" },
+    { "id": "core-macos", "type": "native", "entry": "bin/ExampleCore.dylib", "platform": "macos" },
     { "id": "ui", "type": "js", "entry": "dist/main.js", "rendererEntry": "dist/renderer.js" }
   ]
 }
@@ -131,7 +133,7 @@ icon: Braces
       description: '模块格式声明，仅适用于 js、mixed（作为非 native 子插件的默认模块格式）或外部加载器插件，禁止在 native 插件或 native 子插件上声明。\n省略时按扩展名（.mjs 或 .cjs）、就近 package.json 的 type 字段或源码语法自动识别。',
     },
     platform: {
-      type: '"windows" | "linux" | "any"',
+      type: '"windows" | "linux" | "macos" | "any"',
       description: '限定操作系统平台。\n省略、空字符串或 "any" 表示不限平台。',
     },
     environments: {

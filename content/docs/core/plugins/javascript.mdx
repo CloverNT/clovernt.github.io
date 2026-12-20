@@ -44,7 +44,7 @@ CloverCore 在主进程、preload 与渲染进程三个执行阶段均原生支�
     },
     preloadEntry: {
       type: 'preload（隔离上下文）',
-      description: '由主进程内建模块编译器按需编译插件的 ESM 或 CJS 模块图（含相对导入、.json、循环依赖绑定、import.meta、@clovernt/sdk 与 clover:*），在受信 QQ 页面（app://.）的 preload 环境中执行。\n允许导入沙箱内置模块（electron、events、timers、url、util 及其 node: 前缀）。',
+      description: '由主进程内建模块编译器按需编译插件的 ESM 或 CJS 模块图（含相对导入、.json、循环依赖绑定、import.meta、顶层 await、异步动态 import()、@clovernt/sdk 与 clover:*），在受信 QQ 页面（app://.）的 preload 环境中执行。\n允许导入沙箱内置模块（electron、events、timers、url、util 及其 node: 前缀）。',
     },
     rendererEntry: {
       type: '渲染进程顶层页面（主世界）',
@@ -65,8 +65,8 @@ CloverCore 在主进程、preload 与渲染进程三个执行阶段均原生支�
 ### 加载时序与无刷新热更新
 
 - **主进程加载时序**：桌面模式下，JS 插件在 QQ 主进程首次加载 `electron` 模块后开始加载，时序比 `native` 插件略晚。此时 `electron.app` 未必已经就绪（运行时热加载时则可能已就绪），需要在应用就绪后执行逻辑时请调用 `ctx.electron.app.whenReady()`。
-- **渲染进程加载时序**：页面加载时先注入并等待主世界的 `window.clovernt` 引导环境与 Import Map 就绪，随后执行 CloverNT 自身的界面脚本，再按顺序依次 `await` 加载各插件的 `rendererEntry`。单个入口抛错只会记录一条 `renderer entry failed` 错误日志，不影响后续插件。
-- **无刷新渲染层热更新**：对仅声明了 `rendererEntry`（未声明 `preloadEntry`）的插件执行热加载、热卸载或热重载时，框架会实时通知所有已打开窗口按逆序执行清理函数、自动撤销该入口注册的 `page` / `dom` / `webpack` / `stores` / `vue` / `chat` 钩子与自定义设置页，再以新的 `@v<epoch>` 地址重新加载，无需刷新整个窗口；包含 `preloadEntry` 的插件在重载完成后则会自动刷新所有窗口以应用新的 preload 脚本。
+- **渲染进程加载时序**：页面加载时先按插件管理器的依赖拓扑顺序依次执行各插件的 `preloadEntry`，再注入并等待主世界的 `window.clovernt` 引导环境与 Import Map 就绪，随后执行 CloverNT 自身的界面脚本，最后按相同的拓扑顺序依次 `await` 加载各插件的 `rendererEntry`。单个入口抛错只会记录一条错误日志，不影响后续插件。
+- **无刷新渲染层热更新**：对仅声明了 `rendererEntry`（未声明 `preloadEntry`）的插件执行热加载、热卸载或热重载时，框架会通知所有已打开窗口按逆序执行清理函数，自动撤销该入口注册的 `page` / `dom` / `webpack` / `stores` / `vue` / `chat` 钩子与自定义设置页，再以新的 `@v<epoch>` 地址重新加载，无需刷新整个窗口。包含 `preloadEntry` 的插件在卸载或重载时，主进程会先通知各顶层窗口执行 `preloadEntry` 注册的清理回调，随后刷新窗口以加载更新后的 preload 脚本。
 
 ## 页面来源与安全边界
 
@@ -98,7 +98,7 @@ ctx.ipcMain.handle('demo:ping', (event) => {
 
 ## 入口导出约定
 
-推荐使用 ESM 默认导出，并按入口所在执行环境分别使用 `@clovernt/sdk` 的 `definePlugin`（主进程 `entry`）、`definePreloadPlugin`（预加载 `preloadEntry`）与 `defineRendererPlugin`（渲染层 `rendererEntry`）辅助函数包裹（运行时均为恒等函数，用于让 TypeScript 精确推断对应环境的 `ctx` 类型）：
+推荐使用 ESM 默认导出，并按入口所在执行环境分别使用 `@clovernt/sdk` 的 `definePlugin`（主进程 `entry`）、`definePreload` 或 `definePreloadPlugin`（预加载 `preloadEntry`，也可从 `@clovernt/sdk/preload` 导入）与 `defineRendererPlugin`（渲染层 `rendererEntry`）辅助函数包裹（运行时均为恒等函数，用于让 TypeScript 精确推断对应环境的 `ctx` 与清理返回值类型）：
 
 ```ts title="main.js"
 import { definePlugin } from '@clovernt/sdk';
@@ -142,9 +142,9 @@ export default definePlugin({
 
 异步生命周期注意事项：
 
-- 主进程 ESM 入口支持顶层 `await`；顶层同步抛错或顶层 `await` Promise 拒绝会直接判定为加载失败并自动回滚已注册资源。
-- 如果异步函数式入口返回的 Promise 在插件已被提前卸载后才解析出清理函数，框架会在 Promise 完成时立即执行该清理函数。
-- 在 `preloadEntry` 中，入口函数收到的 `ctx` 类型为 `CloverPreloadContext`（包含 `name`、`logger`、`bridge`、`log`、`invoke`、`send`、`on`，也可直接导入 `clover:preload`）。
+- 主进程与 `preloadEntry` 的 ESM 模块均支持顶层 `await`（主进程顶层同步抛错或顶层 `await` Promise 拒绝会直接判定为加载失败并回滚资源；`preloadEntry` 模块图中若存在顶层 `await` 循环依赖，或由 CommonJS 模块通过 `require()` 同步导入含顶层 `await` 的模块，会在编译阶段直接报错）。
+- 如果异步函数式入口（或 `preloadEntry` 的异步 `onLoad`）返回的 Promise 在插件已被提前卸载后才解析出清理函数，框架会在 Promise 完成时立即执行该清理函数。
+- 在 `preloadEntry` 中，入口函数收到的 `ctx` 为 `CloverPreloadContext`（继承 `PreloadCloverApi` 的 `bridge`、`log`、`invoke`、`send`、`on`，并附带 `name` 与 `logger`，也可直接导入 `clover:preload`）；可通过函数式入口返回清理函数（`PreloadCleanup` 或 `Promise<PreloadCleanup>`），或在对象式导出中定义 `onUnload` 注册卸载回调。
 - 在 ESM 模式的 `rendererEntry` 中，入口函数收到的 `ctx` 类型为 `CloverRendererContext`（在 `window.clovernt` / `cloverntRenderer` 基础上额外附带当前插件的 `name`、`logger` 与 `onUnload`），模块执行期间通过 `clover:renderer`（或入参 `ctx`）注册的路由监听、DOM 观察器、注入样式、Webpack / Store / Vue / 聊天钩子以及 `ui.registerSettingsPage` 设置页都会自动记在当前插件名下，并在卸载或热重载时自动移除。
 
 ## `ctx` 上下文内容
@@ -216,11 +216,12 @@ SDK 包内的所有 ESM 模块均标记为无副作用，既支持免打包直�
       <File name="msg.js / msg.d.ts" />
       <File name="events.js / events.d.ts" />
       <File name="plugin.js / plugin.d.ts" />
+      <File name="preload.js / preload.d.ts" />
       <File name="runtime.js / runtime.d.ts" />
       <File name="manifest.js / manifest.d.ts" />
       <Folder name="builtins">
         <File name="ambient.d.ts" />
-        <File name="core.js / nt.js / events.js / bridge.js / packet.js / storage.js / renderer.js" />
+        <File name="core.js / nt.js / events.js / bridge.js / packet.js / storage.js / preload.js / renderer.js" />
         <File name="electron-headless.js" />
       </Folder>
     </Folder>

@@ -23,6 +23,7 @@ icon: Settings
   type={{
     'Platform::Windows': { type: '0', description: 'Windows 操作系统。' },
     'Platform::Linux': { type: '1', description: 'Linux 操作系统。' },
+    'Platform::MacOS': { type: '2', description: 'macOS 操作系统。' },
     'TimeWithMs::hour': { type: 'std::uint16_t', default: '0', description: '本地小时（0 ~ 23）。' },
     'TimeWithMs::minute': { type: 'std::uint16_t', default: '0', description: '本地分钟（0 ~ 59）。' },
     'TimeWithMs::second': { type: 'std::uint16_t', default: '0', description: '本地秒数（0 ~ 59，闰秒时可达 60）。' },
@@ -37,23 +38,23 @@ icon: Settings
     GetCurrentPlatform: {
       type: 'Platform GetCurrentPlatform() noexcept',
       description: '获取当前运行平台的 Platform 枚举值。',
-      returns: 'Platform::Windows 或 Platform::Linux。',
+      returns: 'Platform::Windows、Platform::Linux 或 Platform::MacOS。',
     },
     GetCurrentPlatformName: {
       type: 'std::string_view GetCurrentPlatformName() noexcept',
       description: '获取当前运行平台的小写名称字符串（与 clover.json 中 platform 字段的写法一致）。',
-      returns: '"windows" 或 "linux"。',
+      returns: '"windows"、"linux" 或 "macos"。',
     },
     GetCurrentTimeWithMs: {
       type: 'TimeWithMs GetCurrentTimeWithMs() noexcept',
-      description: '读取当前本地时间。\nWindows 基于 GetLocalTime，Linux 基于 CLOCK_REALTIME 与 localtime_r。',
+      description: '读取当前本地时间。\nWindows 基于 GetLocalTime，Linux 与 macOS 基于 CLOCK_REALTIME 与 localtime_r。',
       returns: '包含当前时、分、秒、毫秒的 TimeWithMs 结构体。',
     },
     GetModuleFilePath: {
       type: 'std::filesystem::path GetModuleFilePath(ModuleHandle module)',
       description: '查询指定模块句柄对应的磁盘可执行文件或动态库完整路径。',
       parameters: [
-        { name: 'module', description: '模块标识（Windows 为 HMODULE；Linux 为模块内任意符号或函数地址 void*，不是 dlopen 返回的句柄）。传入 nullptr 时返回宿主主程序可执行文件路径（Linux 下读取 /proc/self/exe）。' },
+        { name: 'module', description: '模块标识（Windows 为 HMODULE；Linux 为模块内符号地址 void*；macOS 支持 mach_header 指针、模块内符号地址或 dlopen 句柄）。传入 nullptr 时返回宿主主程序可执行文件路径（Linux 读取 /proc/self/exe，macOS 调用 _NSGetExecutablePath）。' },
       ],
       returns: '模块文件的完整路径；查询失败时返回空路径。',
     },
@@ -61,7 +62,7 @@ icon: Settings
       type: 'std::filesystem::path GetModuleDirectory(ModuleHandle module)',
       description: '查询指定模块文件所在的父目录路径。',
       parameters: [
-        { name: 'module', description: '模块标识。Windows 下传入 nullptr 返回主程序所在目录；Linux 下传入 nullptr 返回 CloverCore.so 自身所在的目录。' },
+        { name: 'module', description: '模块标识。Windows 下传入 nullptr 返回主程序所在目录；Linux 与 macOS 下传入 nullptr 返回 CloverCore 动态库自身所在的目录。' },
       ],
       returns: '模块所在目录路径；无法获取模块路径时回退为进程当前工作目录（current_path）。',
     },
@@ -97,8 +98,8 @@ icon: Settings
       type: 'Expected<void> load(const std::filesystem::path& path, const std::filesystem::path& searchDirectory)',
       description: '从磁盘加载指定动态库。\n如果当前实例已处于加载状态，返回 CommonErrorCode::AlreadyLoaded（ErrorCategory::DynamicLibrary）。',
       parameters: [
-        { name: 'path', description: '待加载动态库文件路径（.dll 或 .so）。' },
-        { name: 'searchDirectory', description: '附加依赖库搜索目录。Windows 下在加载期间会将该目录临时加入 DLL 搜索路径以解析同目录依赖库；Linux 的 dlopen 不支持运行时添加搜索目录，依赖库路径由 ELF 的 RUNPATH 或 RPATH 决定。' },
+        { name: 'path', description: '待加载动态库文件路径（.dll、.so 或 .dylib）。' },
+        { name: 'searchDirectory', description: '附加依赖库搜索目录。Windows 下在加载期间会将该目录临时加入 DLL 搜索路径以解析同目录依赖库；Linux 与 macOS 的 dlopen 不使用该参数，依赖库路径分别由 ELF RUNPATH/RPATH（$ORIGIN）或 Mach-O LC_RPATH（@loader_path）决定（macOS 下加载前会自动移除隔离扩展属性，并在代码签名无效时尝试执行 ad-hoc 代码签名后重试）。' },
       ],
       returns: '成功返回空 Expected<void>；失败返回带有操作系统错误信息的 Error（ErrorCategory::DynamicLibrary）。',
     },
@@ -109,7 +110,7 @@ icon: Settings
     },
     handle: {
       type: 'void* handle() const noexcept',
-      description: '获取底层平台动态库句柄（Windows 为 HMODULE 转 void*，Linux 为 dlopen 返回的 void*）。',
+      description: '获取底层平台动态库句柄（Windows 为 HMODULE 转 void*，Linux 与 macOS 为 dlopen 返回的 void*）。',
       returns: '底层句柄指针，未加载时返回 nullptr。',
     },
     isLoaded: {

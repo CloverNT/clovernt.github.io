@@ -225,9 +225,10 @@ C++ 异常仅用于前置条件不满足的场景（例如在插件实例绑定�
 
 ### 编译与链接规则
 
-公开 API 的符号实现位于 CloverCore 动态库中（Windows 为 `CloverCore.dll`，Linux 为 `CloverCore.so`）：
+公开 API 的符号实现位于 CloverCore 动态库中（Windows 为 `CloverCore.dll`，Linux 为 `CloverCore.so`，macOS 为 `CloverCore.dylib`）：
 
 - **Windows**：插件目标必须链接 `CloverCore.lib` 导入库，并定义 `CloverNT_SYSTEM_WINDOWS` 与对应架构宏（`CloverNT_ARCH_X64` 或 `CloverNT_ARCH_ARM64`）。
 - **Linux**：链接阶段不需要指定 `CloverCore.so`，插件加载时由动态链接器从宿主进程已加载的全局符号表中解析符号；编译时需定义 `CloverNT_SYSTEM_LINUX` 与对应架构宏。
+- **macOS**：链接阶段使用 `-undefined dynamic_lookup`，插件加载时从宿主进程已加载的 `CloverCore.dylib` 解析符号；编译时需定义 `CloverNT_SYSTEM_MACOS` 与对应架构宏。
 
 完整的 CMake 构建配置见 [Native 插件开发](/docs/core/plugins/native) 与 [编译工具链](/docs/core/getting-started/toolchain)。

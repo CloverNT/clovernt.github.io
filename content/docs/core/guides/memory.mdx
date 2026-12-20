@@ -26,7 +26,7 @@ logger().info("base = {:#x}, size = {:#x}", module->base(), module->size());
   type={{
     'findModule(name = {})': {
       type: 'Expected<Module>',
-      description: '按名称查找已加载的模块；省略或传空字符串时返回宿主主程序模块，未找到时返回 ModuleNotFound。\nWindows 按模块文件名匹配（规则同 GetModuleHandle，不区分大小写）；Linux 按已加载对象路径的子串匹配。',
+      description: '按名称查找已加载的模块；省略或传空字符串时返回宿主主程序模块，未找到时返回 ModuleNotFound。\nWindows 按模块文件名匹配（规则同 GetModuleHandle，不区分大小写）；Linux 与 macOS 按已加载映像路径的子串匹配。',
     },
     'enumerateModules()': {
       type: 'std::vector<Module>',
@@ -35,7 +35,7 @@ logger().info("base = {:#x}, size = {:#x}", module->base(), module->size());
   }}
 />
 
-Linux 平台按路径子串匹配并返回第一个命中的模块，传入模块名时请尽量写完整文件名（如 `"wrapper.node"`），避免产生歧义。
+Linux 与 macOS 平台按路径子串匹配并返回第一个命中的模块，传入模块名时请尽量写完整文件名（如 `"wrapper.node"`），避免产生歧义。
 
 `Memory::Module` 提供以下成员函数：
 
