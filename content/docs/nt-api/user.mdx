@@ -5,10 +5,13 @@ icon: UserCheck
 ---
 
 ```cpp title="C++ 引入"
-#include <CloverNT/API/Nt/Services/NtClient.hpp>
-#include <CloverNT/API/Nt/Services/GroupAndFriendService.hpp>
-#include <CloverNT/API/Nt/Services/FileAndUserServices.hpp>
-#include <CloverNT/API/Nt/Types/FriendAndUserTypes.hpp>
+#include <CloverNT/Nt/Services/NtClient.hpp>
+#include <CloverNT/Nt/Services/FriendService.hpp>
+#include <CloverNT/Nt/Services/UserService.hpp>
+#include <CloverNT/Nt/Services/OnlineStatusService.hpp>
+#include <CloverNT/Nt/Services/AvatarService.hpp>
+#include <CloverNT/Nt/Types/FriendTypes.hpp>
+#include <CloverNT/Nt/Types/UserTypes.hpp>
 ```
 
 ```ts title="JavaScript / TypeScript 引入"
@@ -19,7 +22,7 @@ import { avatar, friend, onlineStatus, user } from 'clover:nt';
 
 ## `FriendService`（C++ `friends()` / JS `nt.friend`）
 
-通过 C++ 的 `CloverNT::Nt::client().friends()` 或 JS 的 `nt.friend`（`clover:nt` 导出 `friend`）管理好友列表、好友分组、备注、黑名单、资料卡点赞与加好友申请。
+通过 C++ 的 `CloverNT::Nt::Client().friends()` 或 JS 的 `nt.friend`（`clover:nt` 导出 `friend`）管理好友列表、好友分组、备注、黑名单、资料卡点赞与加好友申请。
 
 ### 好友与分组管理
 
@@ -29,7 +32,7 @@ import { avatar, friend, onlineStatus, user } from 'clover:nt';
     'getList(forceRefresh?)': {
       type: 'Future<std::vector<FriendInfo>>',
       typeDescription: 'C++: Async::Future<std::vector<FriendInfo>>\nTS:  Promise<FriendInfo[]>',
-      description: '获取当前账号的全部好友列表。\n返回结果平铺包含所有分组下的好友，并附带每名好友所属的分组 ID 与分组名称。',
+      description: '获取当前账号的全部好友列表。\n返回结果合并包含所有分组下的好友，并附带每名好友所属的分组 ID 与分组名称。',
       parameters: [
         { name: 'forceRefresh', description: '是否强制向服务端刷新好友列表（bool，默认 false）。' },
       ],
@@ -171,7 +174,7 @@ import { avatar, friend, onlineStatus, user } from 'clover:nt';
     'sendPoke(userUin)': {
       type: 'Future<void>',
       typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
-      description: '在私聊会话中向指定好友发送戳一戳互动，功能等同于 msg.sendFriendPoke(userUin)。',
+      description: '在私聊会话中向指定好友发送戳一戳互动，功能等同于 message.sendFriendPoke(userUin)。',
       parameters: [
         { name: 'userUin', description: '目标好友的 QQ 号（int64_t，JS 可传 number 或 string）。' },
       ],
@@ -273,7 +276,7 @@ import { avatar, friend, onlineStatus, user } from 'clover:nt';
 
 ## `UserService`（C++ `user()` / JS `nt.user`）
 
-通过 C++ 的 `CloverNT::Nt::client().user()`（或同义方法 `profile()`）与 JS 的 `nt.user`（`clover:nt` 导出 `user`）查询用户详细资料卡，并修改当前登录账号的个人资料。
+通过 C++ 的 `CloverNT::Nt::Client().user()`（或同义方法 `profile()`）与 JS 的 `nt.user`（`clover:nt` 导出 `user`）查询用户详细资料卡，并修改当前登录账号的个人资料。
 
 该服务同时提供 `UID` 与 `UIN` 之间的同步缓存查询和异步批量转换能力。
 
@@ -412,7 +415,7 @@ import { avatar, friend, onlineStatus, user } from 'clover:nt';
 
 ## `OnlineStatusService`（`nt.onlineStatus`）
 
-通过 C++ 的 `CloverNT::Nt::client().onlineStatus()` 或 JS 的 `nt.onlineStatus` 查询与修改账号在线状态，以及对好友当前的个性状态点赞。
+通过 C++ 的 `CloverNT::Nt::Client().onlineStatus()` 或 JS 的 `nt.onlineStatus` 查询与修改账号在线状态，以及对好友当前的个性状态点赞。
 
 ### `status` 与 `extStatus` 状态码对照表
 
@@ -488,7 +491,7 @@ QQNT 的在线状态由主状态 `status` 与扩展状态 `extStatus` 两个数�
     'setLikeStatus(userUin, businessType?, like?)': {
       type: 'Future<void>',
       typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
-      description: '对好友当前挂出的个性在线状态点亮或取消点亮爱心。\n此操作针对在线状态本身，不同于个人资料卡点赞（C++ friends().sendLike / JS nt.friend.sendLike）。',
+      description: '对好友当前设置的个性在线状态点赞或取消点赞。\n此操作针对在线状态本身，不同于个人资料卡点赞（C++ friends().sendLike / JS nt.friend.sendLike）。',
       parameters: [
         { name: 'userUin', description: '目标好友的 QQ 号（int64_t，JS 可传 number 或 string）。' },
         { name: 'businessType', description: '在线状态业务类型编号（int32_t，默认 1）。' },
@@ -504,7 +507,7 @@ QQNT 的在线状态由主状态 `status` 与扩展状态 `extStatus` 两个数�
 
 ## `AvatarService`（`nt.avatar`）
 
-通过 C++ 的 `CloverNT::Nt::client().avatar()` 或 JS 的 `nt.avatar` 获取用户与群组头像的本地缓存文件路径或官方 CDN 直链。
+通过 C++ 的 `CloverNT::Nt::Client().avatar()` 或 JS 的 `nt.avatar` 获取用户与群组头像的本地缓存文件路径或官方 CDN 直链。
 
 参数 `size <= 140` 对应小图规格，`size > 140` 对应高清大图规格。
 
@@ -582,7 +585,7 @@ QQNT 的在线状态由主状态 `status` 与扩展状态 `extStatus` 两个数�
 
 ---
 
-## 数据结构（`FriendAndUserTypes.hpp`）
+## 数据结构（`FriendTypes.hpp`、`UserTypes.hpp`）
 
 ### `FriendInfo`
 

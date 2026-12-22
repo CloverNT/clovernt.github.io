@@ -5,9 +5,11 @@ icon: Bot
 ---
 
 ```cpp title="C++ 引入"
-#include <CloverNT/API/Nt/Services/NtClient.hpp>
-#include <CloverNT/API/Nt/Services/ExtendedServices.hpp>
-#include <CloverNT/API/Nt/Types/ExtendedTypes.hpp>
+#include <CloverNT/Nt/Services/NtClient.hpp>
+#include <CloverNT/Nt/Services/GuildService.hpp>
+#include <CloverNT/Nt/Services/RobotService.hpp>
+#include <CloverNT/Nt/Types/GuildTypes.hpp>
+#include <CloverNT/Nt/Types/RobotTypes.hpp>
 ```
 
 ```ts title="JavaScript / TypeScript 引入"
@@ -18,7 +20,7 @@ import { guild, robot } from 'clover:nt';
 
 ## `GuildService`（`nt.guild`）
 
-通过 C++ 的 `CloverNT::Nt::client().guild()` 或 JS 的 `nt.guild` 查询 QQ 频道个人资料、已加入频道列表、子频道列表以及频道成员的头像挂件图片直链。
+通过 C++ 的 `CloverNT::Nt::Client().guild()` 或 JS 的 `nt.guild` 查询 QQ 频道个人资料、已加入频道列表、子频道列表以及频道成员的头像挂件图片直链。
 
 在 QQ 频道体系内，用户不使用常规 QQ 号或 `u_` 前缀的 UID，而是通过独立的 64 位十进制字符串 `tinyId` 标识身份。
 
@@ -75,7 +77,7 @@ import { guild, robot } from 'clover:nt';
       typeDescription: 'C++: Async::Future<std::string>\nTS:  Promise<string>',
       description: '将频道成员资料中原始的短挂件标识字符串转换为完整的 CDN HTTPS 图片直链。',
       parameters: [
-        { name: 'avatarPendant', description: '原始频道挂件短标识字符串（string，若已是完整 http(s):// 链接则原样返回）。' },
+        { name: 'avatarPendant', description: '原始频道挂件短标识字符串（string，若已是完整 http(s):// 链接则直接返回）。' },
       ],
       returns: '完整的 HTTPS 频道头像挂件图片直链；输入为空时返回空字符串 ""。',
     },
@@ -86,7 +88,7 @@ import { guild, robot } from 'clover:nt';
 
 ## `RobotService`（`nt.robot`）
 
-通过 C++ 的 `CloverNT::Nt::client().robot()` 或 JS 的 `nt.robot` 查询已添加的官方 QQ 机器人与智能体好友、读取功能指令菜单，以及重置多轮对话上下文。
+通过 C++ 的 `CloverNT::Nt::Client().robot()` 或 JS 的 `nt.robot` 查询已添加的官方 QQ 机器人与智能体好友、读取功能指令菜单，以及重置多轮对话上下文。
 
 <TypeTable
   id="nt-robot-api"
@@ -121,7 +123,7 @@ import { guild, robot } from 'clover:nt';
 
 ---
 
-## 数据结构（`ExtendedTypes.hpp`）
+## 数据结构（`GuildTypes.hpp`、`RobotTypes.hpp`）
 
 ### `GuildSelfProfile`
 

@@ -5,21 +5,22 @@ icon: SlidersHorizontal
 ---
 
 ```cpp title="C++ 引入"
-#include <CloverNT/API/Nt/Services/NtClient.hpp>
-#include <CloverNT/API/Nt/Services/ExtendedServices.hpp>
-#include <CloverNT/API/Nt/Services/SystemService.hpp>
-#include <CloverNT/API/Nt/Types/MediaAndSystemTypes.hpp>
+#include <CloverNT/Nt/Services/NtClient.hpp>
+#include <CloverNT/Nt/Services/SettingService.hpp>
+#include <CloverNT/Nt/Services/CacheCleanService.hpp>
+#include <CloverNT/Nt/Services/SystemService.hpp>
+#include <CloverNT/Nt/Types/SystemTypes.hpp>
 ```
 
 ```ts title="JavaScript / TypeScript 引入"
-import { setting, storage, system } from 'clover:nt';
+import { cache, setting, system } from 'clover:nt';
 ```
 
 ---
 
 ## `SettingService`（`nt.setting`）
 
-通过 C++ 的 `CloverNT::Nt::client().setting()` 或 JS 的 `nt.setting` 读取和修改客户端自动登录设置及联合远程配置。
+通过 C++ 的 `CloverNT::Nt::Client().setting()` 或 JS 的 `nt.setting` 读取和修改客户端自动登录设置及联合远程配置。
 
 <TypeTable
   id="nt-setting-api"
@@ -62,12 +63,12 @@ import { setting, storage, system } from 'clover:nt';
 
 ---
 
-## `StorageCleanService`（`nt.storage`）
+## `CacheCleanService`（`nt.cache`）
 
-通过 C++ 的 `CloverNT::Nt::client().storage()` 或 JS 的 `nt.storage` 扫描本机聊天缓存占用的磁盘空间，并清理本地媒体缓存。
+通过 C++ 的 `CloverNT::Nt::Client().cache()` 或 JS 的 `nt.cache`（原名 `StorageCleanService` / `nt.storage`，已更名以避免与插件持久化存储 `ctx.storage` 混淆）扫描本机聊天缓存占用的磁盘空间，并清理本地媒体缓存。
 
 <TypeTable
-  id="nt-storage-api"
+  id="nt-cache-api"
   type={{
     'scanCache()': {
       type: 'Future<std::int64_t>',
@@ -97,7 +98,7 @@ import { setting, storage, system } from 'clover:nt';
 
 ## `SystemService`（`nt.system`）
 
-通过 C++ 的 `CloverNT::Nt::client().system()` 或 JS 的 `nt.system` 读取宿主版本与会话运行状态、查询 MSF 服务端校准时钟、异步计算大文件哈希与整理进程内存。
+通过 C++ 的 `CloverNT::Nt::Client().system()` 或 JS 的 `nt.system` 读取宿主版本与会话运行状态、查询 MSF 服务端校准时钟、异步计算大文件哈希与整理进程内存。
 
 在解锁发包权限的前提下，还可通过该服务异步发送通用 OIDB 与 MSF 请求。
 
@@ -175,13 +176,13 @@ import { setting, storage, system } from 'clover:nt';
     'trimWorkingSet()': {
       type: 'Future<void>',
       typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
-      description: '主动整理并回收当前宿主进程的物理内存工作集（Working Set），降低常驻物理内存占用。',
+      description: '主动整理并回收当前宿主进程的物理内存工作集（Working Set），降低物理内存占用。',
       returns: '无返回值，内存整理完成时异步结束。',
     },
     'callOidb(cmd, serviceType, body, timeoutMs?)': {
       type: 'Future<std::vector<std::uint8_t>>',
       typeDescription: 'C++: Async::Future<std::vector<std::uint8_t>>\nTS:  Promise<Uint8Array>',
-      description: '异步发送通用 OIDB 请求包，并返回剥离外层信封后的业务响应字节。\n服务端返回非零状态码或等待超时时会返回错误（C++ 返回失败的 Future，JS 返回 rejected Promise）；Desktop 模式下需先解锁 Packet 接口族。',
+      description: '异步发送通用 OIDB 请求包，并返回移除外层协议头后的业务响应字节。\n服务端返回非零状态码或等待超时时返回错误（C++ 返回失败的 Future，JS 返回 rejected Promise）；Desktop 模式下需先解除 Packet 锁定。',
       parameters: [
         { name: 'cmd', description: 'OIDB 主命令号无符号整数（uint32_t）。' },
         { name: 'serviceType', description: 'OIDB 子服务类型号 service_type（uint32_t）。' },
@@ -208,7 +209,7 @@ import { setting, storage, system } from 'clover:nt';
 
 ---
 
-## 数据结构（`MediaAndSystemTypes.hpp`）
+## 数据结构（`SystemTypes.hpp`）
 
 ### `VersionInfo`
 

@@ -46,7 +46,7 @@ icon: Server
 
   桌面版链接了 Electron 与桌面宿主符号并附带前端脚本。
 
-  无头版链接的是 `libnode`，`CloverCore/` 目录内只包含 `clover.json`、`CloverCore.dll`（Linux 下为 `CloverCore.so`，macOS 下为 `CloverCore.dylib`）、`framework/clovernt-debug.cjs` 与 `framework/sdk/`。
+  无头版链接的是 `libnode`，`CloverCore/` 目录内只包含 `clover.json`、`CloverCore.dll`（Linux 下为 `CloverCore.so`，macOS 下为 `CloverCore.dylib`）、`framework/clovernt-debug.cjs`、`framework/electron-headless.js` 与 `framework/sdk/`。
 
   混放两套产物会导致动态库加载时找不到符号。
 </Callout>
@@ -62,7 +62,7 @@ icon: Server
 <Callout type="info" title="Linux 系统运行库依赖">
   无头模式不需要启动 X11 或 Wayland 显示服务，但官方 Linux 版 `wrapper.node` 及其依赖库动态链接了一些基础系统共享库。
 
-  在精简版 Ubuntu、Debian Server 或容器环境中部署时，请确保已安装以下运行库：
+  在精简版 Ubuntu、Debian Server 或容器环境中部署时，先安装以下运行库：
 
   ```bash
   sudo apt-get update && sudo apt-get install -y \
@@ -179,6 +179,7 @@ xattr -cr . && chmod +x CloverLoader CloverTools
         <File name="CloverCore.dll（Linux 为 CloverCore.so，macOS 为 CloverCore.dylib）" />
         <Folder name="framework">
           <File name="clovernt-debug.cjs" />
+          <File name="electron-headless.js" />
           <Folder name="sdk" />
         </Folder>
       </Folder>
@@ -198,7 +199,7 @@ xattr -cr . && chmod +x CloverLoader CloverTools
 <Callout type="info">
   `backend/manifest.json` 由 `CloverTools` 自动生成，记录了对应版本后端文件的大小、SHA-256、`AppID`、`QUA`、内建脚本列表及运行时校验数据。
 
-  请保持 `backend/` 目录完整，不要手动修改或删减 `manifest.json`。
+  保持 `backend/` 目录完整，勿手动修改或删减 `manifest.json`。
 </Callout>
 
 </Step>
@@ -230,13 +231,13 @@ event_log = true
 [account]
 # 目标登录 QQ 号；留空则首次启动直接拉取终端登录二维码
 uin = ""
-# 可选密码：支持明文或 "md5:<32位十六进制>"；通常首次扫码后依靠 quick_login 免密重登
+# 可选密码：支持明文或 "md5:<32位十六进制>"；首次扫码后通常依靠 quick_login 凭据自动重连
 password = ""
 # 优先尝试本地已保存凭据快速登录
 quick_login = true
 # 启动后自动执行登录流程
 auto_login = true
-# 快速登录或密码登录失败时自动回退到终端二维码登录
+# 快速登录或密码登录失败时自动切换为终端二维码登录
 qrcode_fallback = true
 # 账号在其他设备登录导致下线时是否自动退出进程（可配合 systemd 或 Docker 重启策略使用）
 exit_on_kicked = false
@@ -348,7 +349,7 @@ hide_hypervisor = true
     },
     '-- <args...>': {
       type: '位置参数',
-      description: '将双横线后的参数原样透传给自定义入口脚本。',
+      description: '将双横线后的参数直接传递给自定义入口脚本。',
     },
   }}
 />
@@ -384,8 +385,8 @@ CloverTools -i <新版安装包或解包目录> -o . -f -v
 <Accordion title="桌面插件能否直接在无头模式下运行">
 
 - 纯后端逻辑的 `native`、`js`（声明了 `entry`）和 `mixed` 插件可以直接在无头模式下运行。对于顶层导入了 `'electron'` 的 JS 插件，无头模块解析器会自动将其映射到空实现模块（stub），例如 `app.isReady()` 返回 `false`、`BrowserWindow.getAllWindows()` 返回 `[]`，避免在模块加载阶段报错。
-- 无头模式下没有 Electron 渲染进程（`Host::hasUI() == false`），清单中的 `preloadEntry` 与 `rendererEntry` 会自动跳过；只声明了 `preloadEntry` 或 `rendererEntry` 的纯前端插件不会执行代码。
-- 同时兼容桌面模式与无头模式的插件，可以在 C++ 中通过 `CloverNT::Host::isHeadless()`（或 `PluginBase::env().hasUI`）、在 JS 中通过 `ctx.env.mode === 'headless'`（或 `ctx.env.hasUI`）区分运行环境。
+- 无头模式下没有 Electron 渲染进程（`Host::HasUI() == false`），清单中的 `preloadEntry` 与 `rendererEntry` 会自动跳过；只声明了 `preloadEntry` 或 `rendererEntry` 的纯前端插件不会执行代码。
+- 同时兼容桌面模式与无头模式的插件，可以在 C++ 中通过 `CloverNT::Host::IsHeadless()`（或 `PluginBase::env().hasUI`）、在 JS 中通过 `ctx.env.mode === 'headless'`（或 `ctx.env.hasUI`）区分运行环境。
 
 </Accordion>
 <Accordion title="Linux 服务器缺少共享库如何排查">

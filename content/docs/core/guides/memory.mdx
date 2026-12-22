@@ -13,7 +13,7 @@ Native 插件通过 `<CloverNT/API/Memory/Memory.hpp>` 查找已加载模块、�
 ## 查找模块与导出符号
 
 ```cpp
-auto module = Memory::findModule("QQNT.dll");
+auto module = Memory::FindModule("QQNT.dll");
 if (!module) {
     logger().error("{}", module.error().message);
     return false;
@@ -24,11 +24,11 @@ logger().info("base = {:#x}, size = {:#x}", module->base(), module->size());
 
 <TypeTable
   type={{
-    'findModule(name = {})': {
+    'FindModule(name = {})': {
       type: 'Expected<Module>',
       description: '按名称查找已加载的模块；省略或传空字符串时返回宿主主程序模块，未找到时返回 ModuleNotFound。\nWindows 按模块文件名匹配（规则同 GetModuleHandle，不区分大小写）；Linux 与 macOS 按已加载映像路径的子串匹配。',
     },
-    'enumerateModules()': {
+    'EnumerateModules()': {
       type: 'std::vector<Module>',
       description: '枚举当前进程内全部已加载的模块。',
     },
@@ -81,7 +81,7 @@ Linux 与 macOS 平台按路径子串匹配并返回第一个命中的模块，�
 ### 执行扫描
 
 ```cpp
-const auto hit = Memory::findFirst("QQNT.dll", "E8 ? ? ? ? 48 8B D8");
+const auto hit = Memory::FindFirst("QQNT.dll", "E8 ? ? ? ? 48 8B D8");
 if (!hit) {
     return false;
 }
@@ -92,15 +92,15 @@ const auto targetAddr = hit.rel(1);   // 将偏移 +1 处的 32 位相对偏移�
 
 <TypeTable
   type={{
-    'findFirst(module, pattern, options = {})': {
+    'FindFirst(module, pattern, options = {})': {
       type: 'ScanResult',
-      description: '返回第一个命中的位置。\nmodule 可以传模块名字符串，也可以传已拿到的 Module 对象。',
+      description: '返回第一个命中的位置。\nmodule 可传模块名字符串或已获取的 Module 对象。',
     },
-    'findAll(module, pattern, options = {})': {
+    'FindAll(module, pattern, options = {})': {
       type: 'std::vector<ScanResult>',
       description: '返回全部命中的位置，常用于确认特征码在模块内是否唯一。',
     },
-    'findFirstInSection / findAllInSection': {
+    'FindFirstInSection / FindAllInSection': {
       type: 'ScanResult / std::vector<ScanResult>',
       description: '限定在模块的指定节区（如 ".text"）内扫描，速度更快且不容易误命中数据段。',
     },
@@ -115,31 +115,31 @@ const auto targetAddr = hit.rel(1);   // 将偏移 +1 处的 32 位相对偏移�
 每次调用时解析一次字符串，写法最直接，适合启动时只查一次的场景：
 
 ```cpp
-auto hit = Memory::findFirst("QQNT.dll", "48 8B ? CC");
+auto hit = Memory::FindFirst("QQNT.dll", "48 8B ? CC");
 ```
 
   </Tab>
   <Tab value="运行期 Signature">
 
-先解析为 `Memory::Signature` 对象再多次复用，适合特征码从外部配置文件读取的场景：
+先解析为 `Memory::Signature` 对象再多次复用（`Signature` 可隐式转换为 `SignatureView`），适合特征码从外部配置文件读取的场景：
 
 ```cpp
-auto sig = Memory::parseSignature(patternText);
+auto sig = Memory::ParseSignature(patternText);
 if (!sig) {
     // 处理格式错误 sig.error()
 }
-auto hit = Memory::findFirst("QQNT.dll", *sig);
+auto hit = Memory::FindFirst("QQNT.dll", *sig);
 ```
 
   </Tab>
   <Tab value="编译期 _sigv 与 _sig">
 
-在编译期直接解析展开为字节数组，格式写错会直接编译失败，且二进制产物中不会留下明文特征码字符串：
+编译期直接解析展开为字节数组：格式错误直接导致编译失败，且二进制产物中不保留明文特征码字符串：
 
 ```cpp
 using namespace CloverNT::Memory::literals;
 
-auto hit = Memory::findFirst("QQNT.dll", "48 8B ? CC"_sigv);
+auto hit = Memory::FindFirst("QQNT.dll", "48 8B ? CC"_sigv);
 ```
 
 `_sigv` 返回指向静态只读存储的视图，`_sig` 返回 `std::array` 对象。
@@ -192,37 +192,37 @@ auto hit = Memory::findFirst("QQNT.dll", "48 8B ? CC"_sigv);
 ### 特征码编写建议
 
 - 将容易随重新编译变化的部分换成 `?` 通配符：立即数、函数调用相对偏移、全局变量相对偏移与栈帧偏移；
-- 用 `findAll` 检查命中数量，确保特征码在目标范围内唯一；
-- 尽量使用 `findFirstInSection(module, ".text", ...)` 限定在代码节区内扫描；
+- 用 `FindAll` 检查命中数量，确保特征码在目标范围内唯一；
+- 尽量使用 `FindFirstInSection(module, ".text", ...)` 限定在代码节区内扫描；
 - 特征码只要足够唯一即可，过长的特征码在客户端小版本更新时更容易失效。
 
 ## 内存读写
 
 <TypeTable
   type={{
-    'read<T>(address)': {
+    'Read<T>(address)': {
       type: 'Expected<T>',
       description: '从指定地址读取一个平凡可拷贝（trivially copyable）类型的对象。',
     },
-    'write<T>(address, value)': {
+    'Write<T>(address, value)': {
       type: 'Expected<void>',
       description: '向指定地址写入一个平凡可拷贝类型的对象。',
     },
-    'readBytes(address, size)': {
+    'ReadBytes(address, size)': {
       type: 'Expected<std::vector<std::uint8_t>>',
       description: '从指定地址读取连续 size 字节。',
     },
-    'writeBytes(address, bytes)': {
+    'WriteBytes(address, bytes)': {
       type: 'Expected<void>',
       description: '向指定地址写入一段原始字节（std::span<const std::uint8_t>）。',
     },
-    'readMemory(dest, source, size)': {
+    'ReadMemory(dest, source, size)': {
       type: 'Expected<void>',
       description: '底层读取函数，将虚拟地址 source 处的 size 字节读入调用方提供的缓冲区 dest。',
     },
-    'writeMemory(dest, source, size)': {
+    'WriteMemory(dest, source, size)': {
       type: 'Expected<void>',
-      description: '底层写入函数，将 source 指向的 size 字节写入虚拟地址 dest。\n若目标页只读，会自动临时放开写权限，写完后恢复原页保护并刷新指令缓存。',
+      description: '底层写入函数，将 source 指向的 size 字节写入虚拟地址 dest。\n若目标页只读，自动临时启用写权限，写入后恢复原页保护并刷新指令缓存。',
     },
   }}
 />
@@ -231,13 +231,13 @@ auto hit = Memory::findFirst("QQNT.dll", "48 8B ? CC"_sigv);
 
 ## 指令补丁（`PatchHandle`）
 
-需要修改代码段的字节时，请使用 `createPatch` 或 `createNopPatch`，不要直接调 `writeMemory`。
+需要修改代码段的字节时，请使用 `CreatePatch` 或 `CreateNopPatch`，不要直接调 `WriteMemory`。
 
 补丁会自动记录原始字节，并在句柄析构或所属插件卸载时自动还原。
 
 ```cpp
 // 将目标地址处 5 字节指令改为 NOP
-auto patch = Memory::createNopPatch(address, 5);
+auto patch = Memory::CreateNopPatch(address, 5);
 if (!patch) {
     logger().error("{}", patch.error().message);
     return false;
@@ -247,11 +247,11 @@ mPatch = std::move(*patch); // 保存 RAII 句柄，析构或插件卸载时自�
 
 <TypeTable
   type={{
-    'createPatch(address, bytes, options = {})': {
+    'CreatePatch(address, bytes, options = {})': {
       type: 'Expected<PatchHandle>',
       description: '备份目标地址原始字节并写入给定的 bytes，创建成功后立即生效。\noptions.owner 的所属插件规则与 Hook 相同。',
     },
-    'createNopPatch(address, size, options = {})': {
+    'CreateNopPatch(address, size, options = {})': {
       type: 'Expected<PatchHandle>',
       description: '将目标地址起连续 size 字节改为 NOP 指令（size 不能为 0；ARM64 架构下必须是 4 的倍数）。',
     },
@@ -278,7 +278,7 @@ mPatch = std::move(*patch); // 保存 RAII 句柄，析构或插件卸载时自�
 
 只有在自行通过裸指针写只读内存前，才需要手动修改页保护属性。
 
-`MemoryProtection` 是一组可按位或（`|`）组合的标志位，可用 `hasFlag(value, flag)` 判断：
+`MemoryProtection` 是一组可按位或（`|`）组合的标志位，可用 `HasFlag(value, flag)` 判断：
 
 <TypeTable
   type={{
@@ -295,19 +295,19 @@ mPatch = std::move(*patch); // 保存 RAII 句柄，析构或插件卸载时自�
 
 <TypeTable
   type={{
-    'setProtection(address, size, protection)': {
+    'SetProtection(address, size, protection)': {
       type: 'Expected<MemoryProtection>',
       description: '修改指定区间的页保护属性，并返回修改前的旧保护值以便还原。',
     },
-    'setProtectionRaw(address, size, protection)': {
+    'SetProtectionRaw(address, size, protection)': {
       type: 'Expected<void>',
       description: '直接修改页保护属性，不额外查询旧保护值（适合在还原阶段调用）。',
     },
-    'queryProtection(address)': {
+    'QueryProtection(address)': {
       type: 'Expected<MemoryProtection>',
       description: '查询指定地址当前所在的内存页保护属性。',
     },
-    'isReadable(address, size = 1) / isWritable(address, size = 1)': {
+    'IsReadable(address, size = 1) / IsWritable(address, size = 1)': {
       type: 'bool',
       description: '检查指定内存区间在当前时刻是否可读或可写。',
     },
@@ -315,22 +315,22 @@ mPatch = std::move(*patch); // 保存 RAII 句柄，析构或插件卸载时自�
 />
 
 ```cpp
-auto oldProt = Memory::setProtection(address, size, Memory::MemoryProtection::ReadWriteExec);
+auto oldProt = Memory::SetProtection(address, size, Memory::MemoryProtection::ReadWriteExec);
 if (!oldProt) return;
 
 // 修改内存...
 
-(void) Memory::setProtectionRaw(address, size, *oldProt);
+(void) Memory::SetProtectionRaw(address, size, *oldProt);
 ```
 
 <Callout type="warn">
-  - `isReadable` 与 `isWritable` 只能反映检查那一刻的内存页状态，多线程下仍可能遇到其他线程并发释放该内存页的竞态；解引用不可信指针链时可配合 `guardVeh` 将访问违例转为可捕获异常（详见[错误处理与日志](/docs/cpp-api/core)）。
-  - 手动放开代码页写权限后请及时还原，不要让代码页长期保持可写状态。
+  - `IsReadable` 与 `IsWritable` 只能反映检查那一刻的内存页状态，多线程下仍可能遇到其他线程并发释放该内存页的竞态；Windows 下解引用不可信指针链时可配合 `GuardSeh` / `GuardHardwareFault` 将 SEH 硬件异常转为可捕获的 `StructuredException`（详见[错误处理与日志](/docs/cpp-api/core)；POSIX 平台已移除不安全的信号抛异常，应改用 `ReadMemory` 等安全读写函数）。
+  - 手动启用代码页写权限后及时还原，勿使代码页长期处于可写状态。
 </Callout>
 
 ## 相关文档
 
 <Cards>
   <Card title="内存与函数 Hook" href="/docs/cpp-api/memory" description="查阅 Memory、Module、Signature、Patch 与 Hook 完整 C++ API。" />
-  <Card title="函数 Hook" href="/docs/core/guides/hooking" description="使用扫描拿到的函数地址安装 Inline Hook。" />
+  <Card title="函数 Hook" href="/docs/core/guides/hooking" description="使用扫描获取的函数地址安装 Inline Hook。" />
 </Cards>

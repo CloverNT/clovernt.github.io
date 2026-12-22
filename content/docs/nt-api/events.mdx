@@ -220,7 +220,7 @@ QQNT 业务事件共 44 个，C++ 类型位于 `CloverNT::Event::Events` 命名�
 
 ---
 
-## 好友、资料与会话置顶事件（`FriendAndSystemEvents.hpp`）
+## 好友、资料与会话置顶事件（`FriendEvents.hpp`）
 
 共 8 个事件，全部携带只读事件数据且不可拦截取消。
 
@@ -514,13 +514,13 @@ QQNT 业务事件共 44 个，C++ 类型位于 `CloverNT::Event::Events` 命名�
     'recall()': {
       type: 'Future<void>',
       typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
-      description: '撤回本条消息，功能等同于调用 msg.recallMessage(peer, msgId)。',
+      description: '撤回本条消息，功能等同于调用 message.recallMessage(peer, msgId)。',
       returns: '无返回值，撤回完成时异步结束。',
     },
     'react(emojiId, set?)': {
       type: 'Future<void>',
       typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
-      description: '对本条消息添加或取消表情回应，功能等同于调用 msg.setEmojiLike(peer, msgId, String(emojiId), set)。',
+      description: '对本条消息添加或取消表情回应，功能等同于调用 message.setEmojiLike(peer, msgId, String(emojiId), set)。',
       parameters: [
         { name: 'emojiId', description: '表情 ID（C++ 为 std::string，JS 为 string 或 number，例如系统表情 ID "14" 或 Unicode 码点字符串）。' },
         { name: 'set', description: 'true 为添加该表情回应，false 为取消已添加的表情回应（bool，默认 true）。' },
@@ -556,7 +556,7 @@ QQNT 业务事件共 44 个，C++ 类型位于 `CloverNT::Event::Events` 命名�
 
 ---
 
-### 群组事件数据（`GroupEvents.hpp`、`FriendAndUserTypes.hpp`）
+### 群组事件数据（`GroupEvents.hpp`、`GroupTypes.hpp`）
 
 #### `GroupMemberIncreaseEvent`
 
@@ -838,7 +838,7 @@ QQNT 业务事件共 44 个，C++ 类型位于 `CloverNT::Event::Events` 命名�
 
 ---
 
-### 好友与系统事件数据（`FriendAndSystemEvents.hpp`、`FriendAndUserTypes.hpp`）
+### 好友与系统事件数据（`FriendEvents.hpp`、`FriendTypes.hpp`）
 
 #### `FriendAddEvent`
 

@@ -69,7 +69,7 @@ icon: Rocket
 ```cpp title="src/main.cpp"
 #include <string_view>
 
-#include <CloverNT/API/Events/BuiltInEvents.hpp>
+#include <CloverNT/API/Events/PlatformEvents.hpp>
 #include <CloverNT/API/Events/EventBus.hpp>
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Memory/Memory.hpp>
@@ -87,7 +87,7 @@ public:
         logger().info("loaded from {}", directory().string());
 
         // 查询宿主主程序模块基址与映像大小
-        if (const auto host = Memory::findModule()) {
+        if (const auto host = Memory::FindModule()) {
             logger().info("host module '{}' @ {:#x}, {} bytes", host->name(), host->base(), host->size());
         }
 
@@ -125,7 +125,7 @@ CloverNT_REGISTER_PLUGIN(MyNativePlugin)
 
 - `CloverNT_REGISTER_PLUGIN` 宏负责生成动态库导出函数 `clovernt_plugin_load`，并在编译期通过 concept 检查 `load()` 与 `unload()` 的函数签名（两者都不是虚函数，返回值必须为 `bool`）。
 - `load()` 为必填方法；`unload()` 为可选方法，只有定义了 `unload()` 的插件才支持运行时热卸载与热重载。
-- `EventBus::on` 返回 RAII 句柄 `ScopedSubscription`，析构时会自动取消订阅，需保存到插件成员变量中，或调用 `sub->detachToPlugin()` 交由框架在插件卸载时统一清理。详见 [Native 插件开发](/docs/core/plugins/native)。
+- `EventBus::on` 返回 RAII 句柄 `ScopedSubscription`，析构时会自动取消订阅，需保存到插件成员变量中，或调用 `sub->release()`（或通过 `events().listen<Topic>(...)`）将其生命周期绑定到插件实例，交由框架在插件卸载时统一清理。详见 [Native 插件开发](/docs/core/plugins/native)。
 
 </Step>
 <Step>
@@ -150,9 +150,9 @@ cmake --build build
 `libc++` 与 SDK 预构建包会缓存到用户目录，后续新建其他构建目录时无需重复下载，缓存路径说明见[编译工具链](/docs/core/getting-started/toolchain#依赖)。
 
 <Callout type="warn">
-  请显式指定 `-D CMAKE_BUILD_TYPE=Release`。
+  配置时显式指定 `-D CMAKE_BUILD_TYPE=Release`。
 
-  在 `clang-cl` 环境下未指定时，CMake 会默认使用 `Debug` 并链接调试版运行库，与 Release 构建的 CloverCore 混用会导致加载失败或运行时崩溃，详见 [Native 插件开发](/docs/core/plugins/native#指定构建类型)。
+  在 `clang-cl` 环境下未指定时，CMake 默认使用 `Debug` 并链接调试版运行库，与 Release 构建的 CloverCore 混用会导致加载失败或运行时崩溃，详见 [Native 插件开发](/docs/core/plugins/native#指定构建类型)。
 </Callout>
 
 <Callout type="info">

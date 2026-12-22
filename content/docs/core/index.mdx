@@ -16,7 +16,7 @@ CloverCore 是面向 QQNT 的插件加载与开发框架，同时支持**桌面�
 
 框架在 Windows 与 Linux 上基于 [libcxx-build](https://github.com/CloverNT/libcxx-build) 统一 ABI 命名空间（`__Cr`）的 `libc++` 预构建包，在 macOS 上统一使用系统 `libc++`（`__1`），结合桌面端 [qqnt-sdk](https://github.com/CloverNT/qqnt-sdk) 与无头端 [libnode](https://github.com/CloverNT/libnode) 头文件构建，覆盖 Windows、Linux 与 macOS（x64 / ARM64）。
 
-C++ 插件可以直接调用 Node.js 与 V8 接口，并共用 `CloverNT::Nt` 业务服务（消息、群组管理、好友、富媒体、票据等）、事件总线与配置存储，不会产生跨模块 STL ABI 冲突。
+C++ 插件可直接调用 Node.js 与 V8 接口，并共用 `CloverNT::Nt` 的 24 个业务服务（消息、群组管理、好友、富媒体、独立 OCR、装扮、票据等）、消息段类型、事件总线、默认基于 SQLite（可选 JSON）的配置与文档存储以及原生 SQLite 数据库，无跨模块 STL ABI 冲突。
 
 ### C++ 与 JavaScript 跨语言通信
 
@@ -26,13 +26,13 @@ C++ 模块、Electron 主进程与渲染进程之间可以直接传递结构化�
 
 ### 类型安全的内存操作与函数 Hook
 
-框架基于 [Mortis](https://github.com/SingerBallad/Mortis) 封装了 `CloverNT::Memory` 接口，在 C++ 中提供类型安全的 Inline Hook、Import Hook（导入表 Hook）、内存读写、指令补丁与特征码扫描能力。
+框架基于 [Mortis](https://github.com/SingerBallad/Mortis) 封装 `CloverNT::Memory`，在 C++ 中提供类型安全的 Inline Hook、Import Hook（导入表 Hook）、内存读写、指令补丁与特征码扫描，并内置可执行跳板池（每签名 256 槽无锁池）与安全热卸载等待机制（Quiesce）。
 
-所有通过框架创建的 Hook 与补丁都会按所属插件登记，并在插件卸载时自动释放。
+所有通过框架创建的 Hook 与补丁均按所属插件登记，并在插件卸载时自动释放。
 
-### 桌面端前端与 IPC 非侵入式行为修改
+### 桌面端前端与 IPC 行为扩展
 
-桌面模式下，JavaScript 插件可通过主进程 `ctx.ipc` 与 `ctx.windows` 拦截业务 IPC 调用、下行推送和定制窗口参数，并通过渲染进程 `clover:renderer`（`page`、`dom`、`webpack`、`stores`、`vue`、`chat`、`ui`）实现免模块 ID 的跨版本特征补丁、Vue 3 组件增强、聊天消息与原生右键菜单扩展，支持多插件叠加与无刷新热重载。
+桌面模式下，JavaScript 插件通过主进程 `ctx.ipc` 与 `ctx.windows` 拦截业务 IPC、下行推送并修改窗口参数，通过渲染进程 `clover:renderer`（`page`、`dom`、`webpack`、`stores`、`vue`、`chat`、`ui`）实现不依赖数字模块 ID 的跨版本特征补丁、Vue 3 组件增强、聊天消息与原生右键菜单扩展。各模块按需初始化，支持多插件叠加与无刷新热重载。
 
 ## 框架定位
 

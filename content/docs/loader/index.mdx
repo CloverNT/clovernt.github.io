@@ -26,7 +26,7 @@ CloverLoader 是 CloverNT 的底层运行时，负责启动桌面 QQ 客户端�
 | 模块动态加载通知 | `CloverDllLoadSubscribe`、`CloverDllLoadUnsubscribe`（`Kernel.h`） |
 | 底层事件总线 | `CloverEventSubscribe`、`CloverEventUnsubscribe`、`CloverEventEmit`（`Kernel.h`） |
 | 运行时路径与版本信息 | `CloverPluginsDirectory`、`CloverQQVersion`、`CloverSelfVersion`（`Kernel.h`） |
-| SSO 网络包、凭据与安全锁 | `CloverPacketReady`、`CloverPacketSend`、`CloverPacketCall`、`CloverPacketReceiveByCommand`、`CloverPacketReceiveBySequence`、`CloverPacketCredential`、`CloverGetLocked`（[Nt.h](/docs/loader/reference/nt#默认上锁与安全状态)） |
+| SSO 网络包、凭据与安全锁 | `CloverPacketReady`、`CloverPacketSend`、`CloverPacketCall`、`CloverPacketReceiveByCommand`、`CloverPacketReceiveBySequence`、`CloverPacketCredential`、`CloverGetLocked`（[Nt.h](/docs/loader/reference/nt#默认锁定与安全状态)） |
 | 宿主模式、目录与无头引导 | `CloverHostGetMode`、`CloverHostGetCapabilities`、`CloverHostGet*`、`wrapper.node` 管理与 `CloverHeadlessRun`（[Host.h](/docs/loader/reference/host)） |
 
 <Cards>

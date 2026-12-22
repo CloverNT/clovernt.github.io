@@ -4,15 +4,15 @@ description: 会话标识 Peer、消息段结构体、MessageBuilder 与 seg 构
 icon: Layers
 ---
 
-消息收发、合并转发与消息事件均使用统一的会话标识 `Peer`、扁平消息段结构 `MessageSegment` 以及链式消息构建器 `MessageBuilder`。
+消息收发、合并转发与消息事件统一使用会话标识 `Peer`、消息段 `MessageSegment`（C++ 为含 21 种变体类型的 `std::variant`，TS 为标签联合类型）及链式构建器 `MessageBuilder`。
 
 <Tabs items={['C++', 'JavaScript / TypeScript']}>
   <Tab value="C++">
 
 ```cpp
-#include <CloverNT/API/Nt/Types/CommonTypes.hpp>
-#include <CloverNT/API/Nt/Segments.hpp>
-#include <CloverNT/API/Nt/MessageBuilder.hpp>
+#include <CloverNT/Nt/Types/CommonTypes.hpp>
+#include <CloverNT/Nt/Segments.hpp>
+#include <CloverNT/Nt/MessageBuilder.hpp>
 ```
 
   </Tab>
@@ -43,7 +43,7 @@ import type {
 大多数面向具体会话的消息与富媒体接口都以 `Peer` 作为第一个参数来指定目标会话。
 
 <Callout type="warn" title="私聊与群聊的 peerUid 格式差异">
-  - **私聊（`ChatType::Private = 1`）** 与 **临时会话（`ChatType::Temp = 100`）**：`peerUid` 必须填写对方以 `u_` 开头的 NT UID 字符串，不能填入数字 QQ 号字符串。如果只有数字 QQ 号，可以直接调用 `msg.sendPrivateMessage` 或 `msg.sendTempMessage`，也可以先通过 `user.resolveUid(uin)` 转换为 NT UID。
+  - **私聊（`ChatType::Private = 1`）** 与 **临时会话（`ChatType::Temp = 100`）**：`peerUid` 必须填写对方以 `u_` 开头的 NT UID 字符串，不能填入数字 QQ 号字符串。如果只有数字 QQ 号，可以直接调用 `message.sendPrivateMessage` 或 `message.sendTempMessage`，也可以先通过 `user.resolveUid(uin)` 转换为 NT UID。
   - **群聊（`ChatType::Group = 2`）**：`peerUid` 填写十进制群号字符串（例如 `"123456789"`）。
 </Callout>
 
@@ -110,7 +110,7 @@ import type {
     },
     'Peer::tempPeer(uid, guild?) / Peers.temp(peerUid, guildId?)': {
       type: 'Peer',
-      description: '构造临时会话标识（chatType = 100）。\n主动向尚未建立临时会话的群成员发消息前，需要先调用 msg.prepareTempChat 初始化会话，或直接使用 msg.sendTempMessage。',
+      description: '构造临时会话标识（chatType = 100）。\n主动向尚未建立临时会话的群成员发消息前，需要先调用 message.prepareTempChat 初始化会话，或直接使用 message.sendTempMessage。',
       parameters: [
         { name: 'uid / peerUid', description: '对方用户的 NT UID 字符串（string，以 "u_" 开头）。' },
         { name: 'guild / guildId', description: '可选附属 ID（string），默认为空。' },
@@ -120,109 +120,59 @@ import type {
   }}
 />
 
-## 统一消息段结构（`MessageSegment`）
+## 消息段结构（`MessageSegment` / `SegmentPayload`）
 
-收到的消息与待发送的消息均统一表示为扁平结构体 `MessageSegment`，通过 `type` 字段区分消息段种类。
+`MessageSegment` 采用类型化变体结构，不再使用旧版的 16 字段扁平结构与非类型化 `extra` 扩展字典：
 
-发送 `image`、`record`、`video`、`file` 等富媒体消息段时，`file` 字段支持以下 4 种输入格式：
+- **C++（`<CloverNT/Nt/Segments/ElementSegments.hpp>`）**：`MessageSegment` 内部持有由 21 种消息段结构体组成的 `SegmentPayload = std::variant<TextSeg, AtSeg, AtAllSeg, FaceSeg, MarketFaceSeg, ReplySeg, ImageSeg, VoiceSeg, VideoSeg, FileSeg, JsonSeg, XmlSeg, MarkdownSeg, DiceSeg, RpsSeg, PokeSeg, LocationSeg, MusicSeg, ContactSeg, ForwardSeg, RawSeg>`，支持任意 `*Seg` 隐式构造与 `std::visit` 模式匹配。
+- **JavaScript / TypeScript**：`MessageSegment` 是按 `type` 字段区分的 21 分支标签联合类型（Discriminated Union），各分支仅包含对应语义字段。语音段统一更名为 `"voice"`（原 `"record"` 已移除）。
+
+发送 `image`、`voice`、`video`、`file` 等富媒体消息段时，`file` 字段支持以下 4 种输入格式：
 
 - 本地文件绝对路径（例如 `"C:/images/demo.png"` 或 `"/tmp/demo.png"`）
 - `file:///...` 本地文件 URI
-- `http://...` 或 `https://...` 远程资源链接（发送前会自动下载到本地临时目录）
+- `http://...` 或 `https://...` 远程资源链接（发送前会自动在后台 I/O 线程池下载到本地临时目录）
 - `base64://...` 内联 Base64 编码二进制数据
 
 <TypeTable
   id="message-segment-struct"
   type={{
-    'type': {
-      type: 'string',
-      description: '消息段类型标识，取值为 "text"、"at"、"atAll"、"face"、"marketFace"、"reply"、"image"、"record"、"video"、"file"、"json"、"xml"、"markdown"、"forward"、"dice"、"rps"、"poke"、"location"、"music"、"contact"。',
+    'payload (C++)': {
+      type: 'SegmentPayload（21 种变体类型的 std::variant）',
+      description: '默认持有 TextSeg{}；支持由任意 21 种 *Seg 结构体隐式构造，也可直接传入 SendableMessage 与 MessageBuilder::add。',
     },
-    'text': {
-      type: 'std::optional<std::string>',
-      required: false,
-      description: '文本内容：text 段为正文，atAll 段在 JS 工厂中为 "@全体成员"，json 段为 JSON 字符串，xml 段为 XML 源码，markdown 段为 Markdown 文本，forward 段为外显提示词（prompt）或原始 XML 内容。',
+    'typeName() / segment.type': {
+      type: 'std::string_view / 21 分支字符串字面量联合',
+      description: '消息段类型标识，取值为 "text"、"at"、"atAll"、"face"、"marketFace"、"reply"、"image"、"voice"、"video"、"file"、"json"、"xml"、"markdown"、"dice"、"rps"、"poke"、"location"、"music"、"contact"、"forward"、"raw"。',
     },
-    'uin': {
-      type: 'std::optional<int64_t>（JS: bigint）',
-      required: false,
-      description: '关联数字号码：at 段为被提及成员 QQ 号，reply 段为原消息发送者 QQ 号，contact 段为被推荐好友 QQ 号或群号。',
+    'is<SegT>() / as<SegT>() / asIf<SegT>() (C++)': {
+      type: '类型安全检查与访问方法',
+      description: 'is<SegT>() 判断当前变体是否为 SegT；as<SegT>() 取出引用（不匹配时抛出 std::bad_variant_access）；asIf<SegT>() 返回 SegT*（不匹配时返回 nullptr）。',
     },
-    'uid': {
-      type: 'std::optional<std::string>',
-      required: false,
-      description: '关联 NT UID：at 段为被提及成员 UID，reply 段为原消息发送者 UID。',
+    'visit(visitor) (C++)': {
+      type: 'template <class Visitor> decltype(auto) visit(Visitor&& vis)',
+      description: '转发至 std::visit(vis, payload)，在编译期穷举处理所有消息段类型。',
     },
-    'name': {
-      type: 'std::optional<std::string>',
-      required: false,
-      description: '名称文本：at 段为提及显示名，face 段为表情名称，file 段为文件名，poke 段为动作名称，location 段为地点标题，music 段为歌曲标题，contact 段为推荐卡片标题。',
-    },
-    'id': {
-      type: 'std::optional<std::string>',
-      required: false,
-      description: '资源或消息标识：face 段为系统表情 ID 字符串，marketFace 段为 emojiId，reply 段为短 messageId 字符串或原始 msgId，image、record 与 video 段为 fileUuid，file 段为 fileId，forward 段为长消息 resId，dice 与 rps 段在 JS 工厂中为点数字符串，music 段为平台歌曲 ID。',
-    },
-    'file': {
-      type: 'std::optional<std::string>',
-      required: false,
-      description: '发送时的媒体输入源（本地路径、file://、http(s):// 或 base64://），或收到的消息中的媒体文件标识与本地路径。',
-    },
-    'url': {
-      type: 'std::optional<std::string>',
-      required: false,
-      description: '媒体远程下载直链 URL，或 music 段的点击跳转网页 URL。',
-    },
-    'md5': {
-      type: 'std::optional<std::string>',
-      required: false,
-      description: '媒体文件 32 位十六进制 MD5；在 marketFace 段中存储商城表情鉴权 key。',
-    },
-    'summary': {
-      type: 'std::optional<std::string>',
-      required: false,
-      description: '外显摘要或描述：image 段外显文案（例如 "[图片]"、"[动画表情]"），marketFace 段表情含义，forward 段卡片底部摘要，location 段详细地址，music 段描述文本。',
-    },
-    'size': {
-      type: 'std::optional<int64_t>（JS: bigint）',
-      required: false,
-      description: '媒体文件大小（单位：字节）；在 reply 段中存储被引用原消息的序列号 msgSeq。',
-    },
-    'width': {
-      type: 'std::optional<int32_t>（JS: number）',
-      required: false,
-      description: '图片或视频像素宽度；在 marketFace 段中存储表情包专辑 ID（emojiPackageId）；在 poke 段中存储戳一戳类型（pokeType）。',
-    },
-    'height': {
-      type: 'std::optional<int32_t>（JS: number）',
-      required: false,
-      description: '图片或视频像素高度；在 poke 段中存储戳一戳动作 ID（pokeId）。',
-    },
-    'duration': {
-      type: 'std::optional<int32_t>（JS: number）',
-      required: false,
-      description: '语音或视频时长（单位：秒）；在 dice 段中存储骰子点数（1..6，0 为随机）；在 rps 段中存储猜拳值（1..3，0 为随机）；在 poke 段中存储力度（strength）。',
-    },
-    'subType': {
-      type: 'std::optional<int32_t>（JS: number）',
-      required: false,
-      description: '子类型数值：image 段 0 为普通图片、1 为动画表情贴纸；face 段 1 为超级动态大表情；record 段 1 为变声语音；xml 段为服务模板 ID（默认 60）。',
-    },
-    'extra': {
-      type: 'std::optional<std::map<std::string, std::string>>（JS: Record<string, string>）',
-      required: false,
-      description: '扩展键值对：video 段包含 "thumb"（封面）与 "path"；image、record 与 file 段包含 "path"；reply 段同时指定 messageId 与 msgId 时包含 "msgId"；forward 段包含 "nodesJson" 与 "source"；location 段包含 "lat" 与 "lon"；music 段包含 "platform"、"audio"、"image"（及 JS 侧 "content"）；contact 段包含 "contactType"（"qq" 或 "group"）。',
+    'SegmentTypeName<SegT>() (C++)': {
+      type: 'consteval std::string_view SegmentTypeName<SegT>() noexcept',
+      description: '编译期返回指定 *Seg 类型对应的类型名字符串（例如 SegmentTypeName<VoiceSeg>() == "voice"）。',
     },
   }}
 />
 
-## 强类型消息段结构体与 `toSegment`
+```cpp title="C++ 模式匹配读取消息段"
+for (const auto& seg : event.segments) {
+    if (const auto* text = seg.asIf<CloverNT::Nt::TextSeg>()) {
+        logger().info("文本: {}", text->text);
+    } else if (const auto* voice = seg.asIf<CloverNT::Nt::VoiceSeg>()) {
+        logger().info("语音: {} ({}s)", voice->file, voice->duration);
+    }
+}
+```
 
-C++ 头文件 `<CloverNT/API/Nt/Segments/ElementSegments.hpp>` 为各消息段定义了独立的值类型结构体。
+## 21 种消息段结构体定义
 
-每个结构体都可通过重载函数 `CloverNT::Nt::toSegment(Seg)` 转换为 `MessageSegment`，也可以直接传给 `SendableMessage` 与 `MessageBuilder::add`。
-
-JavaScript 与 TypeScript 则通过 `seg.*` 工厂函数直接构造对应 `type` 的 `MessageSegment` 对象。
+每个 `*Seg` 结构体均位于 `CloverNT::Nt` 命名空间。调用 `CloverNT::Nt::ToSegment(seg)` 显式转换为 `MessageSegment`（也支持隐式构造）。JavaScript 与 TypeScript 通过 `seg.*` 工厂函数构造 `{ type: "...", ...fields }` 对象。
 
 ### 文本、提及、表情与回复段
 
@@ -234,44 +184,40 @@ JavaScript 与 TypeScript 则通过 `seg.*` 工厂函数直接构造对应 `type
   id="seg-text"
   type={{
     'text': {
-      type: 'std::string',
-      description: 'UTF-8 纯文本内容（映射到 MessageSegment.text）。',
+      type: 'std::string（JS: string）',
+      description: 'UTF-8 纯文本内容。',
     },
   }}
 />
 
 #### `AtSeg`（`type = "at"`）
 
-群聊 `@指定成员` 消息段。
-
-发送时如果只填写了 `uin` 或只填写了 `uid`，未提供的对端标识与显示名称会自动补全。
+群聊 `@指定成员` 消息段。发送时如果只填写了 `uin` 或只填写了 `uid`，未提供的对端标识与显示名称会自动补全。
 
 <TypeTable
   id="seg-at"
   type={{
     'uin': {
-      type: 'std::int64_t',
+      type: 'std::int64_t（JS: number?）',
       default: '0',
-      description: '被提及成员的 QQ 号（非 0 时映射到 MessageSegment.uin）。',
+      description: '被提及成员的 QQ 号。',
     },
     'uid': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '被提及成员的 NT UID（非空时映射到 MessageSegment.uid）。',
+      description: '被提及成员的 NT UID。',
     },
     'name': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '覆盖显示的提及名称（非空时映射到 MessageSegment.name）。',
+      description: '覆盖显示的提及名称。',
     },
   }}
 />
 
 #### `AtAllSeg`（`type = "atAll"`）
 
-群聊 `@全体成员` 消息段（空结构体，无成员字段）。
-
-发送方需要具备群主或管理员权限，且群内当日剩余可 `@全体成员` 次数大于 0。
+群聊 `@全体成员` 消息段（C++ 为空结构体，JS 对象为 `{ type: "atAll" }`）。发送方需要具备群主或管理员权限，且群内当日剩余可 `@全体成员` 次数大于 0。
 
 #### `FaceSeg`（`type = "face"`）
 
@@ -281,19 +227,19 @@ QQ 内置系统表情消息段。
   id="seg-face"
   type={{
     'id': {
-      type: 'std::int32_t',
+      type: 'std::int32_t（JS: number）',
       default: '0',
-      description: '系统表情数字 ID（转为十进制字符串后映射到 MessageSegment.id，可通过 emoji.fetchSysEmojis 查询）。',
+      description: '系统表情数字 ID（可通过 emoji.fetchSysEmojis 查询）。',
     },
     'name': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '表情中文名称，例如 "/微笑"（非空时映射到 MessageSegment.name）。',
+      description: '表情中文名称，例如 "/微笑"。',
     },
     'isLarge': {
-      type: 'bool',
+      type: 'bool（JS: boolean?）',
       default: 'false',
-      description: '是否作为超级动态大表情发送（为 true 时映射 MessageSegment.subType = 1）。',
+      description: '是否作为超级动态大表情发送。',
     },
   }}
 />
@@ -306,22 +252,32 @@ QQ 内置系统表情消息段。
   id="seg-market-face"
   type={{
     'emojiId': {
-      type: 'std::string',
-      description: '商城表情 32 位十六进制 ID（映射到 MessageSegment.id）。',
+      type: 'std::string（JS: string）',
+      description: '商城表情 32 位十六进制 ID。',
     },
     'emojiPackageId': {
-      type: 'std::int32_t',
+      type: 'std::int32_t（JS: number）',
       default: '0',
-      description: '所属商城表情包专辑 ID（映射到 MessageSegment.width）。',
+      description: '所属商城表情包专辑 ID。',
     },
     'key': {
-      type: 'std::string',
-      description: '商城表情鉴权密钥（映射到 MessageSegment.md5）。',
+      type: 'std::string（JS: string）',
+      description: '商城表情鉴权密钥。',
     },
     'summary': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '外显表情含义文案，例如 "[开心]"（非空时映射到 MessageSegment.summary）。',
+      description: '外显表情含义文案，例如 "[开心]"。',
+    },
+    'width': {
+      type: 'std::int32_t（JS: number?）',
+      default: '0',
+      description: '表情图像像素宽度。',
+    },
+    'height': {
+      type: 'std::int32_t（JS: number?）',
+      default: '0',
+      description: '表情图像像素高度。',
     },
   }}
 />
@@ -334,29 +290,34 @@ QQ 内置系统表情消息段。
   id="seg-reply"
   type={{
     'messageId': {
-      type: 'std::int32_t',
+      type: 'std::int32_t（JS: number?）',
       default: '0',
-      description: '被引用消息在当前进程内的 32 位短消息 ID（非 0 时优先转为字符串写入 MessageSegment.id）。',
+      description: '被引用消息在当前进程内的 32 位短消息 ID。',
     },
     'msgId': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '被引用消息的原始长消息 ID（messageId 为 0 时写入 MessageSegment.id，两者同时非空时写入 extra["msgId"]）。',
+      description: '被引用消息的原始长消息 ID。',
     },
     'msgSeq': {
-      type: 'std::int64_t',
+      type: 'std::int64_t（JS: number?）',
       default: '0',
-      description: '被引用消息的会话序列号（非 0 时映射到 MessageSegment.size）。',
+      description: '被引用消息的会话序列号。',
     },
     'senderUin': {
-      type: 'std::int64_t',
+      type: 'std::int64_t（JS: number?）',
       default: '0',
-      description: '被引用消息发送者 QQ 号（非 0 时映射到 MessageSegment.uin）。',
+      description: '被引用消息发送者 QQ 号。',
     },
     'senderUid': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '被引用消息发送者 NT UID（非空时映射到 MessageSegment.uid）。',
+      description: '被引用消息发送者 NT UID。',
+    },
+    'text': {
+      type: 'std::string（JS: string?）',
+      default: '""',
+      description: '可选的被引用原消息摘要文本。',
     },
   }}
 />
@@ -371,102 +332,102 @@ QQ 内置系统表情消息段。
   id="seg-image"
   type={{
     'file': {
-      type: 'std::string',
-      description: '发送时的图片输入源（本地路径、file://、http(s):// 或 base64://），或收到消息时的文件名与标识（映射到 MessageSegment.file）。',
+      type: 'std::string（JS: string?）',
+      description: '发送时的图片输入源（本地路径、file://、http(s):// 或 base64://），或收到消息时的文件名与标识。',
     },
     'url': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '图片远程下载直链 URL（映射到 MessageSegment.url）。',
+      description: '图片远程下载直链 URL。',
     },
     'path': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '本地缓存文件绝对路径（file 为空时回退填入 MessageSegment.file，并写入 extra["path"]）。',
+      description: '本地缓存文件绝对路径。',
     },
     'md5': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '图片 32 位十六进制 MD5（映射到 MessageSegment.md5）。',
+      description: '图片 32 位十六进制 MD5。',
     },
     'fileUuid': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '富媒体文件 UUID（映射到 MessageSegment.id）。',
+      description: '富媒体文件 UUID。',
     },
     'width': {
-      type: 'std::int32_t',
+      type: 'std::int32_t（JS: number?）',
       default: '0',
-      description: '图片像素宽度（大于 0 时映射到 MessageSegment.width）。',
+      description: '图片像素宽度。',
     },
     'height': {
-      type: 'std::int32_t',
+      type: 'std::int32_t（JS: number?）',
       default: '0',
-      description: '图片像素高度（大于 0 时映射到 MessageSegment.height）。',
+      description: '图片像素高度。',
     },
     'size': {
-      type: 'std::int64_t',
+      type: 'std::int64_t（JS: number?）',
       default: '0',
-      description: '图片大小，单位为字节（大于 0 时映射到 MessageSegment.size）。',
+      description: '图片大小，单位为字节。',
     },
     'subType': {
-      type: 'std::int32_t',
+      type: 'std::int32_t（JS: number?）',
       default: '0',
-      description: '图片子类型：0 为普通聊天图片，1 为动画表情贴纸（非 0 时映射到 MessageSegment.subType）。',
+      description: '图片子类型：0 为普通聊天图片，1 为动画表情贴纸。',
     },
     'summary': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '会话列表外显文本，例如 "[图片]" 或 "[动画表情]"（非空时映射到 MessageSegment.summary）。',
+      description: '会话列表外显文本，例如 "[图片]" 或 "[动画表情]"。',
     },
   }}
 />
 
-#### `RecordSeg`（`type = "record"`）
+#### `VoiceSeg`（`type = "voice"`）
 
-语音（PTT）消息段。客户端原生播放要求音频为 SILK v3 或 AMR 编码。
+语音（PTT）消息段（原 `RecordSeg` / `"record"` 已统一更名为 `VoiceSeg` / `"voice"`）。客户端原生播放要求音频为 SILK v3 或 AMR 编码。
 
 <TypeTable
-  id="seg-record"
+  id="seg-voice"
   type={{
     'file': {
-      type: 'std::string',
-      description: '语音输入源（本地路径、file://、http(s):// 或 base64://），或收到消息时的语音标识（映射到 MessageSegment.file）。',
+      type: 'std::string（JS: string?）',
+      description: '语音输入源（本地路径、file://、http(s):// 或 base64://），或收到消息时的语音标识。',
     },
     'url': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '语音远程下载 URL（映射到 MessageSegment.url）。',
+      description: '语音远程下载 URL。',
     },
     'path': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '本地语音缓存路径（写入 extra["path"]）。',
+      description: '本地语音缓存路径。',
     },
     'md5': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '语音文件 32 位十六进制 MD5（映射到 MessageSegment.md5）。',
+      description: '语音文件 32 位十六进制 MD5。',
     },
     'fileUuid': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '语音富媒体 UUID（映射到 MessageSegment.id）。',
+      description: '语音富媒体 UUID。',
     },
     'duration': {
-      type: 'std::int32_t',
+      type: 'std::int32_t（JS: number?）',
       default: '0',
-      description: '语音时长，单位为秒（大于 0 时映射到 MessageSegment.duration，发送时留 0 会自动探测）。',
+      description: '语音时长，单位为秒（发送时留 0 会自动探测）。',
     },
     'size': {
-      type: 'std::int64_t',
+      type: 'std::int64_t（JS: number?）',
       default: '0',
-      description: '语音文件大小，单位为字节（大于 0 时映射到 MessageSegment.size）。',
+      description: '语音文件大小，单位为字节。',
     },
     'magic': {
-      type: 'bool',
+      type: 'bool（JS: boolean?）',
       default: 'false',
-      description: '是否为变声语音（为 true 时映射 MessageSegment.subType = 1）。',
+      description: '是否为变声语音。',
     },
   }}
 />
@@ -479,53 +440,53 @@ QQ 内置系统表情消息段。
   id="seg-video"
   type={{
     'file': {
-      type: 'std::string',
-      description: 'MP4 视频输入源（本地路径、file://、http(s):// 或 base64://），或收到消息时的视频标识（映射到 MessageSegment.file）。',
+      type: 'std::string（JS: string?）',
+      description: 'MP4 视频输入源（本地路径、file://、http(s):// 或 base64://），或收到消息时的视频标识。',
     },
     'thumb': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '视频封面缩略图路径、URL 或 base64:// 数据（写入 extra["thumb"]；发送时留空会自动生成默认封面）。',
+      description: '视频封面缩略图路径、URL 或 base64:// 数据（发送时留空会自动生成默认封面）。',
     },
     'url': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '视频远程 URL（映射到 MessageSegment.url）。',
+      description: '视频远程 URL。',
     },
     'path': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '视频本地缓存路径（写入 extra["path"]）。',
+      description: '视频本地缓存路径。',
     },
     'md5': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '视频文件 32 位十六进制 MD5（映射到 MessageSegment.md5）。',
+      description: '视频文件 32 位十六进制 MD5。',
     },
     'fileUuid': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '视频富媒体 UUID（映射到 MessageSegment.id）。',
+      description: '视频富媒体 UUID。',
     },
     'duration': {
-      type: 'std::int32_t',
+      type: 'std::int32_t（JS: number?）',
       default: '0',
-      description: '视频时长，单位为秒（大于 0 时映射到 MessageSegment.duration）。',
+      description: '视频时长，单位为秒。',
     },
     'width': {
-      type: 'std::int32_t',
+      type: 'std::int32_t（JS: number?）',
       default: '0',
-      description: '视频画面像素宽度（大于 0 时映射到 MessageSegment.width）。',
+      description: '视频画面像素宽度。',
     },
     'height': {
-      type: 'std::int32_t',
+      type: 'std::int32_t（JS: number?）',
       default: '0',
-      description: '视频画面像素高度（大于 0 时映射到 MessageSegment.height）。',
+      description: '视频画面像素高度。',
     },
     'size': {
-      type: 'std::int64_t',
+      type: 'std::int64_t（JS: number?）',
       default: '0',
-      description: '视频文件大小，单位为字节（大于 0 时映射到 MessageSegment.size）。',
+      description: '视频文件大小，单位为字节。',
     },
   }}
 />
@@ -538,38 +499,43 @@ QQ 内置系统表情消息段。
   id="seg-file"
   type={{
     'file': {
-      type: 'std::string',
-      description: '发送时的本地文件路径、file://、http(s):// 或 base64://，收到消息时为本地路径或文件标识（映射到 MessageSegment.file）。',
+      type: 'std::string（JS: string?）',
+      description: '发送时的本地文件路径、file://、http(s):// 或 base64://，收到消息时为本地路径或文件标识。',
     },
     'name': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '文件显示名称（映射到 MessageSegment.name；发送时留空默认取源文件名）。',
+      description: '文件显示名称（发送时留空默认取源文件名）。',
     },
     'url': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '文件下载链接（映射到 MessageSegment.url）。',
+      description: '文件下载链接。',
     },
     'path': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '本地文件缓存路径（写入 extra["path"]）。',
+      description: '本地文件缓存路径。',
     },
     'fileId': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '群文件 fileId 或私聊文件 fileUuid（映射到 MessageSegment.id）。',
+      description: '群文件 fileId 或私聊文件 fileUuid。',
     },
     'md5': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '文件 32 位十六进制 MD5（映射到 MessageSegment.md5）。',
+      description: '文件 32 位十六进制 MD5。',
     },
     'size': {
-      type: 'std::int64_t',
+      type: 'std::int64_t（JS: number?）',
       default: '0',
-      description: '文件大小，单位为字节（大于 0 时映射到 MessageSegment.size）。',
+      description: '文件大小，单位为字节。',
+    },
+    'folderId': {
+      type: 'std::string（JS: string?）',
+      default: '""',
+      description: '群文件所在文件夹 ID。',
     },
   }}
 />
@@ -584,8 +550,8 @@ Ark JSON 卡片消息段。
   id="seg-json"
   type={{
     'data': {
-      type: 'std::string',
-      description: '序列化后的 Ark JSON 字符串（映射到 MessageSegment.text）。\n未带官方签名的自定义小程序卡片可能无法在客户端正常显示。',
+      type: 'std::string（JS: string）',
+      description: '序列化后的 Ark JSON 字符串。\n未带官方签名的自定义小程序卡片可能无法在客户端正常显示。',
     },
   }}
 />
@@ -598,39 +564,94 @@ Ark JSON 卡片消息段。
   id="seg-xml"
   type={{
     'data': {
-      type: 'std::string',
-      description: 'XML 消息源码字符串（映射到 MessageSegment.text）。',
+      type: 'std::string（JS: string）',
+      description: 'XML 消息源码字符串。',
     },
     'serviceId': {
-      type: 'std::int32_t',
+      type: 'std::int32_t（JS: number?）',
       default: '60',
-      description: 'XML 结构化消息服务模板 ID（映射到 MessageSegment.subType）。',
+      description: 'XML 结构化消息服务模板 ID。',
     },
   }}
 />
 
 #### `MarkdownSeg`（`type = "markdown"`）
 
-Markdown 富文本消息段。
-
-普通个人账号在常规会话中直接发送可能受服务端限制；将其放入合并转发节点（`ForwardNode`）中发送时可在客户端正常渲染。
+Markdown 富文本消息段。普通个人账号在常规会话中直接发送可能受服务端限制；将其放入合并转发节点（`ForwardNode`）中发送时可在客户端正常渲染。
 
 <TypeTable
   id="seg-markdown"
   type={{
     'content': {
-      type: 'std::string',
-      description: 'Markdown 源码字符串（映射到 MessageSegment.text）。',
+      type: 'std::string（JS: string）',
+      description: 'Markdown 源码字符串。',
     },
   }}
 />
 
-#### 合并转发段（`type = "forward"`）
+#### `ForwardSeg`（`type = "forward"`）
 
-合并转发聊天记录卡片直接使用 `MessageSegment` 表示（没有单独的 `*Seg` 结构体），可通过 `MessageBuilder::forward`、`MessageBuilder::forwardResId` 或 `seg.forward` 构造：
+合并转发聊天记录卡片消息段，可通过 `MessageBuilder::forward`、`MessageBuilder::forwardResId` 或 `seg.forward` 构造。
 
-- **引用已有 `resId`（或解析收到的合并转发消息）**：`MessageSegment.id` 为长消息 `resId` 字符串，`text` 为外显提示词（例如 `"[聊天记录]"`），`summary` 为卡片底部摘要文案。
-- **按 `ForwardNode` 列表构造**：`MessageSegment.extra["nodesJson"]` 为序列化后的转发节点数组，`extra["source"]` 为可选卡片标题，`text` 为外显提示词，`summary` 为底部摘要文案。
+<TypeTable
+  id="seg-forward"
+  type={{
+    'resId': {
+      type: 'std::string（JS: string?）',
+      default: '""',
+      description: '长消息 resId（解析收到的合并转发消息或按已有 resId 转发时使用）。',
+    },
+    'prompt': {
+      type: 'std::string（JS: string?）',
+      default: '""',
+      description: '会话列表外显提示词（例如 "[聊天记录]"）。',
+    },
+    'summary': {
+      type: 'std::string（JS: string?）',
+      default: '""',
+      description: '卡片底部摘要文案。',
+    },
+    'source': {
+      type: 'std::string（JS: string?）',
+      default: '""',
+      description: '卡片顶部标题。',
+    },
+    'arkJson': {
+      type: 'std::string（JS: string?）',
+      default: '""',
+      description: '原始合并转发 Ark JSON 载荷（只读解析字段）。',
+    },
+    'nodesJson': {
+      type: 'std::string（JS: string?）',
+      default: '""',
+      description: '由 EncodeForwardNodesJson 生成的嵌套节点 JSON 字符串（JS 侧亦支持直接提供 nodes?: ReadonlyArray<ForwardNode>）。',
+    },
+  }}
+/>
+
+#### `RawSeg`（`type = "raw"`）
+
+未知或未归类的原始内核消息元素保留段。
+
+<TypeTable
+  id="seg-raw"
+  type={{
+    'kind': {
+      type: 'std::string（JS: string）',
+      description: '原始元素类型名称或编号标识。',
+    },
+    'payload': {
+      type: 'std::string（JS: string?）',
+      default: '""',
+      description: '序列化后的原始元素内容。',
+    },
+    'summary': {
+      type: 'std::string（JS: string?）',
+      default: '""',
+      description: '外显摘要文本。',
+    },
+  }}
+/>
 
 #### `DiceSeg`（`type = "dice"`）
 
@@ -640,9 +661,9 @@ Markdown 富文本消息段。
   id="seg-dice"
   type={{
     'value': {
-      type: 'std::int32_t',
+      type: 'std::int32_t（JS: number?）',
       default: '0',
-      description: '骰子点数（1..6；传 0 表示发送时随机生成，映射到 MessageSegment.duration）。',
+      description: '骰子点数（1..6；传 0 表示发送时随机生成）。',
     },
   }}
 />
@@ -655,41 +676,39 @@ Markdown 富文本消息段。
   id="seg-rps"
   type={{
     'value': {
-      type: 'std::int32_t',
+      type: 'std::int32_t（JS: number?）',
       default: '0',
-      description: '猜拳结果值（1..3；传 0 表示发送时随机生成，映射到 MessageSegment.duration）。',
+      description: '猜拳结果值（1..3；传 0 表示发送时随机生成）。',
     },
   }}
 />
 
 #### `PokeSeg`（`type = "poke"`）
 
-窗口抖动或气泡戳一戳消息元素。
-
-如果需要发送双击头像产生的戳一戳灰条通知，请改用 [`msg.sendFriendPoke` 与 `msg.sendGroupPoke`](/docs/nt-api/msg)。
+窗口抖动或气泡戳一戳消息元素。如果需要发送双击头像产生的戳一戳灰条通知，请改用 [`message.sendFriendPoke` 与 `message.sendGroupPoke`](/docs/nt-api/msg)。
 
 <TypeTable
   id="seg-poke"
   type={{
     'pokeType': {
-      type: 'std::int32_t',
+      type: 'std::int32_t（JS: number?）',
       default: '1',
-      description: '戳一戳动作大类 ID（映射到 MessageSegment.width）。',
+      description: '戳一戳动作大类 ID。',
     },
     'pokeId': {
-      type: 'std::int32_t',
+      type: 'std::int32_t（JS: number?）',
       default: '0',
-      description: '个性戳一戳特效 ID（映射到 MessageSegment.height）。',
+      description: '个性戳一戳特效 ID。',
     },
     'strength': {
-      type: 'std::int32_t',
+      type: 'std::int32_t（JS: number?）',
       default: '0',
-      description: '戳一戳力度等级（映射到 MessageSegment.duration）。',
+      description: '戳一戳力度等级。',
     },
     'name': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '戳一戳动作显示名称（非空时映射到 MessageSegment.name）。',
+      description: '戳一戳动作显示名称。',
     },
   }}
 />
@@ -702,24 +721,24 @@ Markdown 富文本消息段。
   id="seg-location"
   type={{
     'lat': {
-      type: 'double',
+      type: 'double（JS: number）',
       default: '0.0',
-      description: '纬度坐标（转为字符串写入 extra["lat"]）。',
+      description: '纬度坐标。',
     },
     'lon': {
-      type: 'double',
+      type: 'double（JS: number）',
       default: '0.0',
-      description: '经度坐标（转为字符串写入 extra["lon"]）。',
+      description: '经度坐标。',
     },
     'title': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '地点名称标题（映射到 MessageSegment.name）。',
+      description: '地点名称标题。',
     },
     'address': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '详细地址描述（映射到 MessageSegment.summary）。',
+      description: '详细地址描述。',
     },
   }}
 />
@@ -732,38 +751,38 @@ Markdown 富文本消息段。
   id="seg-music"
   type={{
     'platform': {
-      type: 'std::string',
-      description: '音乐平台标识："qq"（QQ 音乐）、"163"（网易云音乐）、"xm"（虾米）或 "custom"（自定义外链音源），写入 extra["platform"]。',
+      type: 'std::string（JS: string）',
+      description: '音乐平台标识："qq"（QQ 音乐）、"163"（网易云音乐）、"xm"（虾米）或 "custom"（自定义外链音源）。',
     },
     'id': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '平台曲库歌曲 ID（platform 不为 "custom" 时必填，映射到 MessageSegment.id）。',
+      description: '平台曲库歌曲 ID（platform 不为 "custom" 时必填）。',
     },
     'url': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '点击卡片跳转的网页 URL（"custom" 模式使用，映射到 MessageSegment.url）。',
+      description: '点击卡片跳转的网页 URL（"custom" 模式使用）。',
     },
     'audio': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '音频流直链 URL（"custom" 模式使用，写入 extra["audio"]）。',
+      description: '音频流直链 URL（"custom" 模式使用）。',
     },
     'title': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '歌曲标题（映射到 MessageSegment.name）。',
+      description: '歌曲标题。',
     },
     'content': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '歌手或副标题描述（C++ 映射到 MessageSegment.summary，JS 写入 extra["content"]）。',
+      description: '歌手或副标题描述。',
     },
     'image': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '专辑封面图片 URL（写入 extra["image"]）。',
+      description: '专辑封面图片 URL。',
     },
   }}
 />
@@ -776,53 +795,53 @@ Markdown 富文本消息段。
   id="seg-contact"
   type={{
     'contactType': {
-      type: 'std::string',
-      description: '推荐对象类型："qq" 表示推荐好友，"group" 表示推荐群聊（写入 extra["contactType"]）。',
+      type: 'std::string（JS: "qq" | "group"）',
+      description: '推荐对象类型："qq" 表示推荐好友，"group" 表示推荐群聊。',
     },
     'id': {
-      type: 'std::int64_t',
+      type: 'std::int64_t（JS: number）',
       default: '0',
-      description: '被推荐的好友 QQ 号或目标群号（映射到 MessageSegment.uin）。',
+      description: '被推荐的好友 QQ 号或目标群号。',
     },
     'title': {
-      type: 'std::string',
+      type: 'std::string（JS: string?）',
       default: '""',
-      description: '可选名片标题（非空时映射到 MessageSegment.name）。',
+      description: '可选名片标题。',
     },
   }}
 />
 
-### `toSegment` 与转发节点序列化函数（C++）
+### `ToSegment` 与转发节点序列化函数（C++）
 
-以下辅助函数仅在 C++ 中提供，用于将强类型消息段或 `ForwardNode` 列表转换为统一传输结构。
+以下辅助函数仅在 C++ 中提供，用于将各消息段结构体或 `ForwardNode` 列表转换为统一传输格式。
 
 <TypeTable
   id="cpp-segment-helpers"
   type={{
-    'toSegment(seg)': {
+    'ToSegment(seg)': {
       type: 'MessageSegment',
-      typeDescription: 'C++: MessageSegment toSegment(SegT seg)（共 19 个重载）',
-      description: '将任意强类型消息段结构体（TextSeg 至 ContactSeg）转换为统一的 MessageSegment。',
+      typeDescription: 'C++: template <class SegT> MessageSegment ToSegment(SegT&& seg)',
+      description: '将任意 21 种消息段结构体（TextSeg 至 RawSeg）包装为 MessageSegment（原名 toSegment）。',
       parameters: [
-        { name: 'seg', description: '待转换的强类型消息段结构体实例（TextSeg、AtSeg、AtAllSeg、FaceSeg、MarketFaceSeg、ReplySeg、ImageSeg、RecordSeg、VideoSeg、FileSeg、JsonSeg、XmlSeg、MarkdownSeg、DiceSeg、RpsSeg、PokeSeg、LocationSeg、MusicSeg 或 ContactSeg）。' },
+        { name: 'seg', description: '任意可构造 SegmentPayload 的消息段结构体实例。' },
       ],
-      returns: '转换后的统一消息段 MessageSegment。',
+      returns: '包装后的 MessageSegment。',
     },
-    'encodeForwardNodesJson(nodes)': {
+    'EncodeForwardNodesJson(nodes)': {
       type: 'std::string',
-      typeDescription: 'C++: std::string encodeForwardNodesJson(std::span<const ForwardNode> nodes)',
-      description: '将 ForwardNode 数组序列化为 forward 消息段 extra["nodesJson"] 使用的 JSON 字符串。\n定义于 <CloverNT/API/Nt/MessageBuilder.hpp>。',
+      typeDescription: 'C++: std::string EncodeForwardNodesJson(std::span<const ForwardNode> nodes)',
+      description: '将 ForwardNode 数组序列化为 ForwardSeg::nodesJson 使用的 JSON 字符串（原名 encodeForwardNodesJson）。\n定义于 <CloverNT/Nt/MessageBuilder.hpp>。',
       parameters: [
         { name: 'nodes', description: '待编码的转发节点序列（std::span<const ForwardNode>）。' },
       ],
       returns: '序列化后的 JSON 字符串。',
     },
-    'decodeForwardNodesJson(jsonText)': {
+    'DecodeForwardNodesJson(jsonText)': {
       type: 'std::vector<ForwardNode>',
-      typeDescription: 'C++: std::vector<ForwardNode> decodeForwardNodesJson(std::string_view jsonText)',
-      description: '将 forward 消息段 extra["nodesJson"] 中的 JSON 字符串反序列化为 ForwardNode 数组。',
+      typeDescription: 'C++: std::vector<ForwardNode> DecodeForwardNodesJson(std::string_view jsonText)',
+      description: '将 ForwardSeg::nodesJson 中的 JSON 字符串反序列化为 ForwardNode 数组（原名 decodeForwardNodesJson）。',
       parameters: [
-        { name: 'jsonText', description: '由 encodeForwardNodesJson 生成的 JSON 字符串（std::string_view）。' },
+        { name: 'jsonText', description: '由 EncodeForwardNodesJson 生成的 JSON 字符串（std::string_view）。' },
       ],
       returns: '解析得到的 ForwardNode 节点列表。',
     },
@@ -932,15 +951,15 @@ TypeScript 中的 `Sendable` 类型与之对应，可传入 `string`、`MessageS
       ],
       returns: 'MessageBuilder 返回构建器自身；seg.image 返回 MessageSegment。',
     },
-    'record(file, magicOrDuration?) / seg.record(file, duration?)': {
+    'voice(file, magicOrDuration?) / seg.voice(file, duration?)': {
       type: 'MessageBuilder& / MessageSegment',
-      typeDescription: 'C++: MessageBuilder& record(std::string file, bool magic = false)\nTS:  builder.record(file: string, duration?: number): this',
-      description: '追加语音消息段。\nC++ 第二参数为 bool magic（是否变声，默认 false）；JS 第二参数为可选语音时长秒数 duration（省略时自动探测）。',
+      typeDescription: 'C++: MessageBuilder& voice(std::string file, bool magic = false)\nTS:  builder.voice(file: string, duration?: number): this',
+      description: '追加语音消息段（原 record / seg.record 已更名为 voice / seg.voice）。\nC++ 第二参数为 bool magic（是否变声，默认 false）；JS 第二参数为可选语音时长秒数 duration（省略时自动探测）。',
       parameters: [
         { name: 'file', description: '语音文件路径、file:// URI、HTTP(S) 链接或 base64:// 数据（string）。' },
         { name: 'magic / duration', description: 'C++ 为变声标志（bool，默认 false）；JS 为可选语音秒数（number）。' },
       ],
-      returns: 'MessageBuilder 返回构建器自身；seg.record 返回 MessageSegment。',
+      returns: 'MessageBuilder 返回构建器自身；seg.voice 返回 MessageSegment。',
     },
     'video(file, thumbOrOptions?) / seg.video(file, options?)': {
       type: 'MessageBuilder& / MessageSegment',
@@ -1001,12 +1020,12 @@ TypeScript 中的 `Sendable` 类型与之对应，可传入 `string`、`MessageS
       ],
       returns: 'MessageBuilder 返回构建器自身；seg.forward 返回 MessageSegment。',
     },
-    'forwardResId(resid)': {
+    'forwardResId(resId)': {
       type: 'MessageBuilder&',
-      typeDescription: 'C++: MessageBuilder& forwardResId(std::string resid)（仅 C++ 可用）',
+      typeDescription: 'C++: MessageBuilder& forwardResId(std::string resId)（仅 C++ 可用）',
       description: '按已有的长消息 resId 追加合并转发消息段（JS 直接调用 seg.forward(resId) 即可）。',
       parameters: [
-        { name: 'resid', description: '合并转发长消息 resId（std::string）。' },
+        { name: 'resId', description: '合并转发长消息 resId（std::string）。' },
       ],
       returns: '构建器自身引用 MessageBuilder&。',
     },
@@ -1377,7 +1396,7 @@ JavaScript 的 `seg.forward` 与 `MessageBuilder.forward` 接受扩展输入类�
   id="struct-forward-message-item"
   name="ForwardMessageItem"
   kind="struct"
-  summary={"调用 [msg.getForwardMessages](/docs/nt-api/msg) 解包合并转发得到的单条子消息。"}
+  summary={"调用 [message.getForwardMessages](/docs/nt-api/msg) 解包合并转发得到的单条子消息。"}
   fields={{
     'msgId': {
       type: 'string',
@@ -1409,7 +1428,7 @@ JavaScript 的 `seg.forward` 与 `MessageBuilder.forward` 接受扩展输入类�
     },
     'segments': {
       type: 'MessageSegment[]',
-      description: '子消息的结构化消息段列表。\n如果子消息本身仍是嵌套合并转发，其中会包含 type === "forward" 的消息段，其 id 可以继续传入 msg.getForwardMessages 解包。',
+      description: '子消息的结构化消息段列表。\n如果子消息本身仍是嵌套合并转发，其中会包含 type === "forward" 的消息段，其 resId 可以继续传入 message.getForwardMessages 解包。',
     },
   }}
 />

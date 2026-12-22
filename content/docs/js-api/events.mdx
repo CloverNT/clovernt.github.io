@@ -14,7 +14,7 @@ import { emit, events, monitor, off, on, once } from 'clover:events';
 import type { CloverEventMap, CloverEvents, EventControl } from '@clovernt/sdk';
 ```
 
-通过 `ctx.events` 注册的监听器直接记在当前插件（或 `mixed` 混合插件下的子插件）名下。
+通过 `ctx.events` 注册的监听器直接归属于当前插件（或 `mixed` 混合插件下的子插件）。
 
 在插件模块中直接调用 `clover:events` 或 `clovernt.events` 时，运行时也会根据调用方自动识别所属插件，并在插件卸载时自动取消订阅。
 
@@ -170,10 +170,10 @@ export default definePlugin({
 
 - **同线程同步派发（`ctx.delivery === "sync"`）**：事件在 JS 主线程上触发（包括 JS 调用 `emit` 或 C++ 在主线程调用 `EventBus::emit`）时，JS 监听器立即同步执行。
   调用 `ctx.cancel()` 会立即阻断后续非 `Monitor` 监听器并让 `emit` 返回 `true`；对支持修改参数的事件直接修改传入对象或数组的属性，修改结果会同步写回给后续监听器和发布方。
-- **跨线程异步派发（`ctx.delivery === "async"`）**：C++ 在后台网络或工作线程发布事件时，框架会把事件数据的副本投递到 JS 主线程排队执行。
+- **跨线程异步派发（`ctx.delivery === "async"`）**：C++ 在后台网络或工作线程发布事件时，框架将事件数据副本投递到 JS 主线程排队执行。
   此时后台线程早已继续运行，`ctx.canCancel` 固定为 `false`，在 JS 中修改参数副本也不会影响原后台线程。
 
-如果需要在网络线程实时拦截或修改收发的网络包，应在 C++ 原生插件中订阅对应事件。
+需要在网络线程实时拦截或修改收发网络包时，在 C++ 原生插件中订阅对应事件。
 
 ## 系统底层内建事件
 

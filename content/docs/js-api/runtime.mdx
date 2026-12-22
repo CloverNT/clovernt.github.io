@@ -55,7 +55,7 @@ import type {
     },
     'disablePlugin(id)': {
       type: '(id: string) => Promise<CloverPluginActionResult>',
-      description: '持久化禁用插件：在插件目录下写入 .disabled 标记文件，使后续启动与重新扫描跳过该插件。\n若插件当前已加载且支持热卸载（unloadable === true），会同时卸载该插件；若属于不支持热卸载的常驻插件（unloadable === false），同样会写入 .disabled 并返回 { ok: true }，于下次重启 QQ 后生效。',
+      description: '持久化禁用插件：在插件目录下写入 .disabled 标记文件，使后续启动与重新扫描跳过该插件。\n插件已加载且支持热卸载（unloadable === true）时一并卸载；不支持热卸载的插件（unloadable === false）同样写入 .disabled 并返回 { ok: true }，于下次重启 QQ 后生效。',
       parameters: [
         { name: 'id', description: '插件限定名或插件名（非空字符串）。' },
       ],
@@ -207,11 +207,11 @@ import type {
     },
     disabled: {
       type: 'boolean',
-      description: '插件目录下是否存在 .disabled 持久化禁用标记。\n注意：当对不支持热卸载的常驻插件执行 disablePlugin 后，本次进程运行期间可能同时出现 loaded === true 且 disabled === true（表示已标记下次启动不加载，待重启客户端生效）。',
+      description: '插件目录下是否存在 .disabled 持久化禁用标记。\n注意：对不支持热卸载的插件执行 disablePlugin 后，本次进程运行期间会同时出现 loaded === true 与 disabled === true（表示已标记下次启动不加载，待重启客户端生效）。',
     },
     unloadable: {
       type: 'boolean',
-      description: '能否热卸载；为 false 的插件加载后在本次进程运行期间常驻，不能立即热卸载或热重载，但仍可通过 disablePlugin 标记下次启动禁用。',
+      description: '是否支持热卸载；为 false 的插件在本次运行期间无法热卸载或热重载，但可通过 disablePlugin 标记下次启动禁用。',
     },
     logoDataUrl: {
       type: 'string | undefined',

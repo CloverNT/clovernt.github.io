@@ -1,14 +1,14 @@
 ---
 title: 前端模块与组件 Hook
-description: Webpack 零 ID 特征检索与可叠加补丁（webpack）、业务 Store / DI 服务发现（stores）、Vue 3 组件生命周期（vue）与聊天窗口扩展（chat）
+description: Webpack 特征检索与可叠加补丁（webpack）、业务 Store / DI 服务发现（stores）、Vue 3 组件生命周期（vue）与聊天窗口扩展（chat）
 icon: Layers
 ---
 
-QQNT 前端基于 **Webpack 5 + Vue 3 + Inversify 依赖注入业务服务层** 构建。每次客户端更新都会重新打乱压缩后的数字模块 ID、局部变量名与 chunk 拆分，如果插件硬编码模块编号或直接暴力覆写函数引用，不仅跨版本极易失效，多个插件修改同一模块时也会在热卸载时互相覆盖损坏。
+QQNT 前端基于 **Webpack 5 + Vue 3 + Inversify 依赖注入服务层**构建。每次客户端更新都会改变混淆后的数字模块 ID、局部变量名与代码块拆分。硬编码模块编号或直接覆写函数引用在跨版本后极易失效，且多插件同时修改同一模块时会在热卸载阶段互相覆盖。
 
-CloverCore 在渲染进程第 0 帧（业务脚本执行前）接入前端运行时，在 `clover:renderer`（及 `cloverntRenderer`）上提供四组可叠加、支持乱序热卸载的行为修改接口：`webpack`、`stores`、`vue` 与 `chat`。
+CloverCore 在 `clover:renderer`（及 `cloverntRenderer`）上提供四组**按需初始化**、可叠加、支持乱序热卸载的行为扩展接口：`webpack`、`stores`、`vue` 与 `chat`。仅在插件首次调用对应接口时安装底层 Webpack chunk 捕获、Vue 钩子或右键菜单观察器，未使用时不产生额外开销。
 
-关于不同需求应优先选择哪一层接口的架构建议，请参阅 [前端与 IPC 行为修改](/docs/core/guides/frontend)。
+各层接口的选型建议见 [前端与 IPC 行为修改](/docs/core/guides/frontend)。
 
 ```ts title="引入"
 import { chat, stores, vue, webpack } from 'clover:renderer';
@@ -37,7 +37,7 @@ import type {
 <Callout type="info">
   本页所有接口仅在来源为 `app://.` 的 QQ 顶层渲染进程页面（`rendererEntry`）中可用。
 
-  在 ESM `rendererEntry` 执行期间注册的全部补丁、组件钩子与菜单项都会自动记录在当前插件名下，插件停用或无刷新热重载时会自动还原原始导出、原型方法与组件行为，即使多个插件同时修补同一个目标并按任意顺序卸载也不会破坏其他插件的补丁链。
+  在 ESM `rendererEntry` 执行期间注册的全部补丁、组件钩子与菜单项均归属于当前插件。插件停用或无刷新热重载时自动还原原始导出、原型方法与组件行为；多插件同时修补同一目标并按任意顺序卸载时，不影响其余插件的补丁链。
 </Callout>
 
 ## Webpack 模块检索与补丁（`CloverWebpackApi`）
@@ -58,7 +58,7 @@ import type {
     },
     'waitFor<T>(filter, options?)': {
       type: '<T = unknown>(filter: WebpackExportFilter<T>, options?: WaitOptions) => Promise<T>',
-      description: '等待匹配的模块导出加载完成；若当前已在缓存中命中则立即 resolve，否则在新懒加载 chunk 挂载时第一时间触发。',
+      description: '等待匹配的模块导出加载完成；当前已在缓存中命中时立即 resolve，否则在新按需加载 chunk 挂载时触发。',
       parameters: [
         { name: 'filter', description: '导出项特征过滤器 WebpackExportFilter<T>。' },
         { name: 'options', description: '可选超时与取消信号 WaitOptions（{ timeoutMs?: number; signal?: AbortSignal }，默认不设固定超时并在插件卸载时自动中止）。' },
@@ -76,16 +76,16 @@ import type {
     },
     'patchExport(filter, patcher)': {
       type: '(filter: WebpackModuleFilter, patcher: WebpackExportPatcher) => Cleanup',
-      description: '按需接管匹配模块的 ESM getter 导出槽位，对导出的函数、配置表或常量进行无损包装。\npatcher 对模块上的每个导出键调用一次：返回新值（含替换后的值或包装函数）即替换对外读取结果，返回 undefined 则保持该导出键原值不变。\n多个插件修补同一导出槽位时自动按注册顺序叠加包装，任意插件卸载时自动重算链条且对未命中模块保持零读取开销。',
+      description: '按需接管匹配模块的 ESM getter 导出槽位，对导出的函数、配置表或常量进行可撤销包装。\npatcher 对模块上的每个导出键调用一次：返回新值即替换对外读取结果，返回 undefined 则保持原值不变。\n多个插件修补同一导出槽位时按注册顺序叠加包装，任意插件卸载时自动重算补丁链；未命中模块不产生额外读取开销。',
       parameters: [
-        { name: 'filter', description: '用于锁定目标模块的 WebpackModuleFilter（建议提供 code、props 或 proto 以快速收敛扫描范围）。' },
+        { name: 'filter', description: '用于定位目标模块的 WebpackModuleFilter（建议提供 code、props 或 proto 以缩小扫描范围）。' },
         { name: 'patcher', description: '接收 (value, { moduleId, key, exports }) 的纯转换函数。' },
       ],
       returns: '撤销当前导出补丁并立即恢复或重算导出槽位的 Cleanup。',
     },
     'patchProto(target, prop, patch)': {
       type: '<TThis = any, TArgs extends unknown[] = any[], TReturn = any>(target: WebpackTarget, prop: string, patch: ProtoPatch<TThis, TArgs, TReturn>) => Cleanup',
-      description: '对匹配类（构造函数）的 prototype[prop] 安装可叠加的方法包装器或 getter/setter 访问器补丁。\n同时覆盖已加载模块与后续懒加载 chunk 中的目标类；支持普通原型方法（传入 (orig) => function(...) {}）与原型 getter/setter 属性（传入 { get?, set? }）。',
+      description: '对匹配类（构造函数）的 prototype[prop] 安装可叠加的方法包装器或 getter/setter 访问器补丁。\n同时覆盖已加载模块与后续按需加载 chunk 中的目标类；支持普通原型方法（传入 (orig) => function(...) {}）与原型 getter/setter 属性（传入 { get?, set? }）。',
       parameters: [
         { name: 'target', description: '目标类所在的模块或导出过滤器（WebpackModuleFilter | WebpackExportFilter）。' },
         { name: 'prop', description: '要修补的原型方法名或访问器属性名。' },
@@ -142,11 +142,11 @@ import type {
     },
     WebpackExportPatcher: {
       type: '(value: unknown, ctx: { readonly moduleId: string | number; readonly key: string; readonly exports: Record<string, unknown> }) => unknown | undefined',
-      description: 'patchExport 的导出项转换器；仅在需要改写当前 key 对应的导出值时返回新值，其余导出键返回 undefined 即可原样透传。',
+      description: 'patchExport 的导出项转换器；仅在需要改写当前 key 对应的导出值时返回新值，其余导出键返回 undefined 以保持原值不变。',
     },
     'ProtoMethodWrapper<TThis, TArgs, TReturn>': {
       type: '(orig: (this: TThis, ...args: TArgs) => TReturn) => (this: TThis, ...args: TArgs) => TReturn',
-      description: '原型方法包装器：接收下一层原函数 orig，返回新的方法实现（注意需要使用 this 时请写普通 function 而非箭头函数，并用 orig.apply(this, args) 调用原实现）。',
+      description: '原型方法包装器：接收下一层原函数 orig，返回新的方法实现（需访问 this 时使用普通 function 而非箭头函数，并通过 orig.apply(this, args) 调用原实现）。',
     },
     'ProtoAccessorPatch<TThis, TValue>': {
       type: '{ get?: (orig: (this: TThis) => TValue) => (this: TThis) => TValue; set?: (orig: ((this: TThis, val: TValue) => void) | undefined) => (this: TThis, val: TValue) => void }',
@@ -215,22 +215,22 @@ QQNT 前端的核心业务状态（如表情库 `QQFaceStore`、会话与联系�
 />
 
 <Callout type="warn" title="@ReactiveModule 实例自有属性描述符注意事项">
-  QQNT 中部分 Store 类使用了 `@ReactiveModule` 装饰器：该装饰器在实例化 Store 时，会把类 `prototype` 上的 getter 访问器**复制为实例自身的自有属性描述符（own property descriptor）**。
+  QQNT 中部分 Store 类使用了 `@ReactiveModule` 装饰器：该装饰器在实例化 Store 时，将类 `prototype` 上的 getter 访问器**复制为实例自身的自有属性描述符（own property descriptor）**。
 
-  如果目标单例在你的插件加载前就已经完成构造，仅调用 `webpack.patchProto` 修改原型上的 getter 不会影响该存活实例上的自有 getter。此时可同时配合 `stores.onReady({ props: [...] }, (store) => ...)` 检查并用 `Object.defineProperty` 包装存活实例上的自有 getter（在返回的 `Cleanup` 中恢复原描述符），即可兼顾热加载与新建窗口。
+  若目标单例在插件加载前已完成构造，仅调用 `webpack.patchProto` 修改原型上的 getter 不会影响该已创建实例的自有 getter。此时配合 `stores.onReady({ props: [...] }, (store) => ...)` 检查并用 `Object.defineProperty` 包装该实例的自有 getter（在返回的 `Cleanup` 中恢复原描述符），即可同时覆盖热加载与新建窗口。
 </Callout>
 
 ## Vue 3 组件生命周期与实例（`CloverVueApi`）
 
 通过 `vue`（来自 `clover:renderer`）或 `cloverntRenderer.vue` 访问。
 
-CloverCore 在渲染进程第 0 帧自动开启 `window.__VUE_PROD_DEVTOOLS__ = true`，使生产构建版 QQNT 的 DOM 节点完整保留 `__vueParentComponent` / `__vue_app__` 引用，并自动识别标准组件 `name`、`__name` 以及 QQNT 特有的 `qq_container__vue_class_name` 标识。
+首次调用 `vue.onApp`、`vue.onComponent` 或 `vue.forceUpdate` 时，CloverCore 按需设置 `window.__VUE_PROD_DEVTOOLS__ = true` 并安装 Vue 应用追踪钩子，同时扫描已挂载的现有 DOM 应用。这使生产构建版 QQNT 的 DOM 节点保留 `__vueParentComponent` / `__vue_app__` 引用，并自动识别组件 `name`、`__name` 与 QQNT 特有的 `qq_container__vue_class_name`。`vue.getInstance` 仅检查已有 DOM 节点，不安装全局钩子。
 
 <TypeTable
   type={{
     'onApp(cb)': {
       type: '(cb: (app: CloverVueApp) => Cleanup | void) => Cleanup',
-      description: '监听当前页面中每个 Vue 3 应用实例的挂载（对注册前已挂载的 App 立即补发）。',
+      description: '监听当前页面中每个 Vue 3 应用实例的挂载（对注册前已挂载的 App 立即触发回调）。',
       parameters: [
         { name: 'cb', description: '接收包装后的 CloverVueApp 的回调，可选返回卸载 Cleanup。' },
       ],
@@ -238,12 +238,12 @@ CloverCore 在渲染进程第 0 帧自动开启 `window.__VUE_PROD_DEVTOOLS__ = 
     },
     'onComponent(match, hooks)': {
       type: '(match: VueComponentMatcher, hooks: VueComponentHooks) => Cleanup',
-      description: '向匹配条件的 Vue 3 组件注入非侵入式生命周期钩子。\n注册前页面上已经挂载的匹配组件实例也会立即补发 hooks.mounted(inst)；若 mounted 返回了 Cleanup，会在该组件实例 unmounted 或插件卸载时自动调用。',
+      description: '向匹配条件的 Vue 3 组件注册生命周期钩子。\n注册前已挂载的匹配组件实例立即触发 hooks.mounted(inst)；若 mounted 返回 Cleanup，会在该组件 unmounted 或插件卸载时自动执行。',
       parameters: [
         { name: 'match', description: '组件匹配条件 VueComponentMatcher（按组件名、props、根元素选择器或谓词过滤）。' },
-        { name: 'hooks', description: '要注入的组件生命周期回调集合 VueComponentHooks。' },
+        { name: 'hooks', description: '要注册的组件生命周期回调集合 VueComponentHooks。' },
       ],
-      returns: '移除该组件钩子并执行全部存活实例清理回调的 Cleanup。',
+      returns: '移除该组件钩子并执行全部已挂载实例清理回调的 Cleanup。',
     },
     'getInstance(el, options?)': {
       type: '(el: Element | null, options?: { closest?: boolean; match?: VueComponentMatcher }) => CloverVueInstance | null',
@@ -256,7 +256,7 @@ CloverCore 在渲染进程第 0 帧自动开启 `window.__VUE_PROD_DEVTOOLS__ = 
     },
     'forceUpdate(match)': {
       type: '(match: VueComponentMatcher) => number',
-      description: '批量触发当前页面所有存活且匹配 match 的 Vue 组件实例重新渲染（在修改了底层 Store 配置或导出补丁后刷新已渲染视图非常有用）。',
+      description: '批量触发当前页面所有已挂载且匹配 match 的 Vue 组件实例重新渲染（修改底层 Store 配置或导出补丁后用于刷新视图）。',
       parameters: [
         { name: 'match', description: '目标组件匹配条件 VueComponentMatcher。' },
       ],
@@ -305,7 +305,7 @@ CloverCore 在渲染进程第 0 帧自动开启 `window.__VUE_PROD_DEVTOOLS__ = 
     beforeRender: { type: '((inst: CloverVueInstance) => void) | undefined', description: '每次生成 VNode 子树前触发。' },
     mounted: {
       type: '((inst: CloverVueInstance) => Cleanup | void) | undefined',
-      description: '组件首次挂载到 DOM（或插件热加载补发）时触发；返回的 Cleanup 会在该组件销毁或插件卸载时自动运行。',
+      description: '组件首次挂载到 DOM（或插件热加载时对已挂载组件触发）时调用；返回的 Cleanup 会在该组件销毁或插件卸载时自动执行。',
     },
     updated: { type: '((inst: CloverVueInstance) => void) | undefined', description: '组件响应式数据更新导致 DOM 重绘完成后触发。' },
     unmounted: { type: '((inst: CloverVueInstance) => void) | undefined', description: '组件从页面卸载销毁时触发。' },
@@ -348,7 +348,7 @@ CloverCore 在渲染进程第 0 帧自动开启 `window.__VUE_PROD_DEVTOOLS__ = 
 
 通过 `chat`（来自 `clover:renderer`）或 `cloverntRenderer.chat` 访问。
 
-QQNT 聊天窗口（AIO）采用虚拟滚动列表，消息气泡会随着上下滚动不断销毁与复用。`chat` 结合 DOM 观测与 Vue 组件树反查，为消息增强插件（如 Markdown 渲染、翻译悬浮条、代码高亮、快捷复制菜单）提供开箱即用的高阶适配接口。
+QQNT 聊天窗口（AIO）采用虚拟滚动列表，消息气泡随滚动不断销毁与复用。`chat` 结合 DOM 观测与 Vue 组件树反查，为消息增强插件（如 Markdown 渲染、翻译悬浮条、代码高亮、快捷复制菜单）提供统一适配接口。
 
 <TypeTable
   type={{
@@ -448,7 +448,7 @@ QQNT 聊天窗口（AIO）采用虚拟滚动列表，消息气泡会随着上下
 import { stores, webpack } from 'clover:renderer';
 
 export default function onLoad() {
-    // 零模块 ID：通过原型特征方法定位表情服务类并修补原型方法
+    // 不依赖数字模块 ID：通过原型方法特征定位表情服务类并修补原型方法
     const unpatchProto = webpack.patchProto(
         { proto: ['isPositiveSticker', 'isEmoji'], label: 'qq-face-service' },
         'isPositiveSticker',

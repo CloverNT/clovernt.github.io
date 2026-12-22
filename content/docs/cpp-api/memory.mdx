@@ -1,6 +1,6 @@
 ---
 title: 内存与函数 Hook
-description: 进程模块查询、特征码扫描、安全内存读写、字节补丁以及 Inline Hook 与 Import Hook
+description: 进程模块查询、特征码扫描、安全内存读写、字节补丁以及核心托管跳板池的 Inline Hook 与 Import Hook
 icon: MemoryStick
 ---
 
@@ -25,8 +25,8 @@ icon: MemoryStick
       type: 'std::uint64_t',
       description: '底层运行时分配的补丁或 Hook 资源唯一标识（0 表示无效句柄）。',
     },
-    makeMemoryError: {
-      type: 'Error makeMemoryError(ErrorCode code, std::string message)',
+    MakeMemoryError: {
+      type: 'Error MakeMemoryError(ErrorCode code, std::string message)',
       description: '构造 ErrorCategory::Memory 类别的 Error 对象。',
       parameters: [
         { name: 'code', description: 'Memory::ErrorCode 枚举值。' },
@@ -48,11 +48,11 @@ icon: MemoryStick
     'ErrorCode::PluginUnavailable': { type: '2', description: '无法获取目标所属插件实例，或该插件正在卸载。' },
     'ErrorCode::InvalidArgument': { type: '3', description: '参数无效（例如空地址、空模块名、空特征码或非法补丁长度）。' },
     'ErrorCode::InvalidHandle': { type: '4', description: '资源句柄为空、已移除，或对未命中的 ScanResult 执行读取。' },
-    'ErrorCode::NoFreeSlots': { type: '5', description: '同一函数签名的静态跳板槽位已满（单签名上限 64 个）。' },
+    'ErrorCode::NoFreeSlots': { type: '5', description: '同一函数签名的跳板槽位已满（单签名上限已提升至 256 个）。' },
     'ErrorCode::ModuleNotFound': { type: '6', description: '当前进程内未找到指定名称的已加载模块。' },
     'ErrorCode::ImportNotFound': { type: '7', description: '目标模块导入表或节区表中未找到请求的符号或节区。' },
     'ErrorCode::MemoryNotReadable': { type: '8', description: '目标虚拟地址区间不可读。' },
-    'ErrorCode::MemoryNotWritable': { type: '9', description: '目标虚拟地址区间不可写且无法临时放开页保护。' },
+    'ErrorCode::MemoryNotWritable': { type: '9', description: '目标虚拟地址区间不可写且无法临时启用写权限。' },
     'ErrorCode::ProtectionFailed': { type: '10', description: '查询或修改虚拟内存页保护属性失败。' },
     'ErrorCode::HookInstallFailed': { type: '11', description: '底层安装 Inline Hook 或 Import Hook 失败。' },
     'ErrorCode::HookRemoveFailed': { type: '12', description: '底层卸载或切换 Hook 状态失败。' },
@@ -64,7 +64,7 @@ icon: MemoryStick
 <StructTable
   name="MemoryProtection"
   kind="enum"
-  summary={"虚拟内存页访问权限位标志枚举（底层类型 std::uint32_t），支持按位或 |、按位与 & 及 hasFlag(value, flag) 判断。"}
+  summary={"虚拟内存页访问权限位标志枚举（底层类型 std::uint32_t，已启用 Utils::EnableBitFlags），支持按位运算符及 HasFlag(value, flag) 判断。"}
   fields={{
     'MemoryProtection::None': { type: '0', description: '无访问权限。' },
     'MemoryProtection::Read': { type: '1 << 0', description: '可读权限。' },
@@ -73,8 +73,8 @@ icon: MemoryStick
     'MemoryProtection::ReadWrite': { type: 'Read | Write', description: '可读写权限。' },
     'MemoryProtection::ReadExec': { type: 'Read | Execute', description: '可读可执行权限。' },
     'MemoryProtection::ReadWriteExec': { type: 'Read | Write | Execute', description: '可读可写可执行权限。' },
-    hasFlag: {
-      type: 'constexpr bool hasFlag(MemoryProtection value, MemoryProtection flag) noexcept',
+    HasFlag: {
+      type: 'constexpr bool HasFlag(MemoryProtection value, MemoryProtection flag) noexcept',
       description: '判断 value 中是否包含 flag 指定的全部权限位（(value & flag) == flag）。',
     },
   }}
@@ -123,16 +123,16 @@ icon: MemoryStick
       ],
       returns: '成功返回 { 起始地址, 字节长度 }。',
     },
-    findModule: {
-      type: 'Expected<Module> findModule(std::string_view moduleName = {})',
+    FindModule: {
+      type: 'Expected<Module> FindModule(std::string_view moduleName = {})',
       description: '在当前进程已加载模块中查找目标模块。\nWindows 按模块名不区分大小写匹配；Linux 与 macOS 按已加载映像路径子串匹配第一个命中项。',
       parameters: [
         { name: 'moduleName', description: '模块文件名（如 "QQNT.dll"、"wrapper.node"）；传空字符串返回宿主主程序模块。' },
       ],
       returns: '成功返回 Module；未找到时返回 ErrorCode::ModuleNotFound。',
     },
-    enumerateModules: {
-      type: 'std::vector<Module> enumerateModules()',
+    EnumerateModules: {
+      type: 'std::vector<Module> EnumerateModules()',
       description: '列出当前进程已加载的全部模块。',
       returns: 'Module 数组。',
     },
@@ -153,19 +153,19 @@ icon: MemoryStick
     },
     'Signature / SignatureView': {
       type: 'class / std::span<const SignatureElement>',
-      description: '持有数据的特征码对象（提供 empty()、size()、elements()、toString()）与不持有所有权的连续只读视图。',
+      description: '持有数据的特征码对象（提供 empty()、size()、elements()、toString() 与隐式 operator SignatureView() 转换）与非拥有只读切片（std::span）。',
     },
-    parseSignature: {
-      type: 'Expected<Signature> parseSignature(std::string_view pattern)',
+    ParseSignature: {
+      type: 'Expected<Signature> ParseSignature(std::string_view pattern)',
       description: '在运行期解析特征码字符串。',
       parameters: [
         { name: 'pattern', description: '空格分隔的特征码文本（如 "48 89 5C 24 ? 57"）。' },
       ],
       returns: '解析成功返回 Signature；格式非法返回 InvalidArgument。',
     },
-    'compileSignature<Pattern>()': {
-      type: 'template <Detail::SignatureString Pattern> consteval std::array<SignatureElement, N> compileSignature()',
-      description: '在编译期解析特征码字符串字面量并生成定长数组，语法错误会在编译期直接报错。',
+    'CompileSignature<Pattern>()': {
+      type: 'template <Utils::FixedString Pattern> consteval std::array<SignatureElement, N> CompileSignature()',
+      description: '基于 Utils::FixedString 在编译期解析特征码字符串字面量并生成定长数组，语法错误会在编译期直接报错。',
     },
     'operator""_sig / operator""_sigv': {
       type: 'inline namespace CloverNT::Memory::literals',
@@ -184,29 +184,29 @@ icon: MemoryStick
     },
     ScanHint: {
       type: 'enum class : std::uint64_t { None = 0, X86_64 = 1 << 0, Pair0 = 1 << 1 }',
-      description: '扫描加速提示位标志（支持 | 与 & 组合）：X86_64 启用 x86-64 代码特征优化，Pair0 启用首字节对快速过滤。',
+      description: '扫描加速提示位标志（已启用 Utils::EnableBitFlags）：X86_64 启用 x86-64 代码特征优化，Pair0 启用首字节对快速过滤。',
     },
     ScanOptions: {
       type: 'struct { ScanAlignment alignment{ScanAlignment::X1}; ScanHint hints{ScanHint::None}; }',
       description: '特征码扫描参数选项。',
     },
-    'findFirst / findAll': {
-      type: 'ScanResult findFirst(module, pattern, ScanOptions options = {}) / std::vector<ScanResult> findAll(module, pattern, ScanOptions options = {})',
-      description: '在目标模块内搜索第一个或全部匹配特征码的地址（共 6 组重载）。',
+    'FindFirst / FindAll': {
+      type: 'ScanResult FindFirst(module, pattern, ScanOptions options = {}) / std::vector<ScanResult> FindAll(module, pattern, ScanOptions options = {})',
+      description: '在目标模块内搜索第一个或全部匹配特征码的地址（Signature 可隐式转换为 SignatureView）。',
       parameters: [
         { name: 'module', description: '模块名称 std::string_view 或已获取的 const Module&。' },
-        { name: 'pattern', description: '特征码文本 std::string_view、const Signature& 或编译期 SignatureView。' },
+        { name: 'pattern', description: '特征码文本 std::string_view、Signature 或编译期 SignatureView。' },
         { name: 'options', description: '对齐步长与扫描优化选项。' },
       ],
-      returns: 'findFirst 返回单个 ScanResult（未命中时 get() == 0）；findAll 返回全部命中的 ScanResult 数组。',
+      returns: 'FindFirst 返回单个 ScanResult（未命中时 get() == 0）；FindAll 返回全部命中的 ScanResult 数组。',
     },
-    'findFirstInSection / findAllInSection': {
-      type: 'ScanResult findFirstInSection(std::string_view moduleName, std::string_view sectionName, signature, ScanOptions options = {}) / std::vector<ScanResult> findAllInSection(...)',
+    'FindFirstInSection / FindAllInSection': {
+      type: 'ScanResult FindFirstInSection(std::string_view moduleName, std::string_view sectionName, SignatureView signature, ScanOptions options = {}) / std::vector<ScanResult> FindAllInSection(...)',
       description: '仅在指定模块的特定节区（如 ".text"）内扫描第一个或全部匹配项。',
       parameters: [
         { name: 'moduleName', description: '目标模块名称。' },
         { name: 'sectionName', description: '目标节区名称。' },
-        { name: 'signature', description: 'const Signature& 或 SignatureView。' },
+        { name: 'signature', description: 'SignatureView（或可隐式转换的 Signature）。' },
         { name: 'options', description: '扫描选项。' },
       ],
       returns: '单个 ScanResult 或全部命中的 ScanResult 数组。',
@@ -238,7 +238,7 @@ icon: MemoryStick
 ```cpp title="编译期特征码扫描与 RIP 相对地址解析"
 using namespace CloverNT::Memory::literals;
 
-auto hit = CloverNT::Memory::findFirst("wrapper.node", "48 8D 0D ? ? ? ? E8"_sigv);
+auto hit = CloverNT::Memory::FindFirst("wrapper.node", "48 8D 0D ? ? ? ? E8"_sigv);
 if (hit) {
     // 解析 lea rcx, [rip + disp32]（操作码 3 字节，disp32 位于偏移 3，本条指令无后续尾字节）
     auto targetGlobal = hit.rel(3);
@@ -249,16 +249,16 @@ if (hit) {
 
 <TypeTable
   type={{
-    'read<T>': {
-      type: 'template <class T> requires std::is_trivially_copyable_v<T> Expected<T> read(Address address)',
+    'Read<T>': {
+      type: 'template <class T> requires std::is_trivially_copyable_v<T> Expected<T> Read(Address address)',
       description: '读取指定虚拟地址处的平凡可拷贝类型数据。',
       parameters: [
         { name: 'address', description: '源虚拟地址。' },
       ],
       returns: '成功返回读取的 T 值；地址不可读返回 MemoryNotReadable。',
     },
-    'write<T>': {
-      type: 'template <class T> requires std::is_trivially_copyable_v<T> Expected<void> write(Address address, const T& value)',
+    'Write<T>': {
+      type: 'template <class T> requires std::is_trivially_copyable_v<T> Expected<void> Write(Address address, const T& value)',
       description: '向指定虚拟地址写入平凡可拷贝类型数据。\n目标内存页不可写时会自动临时修改页保护，写入完成后恢复原保护属性。',
       parameters: [
         { name: 'address', description: '目标虚拟地址。' },
@@ -266,16 +266,16 @@ if (hit) {
       ],
       returns: '成功返回空 Expected<void>。',
     },
-    'readBytes / writeBytes': {
-      type: 'Expected<std::vector<std::uint8_t>> readBytes(Address address, std::size_t size) / Expected<void> writeBytes(Address address, std::span<const std::uint8_t> bytes)',
+    'ReadBytes / WriteBytes': {
+      type: 'Expected<std::vector<std::uint8_t>> ReadBytes(Address address, std::size_t size) / Expected<void> WriteBytes(Address address, std::span<const std::uint8_t> bytes)',
       description: '按字节数组读取或写入连续内存区域。',
     },
-    'readMemory / writeMemory': {
-      type: 'Expected<void> readMemory(void* dest, Address source, std::size_t size) / Expected<void> writeMemory(Address dest, const void* source, std::size_t size)',
-      description: '底层缓冲区内存复制读写。\nwriteMemory 会自动处理只读代码页的临时权限修改、写入与指令缓存刷新。',
+    'ReadMemory / WriteMemory': {
+      type: 'Expected<void> ReadMemory(void* dest, Address source, std::size_t size) / Expected<void> WriteMemory(Address dest, const void* source, std::size_t size)',
+      description: '底层缓冲区内存复制读写。\nWriteMemory 会自动处理只读代码页的临时权限修改、写入与指令缓存刷新。',
     },
-    setProtection: {
-      type: 'Expected<MemoryProtection> setProtection(Address address, std::size_t size, MemoryProtection protection)',
+    SetProtection: {
+      type: 'Expected<MemoryProtection> SetProtection(Address address, std::size_t size, MemoryProtection protection)',
       description: '修改指定虚拟地址区间的内存页保护权限，并返回修改前的旧权限。',
       parameters: [
         { name: 'address', description: '起始虚拟地址。' },
@@ -284,20 +284,20 @@ if (hit) {
       ],
       returns: '修改前的 MemoryProtection；失败返回 ProtectionFailed。',
     },
-    setProtectionRaw: {
-      type: 'Expected<void> setProtectionRaw(Address address, std::size_t size, MemoryProtection protection)',
+    SetProtectionRaw: {
+      type: 'Expected<void> SetProtectionRaw(Address address, std::size_t size, MemoryProtection protection)',
       description: '直接设置指定内存区间的页保护权限，不查询原有权限。',
     },
-    queryProtection: {
-      type: 'Expected<MemoryProtection> queryProtection(Address address)',
+    QueryProtection: {
+      type: 'Expected<MemoryProtection> QueryProtection(Address address)',
       description: '查询指定虚拟地址所在内存页当前的保护权限。',
       parameters: [
         { name: 'address', description: '待查询虚拟地址。' },
       ],
       returns: '当前页的 MemoryProtection。',
     },
-    'isReadable / isWritable': {
-      type: 'bool isReadable(Address address, std::size_t size = 1) / bool isWritable(Address address, std::size_t size = 1)',
+    'IsReadable / IsWritable': {
+      type: 'bool IsReadable(Address address, std::size_t size = 1) / bool IsWritable(Address address, std::size_t size = 1)',
       description: '检查调用时刻指定地址区间是否可读或可写。',
     },
   }}
@@ -313,8 +313,8 @@ if (hit) {
       type: 'struct { std::weak_ptr<Plugin::Plugin> owner; }',
       description: '资源所属插件配置。owner 为空时默认取 PluginManager::currentPlugin()。',
     },
-    createPatch: {
-      type: 'Expected<PatchHandle> createPatch(Address address, std::vector<std::uint8_t> bytes, const ResourceOptions& options = {})',
+    CreatePatch: {
+      type: 'Expected<PatchHandle> CreatePatch(Address address, std::vector<std::uint8_t> bytes, const ResourceOptions& options = {})',
       description: '备份目标地址处的原始字节，并立即写入新字节序列 bytes。',
       parameters: [
         { name: 'address', description: '补丁目标虚拟地址。' },
@@ -323,8 +323,8 @@ if (hit) {
       ],
       returns: '成功返回已生效的 PatchHandle。',
     },
-    createNopPatch: {
-      type: 'Expected<PatchHandle> createNopPatch(Address address, std::size_t size, const ResourceOptions& options = {})',
+    CreateNopPatch: {
+      type: 'Expected<PatchHandle> CreateNopPatch(Address address, std::size_t size, const ResourceOptions& options = {})',
       description: '将目标地址起共 size 字节替换为当前架构对应的 NOP 空指令序列并立即生效。',
       parameters: [
         { name: 'address', description: '补丁目标虚拟地址。' },
@@ -348,7 +348,7 @@ if (hit) {
 
 以下接口均位于 `CloverNT::Memory::Hook` 命名空间。
 
-每种函数签名最多支持同时安装 `64` 个带状态的跳板槽位，超出上限时返回 `ErrorCode::NoFreeSlots`。
+每个 Hook 由 CloverCore 内置可执行跳板池（`HookTrampolinePool`）管理入口跳板。卸载时先原子重定向跳板至原函数，再等待在途调用退出（Quiesce），避免插件热卸载后跳板落入已释放 DLL 内存引发崩溃。单函数签名无锁 `SlotPool` 容量为 `256` 个槽位。
 
 ### 选项、原函数调用器与 RAII 句柄
 
@@ -356,7 +356,7 @@ if (hit) {
   type={{
     'Hook::Options': {
       type: 'struct { std::weak_ptr<Plugin::Plugin> owner; int priority{}; }',
-      description: 'Hook 安装选项。\nowner 为空时默认取 PluginManager::currentPlugin()；priority 决定同一目标函数上多个 Hook 的执行先后顺序，数值越小越先执行，相同优先级按安装顺序执行（默认为 0）。',
+      description: 'Hook 安装选项。\nowner 为空时默认取 PluginManager::currentPlugin()（后台线程请显式传入 plugin 指针）；priority 决定同一目标函数上多个 Hook 的执行先后顺序，数值越小越先执行，相同优先级按安装顺序执行（默认为 0）。',
     },
     'OriginalFunction<Sig>': {
       type: 'template <Detail::FunctionSignature Sig> class OriginalFunction',
@@ -364,15 +364,15 @@ if (hit) {
     },
     'Hook::Handle': {
       type: 'class',
-      description: '通用移动语义 RAII Hook 句柄。\n提供 id()、operator bool()、isEnabled()、enable()、disable()（临时禁用但保留登记，重新 enable 时排在同优先级末尾）与 remove()（永久卸载并等待其他线程正在执行的 Detour 返回，析构时自动调用）。',
+      description: '通用移动语义 RAII Hook 句柄。\n提供 id()、operator bool()、isEnabled()、enable()、disable()（临时禁用但保留登记，重新 enable 时排在同优先级末尾）与 remove()（先重定向核心中继并等待其他线程正在执行的 Detour 安全返回，析构时自动调用）。',
     },
     'InlineHandle<Sig>': {
       type: 'template <Detail::FunctionSignature Sig> class InlineHandle',
-      description: '强类型 Inline Hook 句柄。\n包含 Handle 的全部控制方法，并额外提供 FnPtr original() const noexcept 用于读取链中下一跳的函数指针。',
+      description: '带函数签名的 Inline Hook 句柄。\n包含 Handle 的全部控制方法，并提供 FnPtr original() const noexcept 读取调用链下一跳的函数指针。',
     },
     'ImportHandle<Sig>': {
       type: 'template <Detail::FunctionSignature Sig> class ImportHandle',
-      description: '强类型 Import Hook 句柄，提供 id()、operator bool()、isEnabled()、enable()、disable() 与 remove()。',
+      description: '带函数签名的 Import Hook 句柄，提供 id()、operator bool()、isEnabled()、enable()、disable() 与 remove()。',
     },
   }}
 />
@@ -383,8 +383,8 @@ Detour 可以是普通函数、函数对象或带捕获状态的 Lambda，调用
 
 <TypeTable
   type={{
-    'Inline::create<Sig>(target, detour, options)': {
-      type: 'template <Detail::FunctionSignature Sig, typename Detour> Expected<InlineHandle<Sig>> create(Address target, Detour&& detour, Options options = {})',
+    'Inline::Create<Sig>(target, detour, options)': {
+      type: 'template <Detail::FunctionSignature Sig, typename Detour> Expected<InlineHandle<Sig>> Create(Address target, Detour&& detour, Options options = {})',
       description: '按显式自由函数签名 Sig 在目标虚拟地址安装 Inline Hook。',
       parameters: [
         { name: 'target', description: '目标函数的入口虚拟地址（传 0 返回 InvalidArgument）。' },
@@ -393,8 +393,8 @@ Detour 可以是普通函数、函数对象或带捕获状态的 Lambda，调用
       ],
       returns: '成功返回已启用的 InlineHandle<Sig>。',
     },
-    'Inline::create(fn, detour, options)': {
-      type: 'template <Detail::FreeFunctionPointer Fn, typename Detour> Expected<InlineHandle<DeducedSig>> create(Fn fn, Detour&& detour, Options options = {})',
+    'Inline::Create(fn, detour, options)': {
+      type: 'template <Detail::FreeFunctionPointer Fn, typename Detour> Expected<InlineHandle<DeducedSig>> Create(Fn fn, Detour&& detour, Options options = {})',
       description: '直接从目标自由函数指针 fn 自动推导函数签名并安装 Inline Hook。',
       parameters: [
         { name: 'fn', description: '目标自由函数指针。' },
@@ -403,8 +403,8 @@ Detour 可以是普通函数、函数对象或带捕获状态的 Lambda，调用
       ],
       returns: '成功返回 InlineHandle。',
     },
-    'Inline::create(target, detour, options) (自动推导签名)': {
-      type: 'template <typename Detour> requires Detail::AutoDeducibleDetour<Detour> Expected<InlineHandle<DetourSig>> create(Address target, Detour&& detour, Options options = {})',
+    'Inline::Create(target, detour, options) (自动推导签名)': {
+      type: 'template <typename Detour> requires Detail::AutoDeducibleDetour<Detour> Expected<InlineHandle<DetourSig>> Create(Address target, Detour&& detour, Options options = {})',
       description: '从 detour 的调用运算符自动推导目标函数签名。\n如果第一个参数使用泛型 auto&，Lambda 需要显式写出返回类型 -> R 以及其余参数的具体类型。',
       parameters: [
         { name: 'target', description: '目标函数虚拟地址。' },
@@ -413,8 +413,8 @@ Detour 可以是普通函数、函数对象或带捕获状态的 Lambda，调用
       ],
       returns: '成功返回 InlineHandle。',
     },
-    'Inline::createMember<MemFn>(detour, options)': {
-      type: 'template <auto MemFn, typename Detour> Expected<InlineHandle<R(C*, Args...)>> createMember(Detour&& detour, Options options = {})',
+    'Inline::CreateMember<MemFn>(detour, options)': {
+      type: 'template <auto MemFn, typename Detour> Expected<InlineHandle<R(C*, Args...)>> CreateMember(Detour&& detour, Options options = {})',
       description: '取出非虚成员函数指针 MemFn 的代码地址，并转换为带 C*（或 const C*）this 参数的自由函数签名安装 Inline Hook。\n传入虚函数指针时无法直接取到入口地址，会因为地址为 0 返回 InvalidArgument。',
       parameters: [
         { name: 'detour', description: '签名为 R(OriginalFunction<R(C*, Args...)>&, C*, Args...) 的可调用对象。' },
@@ -422,8 +422,8 @@ Detour 可以是普通函数、函数对象或带捕获状态的 Lambda，调用
       ],
       returns: '成功返回 InlineHandle。',
     },
-    'Inline::createMember<MemFn>(target, detour, options)': {
-      type: 'template <auto MemFn, typename Detour> Expected<InlineHandle<R(C*, Args...)>> createMember(Address target, Detour&& detour, Options options = {})',
+    'Inline::CreateMember<MemFn>(target, detour, options)': {
+      type: 'template <auto MemFn, typename Detour> Expected<InlineHandle<R(C*, Args...)>> CreateMember(Address target, Detour&& detour, Options options = {})',
       description: '根据成员函数指针 MemFn 的类型推导带 C* this 的签名，并在显式传入的虚拟地址 target（例如从虚表读出的函数地址）处安装 Inline Hook。',
       parameters: [
         { name: 'target', description: '显式传入的成员函数入口虚拟地址。' },
@@ -438,15 +438,15 @@ Detour 可以是普通函数、函数对象或带捕获状态的 Lambda，调用
 <Callout type="warn">
   在 Windows x64 MSVC 调用约定下，当成员函数按值返回大小不为 1、2、4 或 8 字节（或非平凡）的结构体时，隐藏返回缓冲区指针（`sret`）放在 `RDX`，而 `this` 放在 `RCX`，与普通自由函数的寄存器顺序不一致。
 
-  `createMember` 会在编译期通过 `static_assert` 拦截这类返回类型；遇到这种情况请改用 `Inline::create<R*(C*, R*, Args...)>` 显式声明这两个隐式指针参数。
+  `CreateMember` 会在编译期通过 `static_assert` 拦截这类返回类型；遇到这种情况请改用 `Inline::Create<R*(C*, R*, Args...)>` 显式声明这两个隐式指针参数。
 </Callout>
 
 ### Import Hook（`Hook::Import`）
 
 <TypeTable
   type={{
-    'Import::create<Sig>': {
-      type: 'template <Detail::FunctionSignature Sig, typename Detour> Expected<ImportHandle<Sig>> create(std::string_view moduleName, std::string_view importModule, std::string_view functionName, Detour&& detour, Options options = {})',
+    'Import::Create<Sig>': {
+      type: 'template <Detail::FunctionSignature Sig, typename Detour> Expected<ImportHandle<Sig>> Create(std::string_view moduleName, std::string_view importModule, std::string_view functionName, Detour&& detour, Options options = {})',
       description: '改写目标模块导入表（Windows PE IAT、Linux ELF GOT 或 macOS Mach-O 外部符号指针表）中的指定外部函数项，支持多个插件按 priority 组成调用链。',
       parameters: [
         { name: 'moduleName', description: '要改写导入表的目标模块名（传空字符串表示宿主主程序模块）。' },
@@ -462,7 +462,7 @@ Detour 可以是普通函数、函数对象或带捕获状态的 Lambda，调用
 
 ```cpp title="带状态捕获的 Inline Hook 示例"
 int callCount = 0;
-auto hook = CloverNT::Memory::Hook::Inline::create<int(int, int)>(
+auto hook = CloverNT::Memory::Hook::Inline::Create<int(int, int)>(
     targetAddr,
     [&callCount](auto& original, int a, int b) -> int {
         ++callCount;

@@ -1,10 +1,10 @@
 ---
 title: 消息收发与转发
-description: MsgService 消息发送、撤回、历史查询、草稿、合并转发与会话互动接口
+description: MessageService 消息发送、撤回、历史查询、草稿、合并转发与会话互动接口
 icon: MessageSquare
 ---
 
-`MsgService`（`nt().msg()` / `nt.msg`）负责私聊、群聊与临时会话的消息发送、撤回与本地删除、单条与历史消息查询以及草稿管理。
+`MessageService`（`CloverNT::Nt::Client().message()` / `nt.message`，原名 `MsgService` / `nt.msg`）负责私聊、群聊与临时会话的消息发送、撤回与本地删除、单条与历史消息查询以及草稿管理。
 
 它同时提供合并转发与长消息、表情回应、已读标记、戳一戳、输入状态、语音转文字与网页链接预览接口。
 
@@ -14,16 +14,16 @@ icon: MessageSquare
   <Tab value="C++">
 
 ```cpp
-#include <CloverNT/API/Nt/Services/MsgAndMediaService.hpp>
-#include <CloverNT/API/Nt/Types/MessageTypes.hpp>
-#include <CloverNT/API/Nt/MessageBuilder.hpp>
+#include <CloverNT/Nt/Services/MessageService.hpp>
+#include <CloverNT/Nt/Types/MessageTypes.hpp>
+#include <CloverNT/Nt/MessageBuilder.hpp>
 ```
 
   </Tab>
   <Tab value="JavaScript / TypeScript">
 
 ```ts
-import { msg } from 'clover:nt';
+import { message } from 'clover:nt';
 import { Peers, seg } from '@clovernt/sdk';
 import type { EmojiLikeUserInfo, UrlPreviewInfo } from '@clovernt/sdk';
 ```

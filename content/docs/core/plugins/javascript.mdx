@@ -18,7 +18,7 @@ JavaScript 插件不提供原生函数 Hook 或裸内存操作接口；如果需
 
 CloverCore 在主进程、preload 与渲染进程三个执行阶段均原生支持 **ES Module（ESM）** 与 **CommonJS（CJS）**，并在运行时直接解析 `@clovernt/sdk` 与 `clover:*` 内建模块：
 
-- **免打包直接运行**：纯 JS 插件不需要打包器或本地 `node_modules`，只需一份 `clover.json` 与 `.js` 或 `.mjs` 文件即可加载并支持热重载。
+- **无需打包直接运行**：纯 JS 插件无需构建工具或本地 `node_modules`，放置 `clover.json` 与 `.js` 或 `.mjs` 文件即可加载并支持热重载。
 - **TypeScript 工程化开发**：可基于 [JsPluginTemplate](https://github.com/CloverNT/JsPluginTemplate) 模板起步，从 [clovernt-sdk](https://github.com/CloverNT/clovernt-sdk) 安装完整类型声明，按需编译输出原生 ESM 或将第三方 npm 依赖打包进单文件。
 
 ## 三个执行入口
@@ -44,11 +44,11 @@ CloverCore 在主进程、preload 与渲染进程三个执行阶段均原生支�
     },
     preloadEntry: {
       type: 'preload（隔离上下文）',
-      description: '由主进程内建模块编译器按需编译插件的 ESM 或 CJS 模块图（含相对导入、.json、循环依赖绑定、import.meta、顶层 await、异步动态 import()、@clovernt/sdk 与 clover:*），在受信 QQ 页面（app://.）的 preload 环境中执行。\n允许导入沙箱内置模块（electron、events、timers、url、util 及其 node: 前缀）。',
+      description: '由主进程内建模块编译器按需编译插件的 ESM 或 CJS 模块图（带基于 mtime 与文件大小的编译缓存，插件卸载或重载时自动失效；支持相对导入、.json、循环依赖绑定、import.meta、顶层 await、异步动态 import()、@clovernt/sdk 与 clover:*），在受信 QQ 页面（app://.）的 preload 环境中执行。\n允许导入沙箱内置模块（electron、events、timers、url、util 及其 node: 前缀）。',
     },
     rendererEntry: {
-      type: '渲染进程顶层页面（主世界）',
-      description: '仅在受信 QQ 顶层页面（app://. 的 top frame）主世界中执行。\nESM 模块通过特权协议 clover://plugin/<插件名>/@v<epoch>/... 原生 import() 加载（自动配置 @clovernt/sdk、clover:core、clover:renderer 的 Import Map，支持多文件相对导入）；CJS 或传统脚本则包裹在 IIFE 中执行。',
+      type: '渲染进程顶层页面（Main World）',
+      description: '仅在受信 QQ 顶层页面（app://. 的 top frame）的页面主上下文（Main World）中执行。\nESM 模块通过自定义协议 clover://plugin/<插件名>/@v<epoch>/... 原生 import() 加载（自动配置 @clovernt/sdk、clover:core、clover:renderer 的 Import Map，支持多文件相对导入）；CJS 或传统脚本包裹在 IIFE 中执行。',
     },
   }}
 />
@@ -65,7 +65,7 @@ CloverCore 在主进程、preload 与渲染进程三个执行阶段均原生支�
 ### 加载时序与无刷新热更新
 
 - **主进程加载时序**：桌面模式下，JS 插件在 QQ 主进程首次加载 `electron` 模块后开始加载，时序比 `native` 插件略晚。此时 `electron.app` 未必已经就绪（运行时热加载时则可能已就绪），需要在应用就绪后执行逻辑时请调用 `ctx.electron.app.whenReady()`。
-- **渲染进程加载时序**：页面加载时先按插件管理器的依赖拓扑顺序依次执行各插件的 `preloadEntry`，再注入并等待主世界的 `window.clovernt` 引导环境与 Import Map 就绪，随后执行 CloverNT 自身的界面脚本，最后按相同的拓扑顺序依次 `await` 加载各插件的 `rendererEntry`。单个入口抛错只会记录一条错误日志，不影响后续插件。
+- **渲染进程加载时序**：页面加载时先按插件管理器的依赖拓扑顺序执行各插件的 `preloadEntry`，再注入并等待页面主上下文（Main World）的 `window.clovernt` 与 Import Map 就绪，随后执行 CloverNT 界面脚本，最后按拓扑顺序依次 `await` 加载各插件的 `rendererEntry`。单个入口抛错仅记录错误日志，不影响后续插件。
 - **无刷新渲染层热更新**：对仅声明了 `rendererEntry`（未声明 `preloadEntry`）的插件执行热加载、热卸载或热重载时，框架会通知所有已打开窗口按逆序执行清理函数，自动撤销该入口注册的 `page` / `dom` / `webpack` / `stores` / `vue` / `chat` 钩子与自定义设置页，再以新的 `@v<epoch>` 地址重新加载，无需刷新整个窗口。包含 `preloadEntry` 的插件在卸载或重载时，主进程会先通知各顶层窗口执行 `preloadEntry` 注册的清理回调，随后刷新窗口以加载更新后的 preload 脚本。
 
 ## 页面来源与安全边界
@@ -76,7 +76,7 @@ CloverNT 只信任 QQ 自身的页面（即来源为 `app://.` 的页面）；�
   type={{
     'QQ 自身的页面': {
       type: 'origin === "app://."',
-      description: 'preload 环境中暴露基础 clovernt 对象并执行插件 preloadEntry；顶层 frame（process.isMainFrame）的主世界中暴露完整的 window.clovernt（即 cloverntRenderer）并执行 rendererEntry，可访问 CloverNT 公开 IPC 通道。',
+      description: 'preload 环境中暴露基础 clovernt 对象并执行插件 preloadEntry；顶层 frame（process.isMainFrame）的页面主上下文（Main World）中暴露完整的 window.clovernt（即 cloverntRenderer）并执行 rendererEntry，可访问 CloverNT 公开 IPC 通道。',
     },
     '其他来源页面': {
       type: '其他 origin',
@@ -85,7 +85,7 @@ CloverNT 只信任 QQ 自身的页面（即来源为 `app://.` 的页面）；�
   }}
 />
 
-插件通过 `ctx.ipcMain` 自行注册的自定义 IPC 通道不会自动校验调用方来源。如果自定义通道只允许 QQ 自身页面调用，请在处理器中检查 `event.senderFrame?.origin`：
+插件通过 `ctx.ipcMain` 注册的自定义 IPC 通道不会自动校验调用方来源。仅允许 QQ 自身页面调用时，在处理器中检查 `event.senderFrame?.origin`：
 
 ```ts title="src/main.ts"
 ctx.ipcMain.handle('demo:ping', (event) => {
@@ -98,7 +98,7 @@ ctx.ipcMain.handle('demo:ping', (event) => {
 
 ## 入口导出约定
 
-推荐使用 ESM 默认导出，并按入口所在执行环境分别使用 `@clovernt/sdk` 的 `definePlugin`（主进程 `entry`）、`definePreload` 或 `definePreloadPlugin`（预加载 `preloadEntry`，也可从 `@clovernt/sdk/preload` 导入）与 `defineRendererPlugin`（渲染层 `rendererEntry`）辅助函数包裹（运行时均为恒等函数，用于让 TypeScript 精确推断对应环境的 `ctx` 与清理返回值类型）：
+推荐使用 ESM 默认导出，并按入口所在执行环境分别使用 `@clovernt/sdk` 的 `definePlugin`（主进程 `entry`）、`definePreloadPlugin`（预加载 `preloadEntry`）与 `defineRendererPlugin`（渲染层 `rendererEntry`）辅助函数包裹（运行时均为恒等函数，用于让 TypeScript 精确推断对应环境的 `ctx` 与清理返回值类型）：
 
 ```ts title="main.js"
 import { definePlugin } from '@clovernt/sdk';
@@ -145,18 +145,18 @@ export default definePlugin({
 - 主进程与 `preloadEntry` 的 ESM 模块均支持顶层 `await`（主进程顶层同步抛错或顶层 `await` Promise 拒绝会直接判定为加载失败并回滚资源；`preloadEntry` 模块图中若存在顶层 `await` 循环依赖，或由 CommonJS 模块通过 `require()` 同步导入含顶层 `await` 的模块，会在编译阶段直接报错）。
 - 如果异步函数式入口（或 `preloadEntry` 的异步 `onLoad`）返回的 Promise 在插件已被提前卸载后才解析出清理函数，框架会在 Promise 完成时立即执行该清理函数。
 - 在 `preloadEntry` 中，入口函数收到的 `ctx` 为 `CloverPreloadContext`（继承 `PreloadCloverApi` 的 `bridge`、`log`、`invoke`、`send`、`on`，并附带 `name` 与 `logger`，也可直接导入 `clover:preload`）；可通过函数式入口返回清理函数（`PreloadCleanup` 或 `Promise<PreloadCleanup>`），或在对象式导出中定义 `onUnload` 注册卸载回调。
-- 在 ESM 模式的 `rendererEntry` 中，入口函数收到的 `ctx` 类型为 `CloverRendererContext`（在 `window.clovernt` / `cloverntRenderer` 基础上额外附带当前插件的 `name`、`logger` 与 `onUnload`），模块执行期间通过 `clover:renderer`（或入参 `ctx`）注册的路由监听、DOM 观察器、注入样式、Webpack / Store / Vue / 聊天钩子以及 `ui.registerSettingsPage` 设置页都会自动记在当前插件名下，并在卸载或热重载时自动移除。
+- 在 ESM 模式的 `rendererEntry` 中，入口函数收到的 `ctx` 类型为 `CloverRendererContext`（在 `window.clovernt` / `cloverntRenderer` 基础上附带当前插件的 `name`、`logger` 与 `onUnload`）。模块执行期间通过 `clover:renderer`（或入参 `ctx`）注册的路由监听、DOM 观察器、注入样式、Webpack / Store / Vue / 聊天钩子以及 `ui.registerSettingsPage` 设置页均归属于当前插件，在卸载或热重载时自动移除。
 
 ## `ctx` 上下文内容
 
 主进程入口收到的 `ctx`（类型为 `CloverContext`）包含以下接口，通过 `ctx` 注册的资源在插件卸载时都会按注册的相反顺序自动清理：
 
 - **身份与运行环境**：`name`、`version`、`loaderVersion`、`qqVersion`、`coreDir`、`pluginsDir`、`configDir`、`dataDir`、`env`（含 `mode` 与 `hasUI`）、`plugins`
-- **业务与存储**：`nt`（QQNT 业务客户端）、`config(defaults?)`（JSON 配置对象）、`storage`（键值持久化存储）、`onReady(fn)`
+- **业务与存储**：`nt`（QQNT 业务客户端，共 24 个子服务）、`config(defaults?)`（JSON 配置对象）、`storage`（默认 SQLite WAL 持久化键值与文档集合存储，可在清单中切换 JSON 后端）、`sqlite(filename?)`（插件专属原生 SQLite 数据库）、`onReady(fn)`
 - **跨语言通信与事件**：`events`（事件总线）、`bridge`（跨语言 RPC、有界数据流与共享内存）、`packet`（底层 SSO 网络包）
 - **桌面端 IPC 拦截与窗口生命周期**：`ipc`（QQNT 业务 IPC 请求与下行推送拦截）、`windows`（窗口列表、刷新、创建前参数修改与创建追踪）
 - **日志与定时器**：`logger`、随插件卸载自动清除的 `setTimeout` 与 `setInterval`
-- **Electron 托管接口（桌面模式）**：`electron`、`app.on`、`ipcMain.on` 与 `handle`、支持多插件串联的 `onHeadersReceived`
+- **Electron 集成接口（桌面模式）**：`electron`、`app.on`、`ipcMain.on` 与 `handle`、支持多插件串联的 `onHeadersReceived`
 - **卸载回调**：`onUnload`
 
 完整字段与方法说明见[插件上下文](/docs/js-api/context)。
@@ -167,9 +167,9 @@ export default definePlugin({
 
 ```ts title="按需导入内建模块"
 import { definePlugin } from '@clovernt/sdk';
-import { msg, group } from 'clover:nt';
+import { message, group } from 'clover:nt';
 import { on } from 'clover:events';
-import { config, storage } from 'clover:storage';
+import { config, storage, sqlite } from 'clover:storage';
 ```
 
 完整的 `clover:*` 模块列表见 [JavaScript SDK 总览](/docs/js-api)。
@@ -205,28 +205,26 @@ import { config, storage } from 'clover:storage';
   `node_modules/@clovernt/sdk/package.json` 中的 `cloverCore.version` 记录了生成该 SDK 的 CloverCore 版本（对应运行时的 `ctx.version`）。
 </Callout>
 
-SDK 包内的所有 ESM 模块均标记为无副作用，既支持免打包直接运行，也支持使用 `tsup`、`esbuild` 或 `Rollup` 打包并按需 Tree-shaking：
+SDK 包采用扁平目录结构（无多余嵌套子目录），既支持直接运行，也支持使用 `tsup`、`esbuild` 或 `Rollup` 打包并进行 Tree-shaking：
 
 <Files>
   <Folder name="node_modules/@clovernt/sdk" defaultOpen>
     <File name="clovernt.gen.d.ts" />
-    <Folder name="sdk" defaultOpen>
-      <File name="index.js / index.d.ts" />
-      <File name="nt.js / nt.d.ts" />
-      <File name="msg.js / msg.d.ts" />
-      <File name="events.js / events.d.ts" />
-      <File name="plugin.js / plugin.d.ts" />
-      <File name="preload.js / preload.d.ts" />
-      <File name="runtime.js / runtime.d.ts" />
-      <File name="manifest.js / manifest.d.ts" />
-      <Folder name="builtins">
-        <File name="ambient.d.ts" />
-        <File name="core.js / nt.js / events.js / bridge.js / packet.js / storage.js / preload.js / renderer.js" />
-        <File name="electron-headless.js" />
-      </Folder>
+    <File name="index.js / index.d.ts" />
+    <File name="nt.js / nt.d.ts" />
+    <File name="msg.js / msg.d.ts" />
+    <File name="events.js / events.d.ts" />
+    <File name="plugin.js / plugin.d.ts" />
+    <File name="runtime.js / runtime.d.ts" />
+    <File name="loader.js / loader.d.ts" />
+    <File name="manifest.js / manifest.d.ts" />
+    <Folder name="builtins">
+      <File name="ambient.d.ts" />
+      <File name="core.js / nt.js / events.js / bridge.js / packet.js / storage.js / preload.js / renderer.js" />
     </Folder>
     <Folder name="shared">
       <File name="wire.js / wire.d.ts" />
+      <File name="errors.js / errors.d.ts" />
       <File name="hooks.d.ts / log.d.ts / public.d.ts / settings.d.ts" />
     </Folder>
     <File name="package.json" />
@@ -236,7 +234,7 @@ SDK 包内的所有 ESM 模块均标记为无副作用，既支持免打包直�
 </Files>
 
 <Callout type="info">
-  如果插件引用了第三方 npm 库，由于插件部署目录通常不携带 `node_modules`，建议用打包器将第三方库打包进输出文件，同时将 `@clovernt/sdk` 与 `clover:*` 设为 `external`。
+  插件引用第三方 npm 库时，由于部署目录通常不携带 `node_modules`，使用构建工具将第三方库打包进输出文件，同时将 `@clovernt/sdk` 与 `clover:*` 设为 `external`。
 </Callout>
 
 ## 完整示例

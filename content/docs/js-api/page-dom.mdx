@@ -1,12 +1,12 @@
 ---
 title: 页面路由与 DOM
-description: 渲染进程页面身份识别、空白预热窗口跳过（page）与共享 DOM 观测、作用域样式注入（dom）
+description: 渲染进程页面类别识别、等待离开 /blank 空白窗口（page）与共享 DOM 观测、作用域样式注入（dom）
 icon: Eye
 ---
 
-QQNT 客户端为了加快打开新窗口的速度，会在后台预先创建路由为 `/blank` 的空白预热窗口，等用户点击聊天或设置时再通过前端路由跳转到真实业务页面。
+QQNT 客户端会在后台预先创建路由为 `/blank` 的空白窗口，并在打开聊天或设置时通过前端路由切换至目标页面。
 
-如果在 `rendererEntry` 顶层立即查询 DOM 或无差别注入全局样式，往往会在 `/blank` 阶段拿不到节点，或者把仅属于聊天窗口的样式污染到设置窗口和登录窗口。
+在 `rendererEntry` 顶层直接查询 DOM 或无条件注入全局样式，可能在 `/blank` 阶段无法获取目标节点，或使聊天样式影响到设置与登录窗口。
 
 CloverCore 在渲染进程提供 `page`（`cloverntRenderer.page`）与 `dom`（`cloverntRenderer.dom`），统一封装窗口分类识别、路由生命周期、共享 `MutationObserver` 调度与按窗口/路由自动启停的 CSS 注入。
 
@@ -43,7 +43,7 @@ import type {
     },
     'whenReady()': {
       type: '() => Promise<CloverPageInfo>',
-      description: '等待文档 DOM 就绪且当前窗口脱离 "/blank" 空白预热池、进入真实业务路由后再解析。\n如果当前页面已经就绪且不在 "/blank" 路由，会立即解析返回。',
+      description: '等待文档 DOM 就绪且当前窗口离开 "/blank" 空白窗口、进入业务路由后解析。\n当前页面已就绪且不在 "/blank" 路由时立即解析。',
       returns: '解析为首个就绪业务页面 CloverPageInfo 的 Promise。',
     },
     'onRouteChange(listener, options?)': {
@@ -88,13 +88,13 @@ import type {
 
 通过 `dom`（来自 `clover:renderer`）或 `cloverntRenderer.dom` 访问。
 
-多个插件调用 `dom.observe` 时，框架在同一个根节点（如 `document.documentElement`）上只维护**单个共享 `MutationObserver`** 并在动画帧/微任务批次内合并选择器匹配，避免十几个插件各自挂载全局子树观察器导致滚动聊天列表卡顿。
+多个插件调用 `dom.observe` 时，框架在同一根节点（如 `document.documentElement`）上共享按需创建的单个 `MutationObserver`（存在活跃规则时创建，规则清空时断开），并在微任务批次内合并选择器匹配，避免多插件重复挂载全局子树观察器导致列表滚动卡顿。
 
 <TypeTable
   type={{
     'observe(selector, onEnter, options?)': {
       type: '(selector: string, onEnter: (el: HTMLElement) => Cleanup | void, options?: CloverDomObserveOptions) => Cleanup',
-      description: '持续追踪匹配 CSS 选择器 selector 的元素挂载与卸载。\n同一个 DOM 节点在存活期间只会触发一次 onEnter；若 onEnter 返回了清理函数 Cleanup，当该节点从 DOM 树移除或观察器被销毁时会自动执行该清理函数。',
+      description: '持续追踪匹配 CSS 选择器 selector 的元素挂载与移除。\n同一 DOM 节点在挂载期间仅触发一次 onEnter；若 onEnter 返回 Cleanup，当该节点从 DOM 树移除或观察器销毁时自动执行。',
       parameters: [
         { name: 'selector', description: '标准 CSS 选择器字符串。' },
         { name: 'onEnter', description: '匹配元素插入 DOM（或初始扫描命中）时执行的回调，可选返回绑定该元素的卸载 Cleanup。' },
@@ -104,7 +104,7 @@ import type {
     },
     'injectStyle(css, options?)': {
       type: '(css: string, options?: CloverStyleOptions) => CloverStyleHandle',
-      description: '向文档 <head> 注入受管样式表，并支持按窗口类别（kinds）和前端路由（routes）自动启停。\n当窗口导航到不匹配的路由或窗口类别时，框架会自动将 <style> 设为 media="not all" 使其失效，进入匹配路由时立即恢复生效，无需手动增删节点。',
+      description: '向文档 <head> 注入样式表，支持按窗口类别（kinds）和前端路由（routes）自动启停。\n窗口导航到不匹配的路由或窗口类别时，框架将 <style> 设为 media="not all" 使其失效；进入匹配路由时立即恢复。',
       parameters: [
         { name: 'css', description: 'CSS 样式文本。' },
         { name: 'options', description: '可选的固定元素 id、目标窗口类别过滤 kinds 与路由过滤 routes。' },
@@ -143,7 +143,7 @@ import type {
   fields={{
     id: {
       type: 'string | undefined',
-      description: '指定 <style> 元素的 id 属性；同一窗口内已存在相同 id 的受管样式时会原地复用更新。',
+      description: '指定 <style> 元素的 id 属性；同一窗口内存在相同 id 的样式时直接复用并更新内容。',
     },
     kinds: {
       type: 'CloverWindowKind | readonly CloverWindowKind[] | undefined',
@@ -164,7 +164,7 @@ import type {
     },
     'CloverStyleHandle.update(nextCss)': {
       type: '(nextCss: string) => void',
-      description: '在不销毁重建 <style> 节点的前提下原地热更新样式内容（适合跟随插件设置实时调整 CSS 变量或规则）。',
+      description: '在不销毁重建 <style> 节点的前提下直接更新样式内容（适合跟随插件设置实时调整 CSS 变量或规则）。',
       parameters: [
         { name: 'nextCss', description: '新的完整 CSS 文本。' },
       ],
@@ -195,7 +195,7 @@ export default async function onLoad() {
         },
     );
 
-    // 2. 等待窗口跳过 /blank 预热路由
+    // 2. 等待窗口离开 /blank 空白路由
     const info = await page.whenReady();
     if (info.kind !== 'main' && info.kind !== 'chat') {
         return () => bubbleStyle();

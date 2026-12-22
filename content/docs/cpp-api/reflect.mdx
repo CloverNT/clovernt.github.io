@@ -1,6 +1,6 @@
 ---
 title: 类型反射 (Reflect)
-description: 编译期聚合体反射、类与接口绑定、二进制缓冲区、跨语言函数与 CloverWire 协议
+description: 编译期聚合结构体反射、枚举反射、元数据注解、类与接口绑定、二进制缓冲区与 CloverWire 协议
 icon: Sparkles
 ---
 
@@ -8,19 +8,24 @@ icon: Sparkles
 #include <CloverNT/API/Reflect/Reflect.hpp>
 // 或按需引入子模块头文件：
 #include <CloverNT/API/Reflect/TypeId.hpp>
+#include <CloverNT/API/Reflect/Attribute.hpp>
+#include <CloverNT/API/Reflect/Enum.hpp>
 #include <CloverNT/API/Reflect/Aggregate.hpp>
 #include <CloverNT/API/Reflect/Class.hpp>
-#include <CloverNT/API/Reflect/Buffer.hpp>
+#include <CloverNT/API/Reflect/ClassDescriptor.hpp>
+#include <CloverNT/API/Buffer/Buffer.hpp> // 规范缓冲区头（同时由 Reflect/Buffer.hpp 重导出）
 #include <CloverNT/API/Reflect/BridgeValue.hpp>
 #include <CloverNT/API/Reflect/Marshal.hpp>
 #include <CloverNT/API/Reflect/Wire.hpp>
 ```
 
-`CloverNT::Reflect` 命名空间为 [`CloverNT::Event`](/docs/cpp-api/events)、[`CloverNT::Bridge`](/docs/cpp-api/bridge) 与 [`CloverNT::Storage`](/docs/cpp-api/host-storage) 提供编译期类型提取、跨语言类型转换、共享缓冲区与 `CloverWire` 二进制序列化协议。
+`CloverNT::Reflect` 是通用、语言无关的编译期与运行期反射基础设施，为 [`CloverNT::Event`](/docs/cpp-api/events)、[`CloverNT::Bridge`](/docs/cpp-api/bridge) 与 [`CloverNT::Storage`](/docs/cpp-api/host-storage) 提供聚合结构体、枚举与类元数据、编译期字段遍历、跨语言类型转换以及 `CloverWire` 二进制协议。
+
+二进制缓冲区位于 `<CloverNT/API/Buffer/Buffer.hpp>`（`CloverNT::Buffer`）。插件活动计数与对象撤销单元分别位于 `Plugin/PluginActivity.hpp` 与 `Bridge/BridgeOwnership.hpp`。三者均在 `CloverNT::Reflect` 中提供重导出别名。
 
 ## 内建跨语言类型映射
 
-以下 C++ 类型无需额外注册，可直接用作事件数据、RPC 参数与返回值、类属性以及配置结构体字段：
+以下 C++ 类型无需额外注册，可直接用作事件数据、RPC 参数与返回值、类属性、SQLite 查询结果以及配置结构体字段：
 
 | C++ 类型 | JavaScript 类型 | 转换与校验规则 |
 | --- | --- | --- |
@@ -28,51 +33,43 @@ icon: Sparkles
 | `bool` | `boolean` | 严格匹配布尔值，不做隐式真假值转换 |
 | `int8_t` ~ `uint32_t`、`float`、`double` | `number` | 整数要求输入为有限整数且不超出目标位宽（越界返回 `IntegerOverflow`） |
 | `int64_t`、`uint64_t`、`size_t`、`uintptr_t` | `number \| bigint` | 在 `Number.MAX_SAFE_INTEGER` 范围内输出为 `number`，超出时转为 `bigint`；输入端同时接受 `number` 与 `bigint` |
-| `enum` / `enum class` | `number` | 按枚举底层整数类型读写 |
+| `enum` / `enum class` | `number \| string` | 输出为底层整数值；输入端同时支持整数与枚举名字符串（经 `EnumFromName<E>` 解析） |
 | `std::string`、`std::string_view` | `string` | UTF-8 编码文本（`std::string_view` 仅支持从 C++ 输出） |
 | `std::vector<uint8_t>`、`std::array<uint8_t, N>`、`std::span<const uint8_t>` | `Uint8Array` | 按字节拷贝转换；定长 `std::array` 会校验字节长度等于 `N` |
-| `Reflect::ByteBuffer`、`Reflect::ByteView` | `Uint8Array` | 共享底层 `BackingStore` 内存（支持独占 `ArrayBuffer`、`SharedArrayBuffer` 与卸载时自动剥离的外部内存） |
-| `Reflect::TypedBuffer<T>`、`Reflect::TypedView<T>` | 对应 `TypedArray`（如 `Float32Array`、`BigUint64Array`） | 共享标量连续内存，校验首地址与字节长度满足元素类型对齐（不对齐返回 `AlignmentViolation`） |
+| `Buffer::ByteBuffer`、`Buffer::ByteView` | `Uint8Array` | 共享底层 `BackingStore` 内存（支持独占 `ArrayBuffer`、`SharedArrayBuffer` 与卸载时自动分离的外部内存） |
+| `Buffer::TypedBuffer<T>`、`Buffer::TypedView<T>` | 对应 `TypedArray`（如 `Float32Array`、`BigUint64Array`） | 共享标量连续内存，校验首地址与字节长度满足元素类型对齐（不对齐返回 `AlignmentViolation`） |
 | `std::optional<T>` | `T \| undefined` | JS 的 `null` 与 `undefined` 均转为 `std::nullopt`；函数末尾连续的 `std::optional` 参数允许省略 |
 | `std::variant<Ts...>` | `T1 \| T2 \| ...` | 按模板参数顺序依次尝试匹配转换，全部失败时返回 `TypeMismatch` |
 | `std::tuple<Ts...>`、`std::pair<A, B>`、`std::array<T, N>` | 定长元组 `[...]` | 校验数组长度与各位置元素类型 |
 | `std::vector<T>` | `T[]` | 逐元素递归转换，错误路径精确到 `[index]` |
 | `std::map<std::string, V>`、`std::unordered_map<std::string, V>` | `Record<string, V>` | 字符串键值对象，错误路径精确到 `.key` |
-| 满足 `ReflectedAggregate` 的 `struct` | 普通对象 | 编译期提取最多 30 个字段的名称与类型双向转换 |
+| 满足 `ReflectedAggregate` 的 `struct` | 普通对象 | 编译期提取最多 **64** 个字段的名称与类型双向转换，支持 `Attr::rename` 与 `Attr::transient` |
 | `std::shared_ptr<C>`、`Borrowed<C>`（已特化 `Class<C>`） | C++ 实例代理 | 在 JS 侧映射为直接访问底层 C++ 实例属性与方法的代理对象 |
 | `Reflect::Callable<R(Args...)>`、`std::function<R(Args...)>` | `(...args) => R` | C++ 与 JS 可调用对象双向传递 |
-| `Reflect::Async<T>`（即 `Async::Future<T>`） | `Promise<T>` | C++20 协程或异步状态与 JS `Promise` 双向转换 |
-| `Reflect::ObjectRef`、`Reflect::Proxy<I>` | 任意 JS 对象 | 在 C++ 侧动态或按强类型接口持有并调用远端 JS 对象 |
+| `Async::Future<T>`、`Reflect::Async<T>` | `Promise<T>` | 原生 `Async::Future<T>` 与跨语言 `Reflect::Async<T>` 均与 JS `Promise` 双向转换 |
+| `Reflect::ObjectRef`、`Reflect::Proxy<I>` | 任意 JS 对象 | 在 C++ 侧动态或按接口类型持有并调用远端 JS 对象 |
 
 ## 类型标识与 Schema（`TypeId.hpp`）
 
-`TypeId.hpp` 提供跨编译器与跨动态库边界一致的编译期类型签名哈希与运行时类型结构信息。
+`TypeId.hpp` 提供跨编译器与跨动态库边界一致的编译期规范化类型签名哈希（自动归一化 `std::__Cr::`、`std::__1::`、`std::__cxx11::`、`struct`/`class` 标签与 `std::basic_string` 展开）与运行时类型结构信息。`FixedString<N>` 与 `Fnv1a64` 已下沉至 `<CloverNT/API/Utils/FixedString.hpp>` 并在此重导出。
 
 <TypeTable
   type={{
-    'FixedString<N>': {
-      type: 'template <std::size_t N> struct FixedString',
-      description: '可用作非类型模板参数（NTTP）的编译期定长字符串字面量类型。\n提供 FixedString::from(sv)、view()、c_str()、size() 与隐式 std::string_view 转换。',
-    },
-    fnv1a64: {
-      type: 'constexpr std::uint64_t fnv1a64(std::string_view text) noexcept',
-      description: '计算字符串的 64 位 FNV-1a 哈希值（计算结果为 0 时返回 1）。',
-      parameters: [
-        { name: 'text', description: '输入字节序列。' },
-      ],
-      returns: '非零 64 位无符号哈希值。',
+    'FixedString<N> / Fnv1a64': {
+      type: '重导出自 CloverNT::Utils',
+      description: '可用作非类型模板参数（NTTP）的编译期定长字符串与 64 位 FNV-1a 哈希函数 Fnv1a64(sv)。',
     },
     TypeId: {
       type: 'struct { std::uint64_t hash{}; std::uint32_t size{}; std::uint32_t alignment{}; }',
       description: '确定性类型标识结构，记录规范化类型名的 FNV-1a 哈希、sizeof 大小与 alignof 对齐字节数，支持 <=> 比较与 explicit operator bool()。',
     },
-    'makeTypeId<T> / typeIdOf<T>': {
-      type: 'consteval TypeId makeTypeId<T>() noexcept / inline constexpr TypeId typeIdOf<T>',
+    'MakeTypeId<T> / typeIdOf<T>': {
+      type: 'consteval TypeId MakeTypeId<T>() noexcept / inline constexpr TypeId typeIdOf<T>',
       description: '生成去除 cvref 后的类型 T 的编译期 TypeId 常量（void 的 size 与 alignment 为 0）。',
     },
     'qualifiedTypeNameOf<T> / shortTypeNameOf<T>': {
       type: 'inline constexpr FixedString',
-      description: '提取类型 T 带完整命名空间的限定名，或去除外层命名空间后的短类型名。',
+      description: '提取类型 T 带完整命名空间的规范化限定名，或去除外层命名空间后的短类型名。',
     },
     'memberNameOf<V>': {
       type: 'inline constexpr FixedString',
@@ -82,9 +79,13 @@ icon: Sparkles
       type: 'enum class : std::uint8_t',
       description: '反射类型种类枚举：Void、Null、Bool、Int64、UInt64、Float64、String、Bytes、TypedBytes、Enum、Optional、Variant、Tuple、Array、Map、Aggregate、Class、BorrowedClass、RemoteObject、Callable、Async、Any。',
     },
+    EnumEntryDescriptor: {
+      type: 'struct { std::string_view name; std::int64_t value{}; }',
+      description: '单个枚举项的名称与数值元数据，由 TypeSchema::enumEntries 暴露。',
+    },
     FieldSchema: {
-      type: 'struct { std::string_view name; const TypeSchema* type{}; bool readonly{false}; bool optional{false}; }',
-      description: '聚合结构体单个字段的名称、类型 Schema 指针、只读标志与可选标志。',
+      type: 'struct { std::string_view name; const TypeSchema* type{}; bool readonly{false}; bool optional{false}; bool transient{false}; std::string_view description{}; }',
+      description: '聚合结构体单个字段的名称、类型 Schema 指针、只读、可选、忽略序列化（transient）标志与文档描述。',
     },
     CallableSchema: {
       type: 'struct { const TypeSchema* returnType{}; std::span<const TypeSchema* const> paramTypes{}; std::size_t minArgs{}; }',
@@ -92,21 +93,71 @@ icon: Sparkles
     },
     TypeSchema: {
       type: 'struct',
-      description: '完整类型元数据节点，包含 kind、name、typeId、elementType、valueType、itemTypes、fields、classDesc 与 callable 指针。\n可通过 Reflect::schemaOf<T>() 获取。',
+      description: '完整类型元数据节点，包含 kind、name、typeId、elementType、valueType、itemTypes、fields、enumEntries、classDesc 与 callable 指针。\n可通过 Reflect::SchemaOf<T>() 获取（已完整覆盖 Class、Borrowed<T> 与 Callable<Sig>）。',
     },
-    'schemaOf<T>': {
-      type: 'template <class T> const TypeSchema* schemaOf()',
+    'SchemaOf<T>': {
+      type: 'template <class T> const TypeSchema* SchemaOf()',
       description: '获取类型 T 的静态只读 TypeSchema 描述符指针（定义在 Marshal.hpp 中）。',
       returns: '指向静态 TypeSchema 实例的指针。',
     },
   }}
 />
 
-## 聚合体反射（`Aggregate.hpp`）
+## 元数据注解与枚举反射（`Attribute.hpp`、`Enum.hpp`）
 
-满足标准 C++ 聚合体条件、可默认构造、无虚函数且字段数量不超过 `30`（`Detail::kMaxAggregateFields = 30`）的 `struct` 自动满足 `ReflectedAggregate`。
+### 元数据注解（`Attribute.hpp`）
 
-不需要编写任何宏或模板特化，编译期就能自动提取全部字段名称与类型。
+注解可用于 `Reflect::Class<T>` 的 `Prop` 与 `Method` 构建器，或通过特化 `AggregateFieldAttributes<T, Index>` 附加到聚合结构体字段上。
+
+<TypeTable
+  type={{
+    'Reflect::readonly': {
+      type: 'inline constexpr ReadonlyTag readonly{}',
+      description: '只读标记常量，禁止写入对应属性或字段。',
+    },
+    'Attr::transient': {
+      type: 'inline constexpr TransientTag transient{}',
+      description: '跳过序列化与编译期字段遍历（ToBridge / FromBridge / CloverWire / ForEachField 均忽略带此注解的字段）。',
+    },
+    'Attr::rename<"alias">': {
+      type: 'template <FixedString Name> inline constexpr Rename<Name> rename{}',
+      description: '为聚合结构体字段或类成员指定序列化与导出的别名。',
+    },
+    'Attr::doc<"text">': {
+      type: 'template <FixedString Text> inline constexpr Description<Text> doc{}',
+      description: '为字段、属性或方法附加编译期文档描述文本，写入 FieldSchema / PropertyDescriptor / MethodDescriptor。',
+    },
+    'AggregateFieldAttributes<T, Index>': {
+      type: 'template <class T, std::size_t Index> struct AggregateFieldAttributes',
+      description: '聚合结构体第 Index 个字段的注解扩展点。特化时定义 static constexpr auto attributes = std::tuple{ ... };。',
+    },
+  }}
+/>
+
+### 枚举反射（`Enum.hpp`）
+
+在编译期扫描枚举有效值区间（默认 `[-128, 256]`，可通过特化 `EnumRange<E>` 调整或特化 `EnumTraits<E>` 提供自定义条目表），支持双向名称/数值转换，并自动接入 `SchemaOf<E>()`、`FromBridge<E>()` 与 `SqliteDatabase::query<T>()`。
+
+<TypeTable
+  type={{
+    'EnumRange<E> / EnumTraits<E>': {
+      type: '自定义枚举反射范围与静态映射表扩展点',
+      description: 'EnumRange<E> 指定编译期探测范围 { min, max }；枚举值稀疏或超出默认范围时可特化 EnumTraits<E> 提供 static constexpr bool hasCustomEntries = true 与 entries 数组。',
+    },
+    'enumEntriesOf<E> / EnumDescriptorsOf<E>()': {
+      type: '编译期条目数组 / std::span<const EnumEntryDescriptor>',
+      description: '获取枚举 E 全部已反射项的 { value, name } 数组或运行时描述符视图。',
+    },
+    'EnumNameOf / EnumFromName<E> / IsKnownEnumValue': {
+      type: 'std::optional<std::string_view> EnumNameOf(E) / std::optional<E> EnumFromName<E>(std::string_view) / bool IsKnownEnumValue(E)',
+      description: '枚举值与枚举名字符串之间的编译期/运行期无分配双向转换，以及合法性判断。',
+    },
+  }}
+/>
+
+## 聚合结构体反射（`Aggregate.hpp`）
+
+满足标准 C++ 聚合条件、无虚函数且字段数不超过 `64` 的 `struct` 自动满足 `ReflectedAggregate`，无需宏或模板特化即可在编译期提取全部字段名称、类型与注解。
 
 ```cpp title="普通聚合结构体自动反射"
 struct GeoPoint {
@@ -125,40 +176,44 @@ struct PlaceCard {
   type={{
     ReflectedAggregate: {
       type: 'template <class T> concept ReflectedAggregate',
-      description: '判断类型 T 是否可自动进行聚合反射（非多态聚合类、可默认构造、未特化 Class<T>、Interface<T> 或 DisableAggregate<T>，非标准元组或定长数组，且字段数不超过 30）。',
+      description: '判断类型 T 是否可自动进行聚合反射（非多态聚合类、未特化 Class<T>、Interface<T> 或 DisableAggregate<T>，非标准元组或定长数组，且字段数不超过 64）。',
     },
     'ReflectedClassType / ReflectedInterfaceType': {
       type: 'template <class T> concept',
       description: '判断类型 T 是否已特化 Reflect::Class<T> 或 Reflect::Interface<T>。',
     },
-    'aggregateArity<T>': {
-      type: 'inline constexpr std::size_t',
-      description: '编译期计算聚合结构体 T 的公开字段个数（0 ~ 30）。',
+    'aggregateArity<T> / AggregateFieldType<T, I>': {
+      type: 'inline constexpr std::size_t / 类型别名',
+      description: '编译期计算聚合结构体 T 的公开字段个数（0 ~ 64）以及第 I 个字段的类型。',
     },
-    'aggregateFieldName<T, I> / aggregateFieldNames<T>': {
-      type: 'inline constexpr std::string_view / inline constexpr std::array<std::string_view, Arity>',
-      description: '在编译期提取聚合体第 I 个字段的名称，或获取按声明顺序排列的全部字段名称数组。',
+    'aggregateFieldName<T, I> / rawAggregateFieldName<T, I> / aggregateFieldNames<T>': {
+      type: '编译期字段名提取变量模板',
+      description: '提取第 I 个字段的生效名称（尊重 Attr::rename）、原始 C++ 成员名或全部字段名数组；同时提供 isAggregateFieldTransient<T, I>、isAggregateFieldReadonly<T, I> 与 aggregateFieldDescription<T, I>。',
     },
-    tieAggregate: {
-      type: 'template <ReflectedAggregate T> constexpr auto tieAggregate(T& obj) noexcept',
-      description: '通过结构化绑定将聚合体 obj 拆解为各字段左值引用组成的 std::tuple（支持 const 与非 const 实例）。',
+    TieAggregate: {
+      type: 'template <ReflectedAggregate T> constexpr auto TieAggregate(T& obj) noexcept',
+      description: '通过结构化绑定将聚合结构体 obj 拆解为各字段左值引用组成的 std::tuple（支持 const 与非 const 实例）。',
       parameters: [
         { name: 'obj', description: '目标聚合结构体引用。' },
       ],
       returns: '绑定到 obj 各成员引用的 std::tuple。',
     },
+    ForEachAggregateField: {
+      type: 'template <class T, class Visitor> constexpr void ForEachAggregateField(T&& obj, Visitor&& visitor)',
+      description: '在编译期遍历聚合结构体全部非 transient 字段，按序调用 visitor(name, fieldRef) 或 visitor(name, fieldRef, std::integral_constant<std::size_t, I>{})。',
+    },
     'DisableAggregate<T>': {
       type: 'template <class T> struct DisableAggregate : std::false_type',
-      description: '聚合反射排除开关。\n如果某个自定义封装类型语法上满足聚合体条件，但不希望被当作普通字段对象拆解，可将其特化为 std::true_type。',
+      description: '聚合反射排除开关。\n自定义封装类型语法上满足聚合条件但不希望按字段拆解时，将其特化为 std::true_type。',
     },
   }}
 />
 
-## 类与接口绑定（`Class.hpp`）
+## 类与接口绑定（`Class.hpp`、`ClassDescriptor.hpp`）
 
 对于包含私有成员、构造函数、Getter/Setter 或成员方法的 C++ 类，可以通过特化 `CloverNT::Reflect::Class<T>` 声明公开成员。
 
-完成特化后，`std::shared_ptr<T>` 与 `std::shared_ptr<const T>` 即可直接跨语言传递为 C++ 实例代理。
+完成特化后，不仅 `std::shared_ptr<T>` 与 `std::shared_ptr<const T>` 可跨语言传递为 C++ 实例代理，还可通过 `ForEachField`、`VisitProperties` 与 `AnyRef` / `AnyConstRef` 复用于通用序列化与动态访问。
 
 ```cpp title="特化 Reflect::Class<T>"
 class AudioMixer {
@@ -181,14 +236,14 @@ private:
 template <>
 struct CloverNT::Reflect::Class<AudioMixer> {
     static constexpr bool isReflected = true;
-    // 可选单继承声明：using Base = BaseDevice; 或 static constexpr auto base = Reflect::extends<BaseDevice>();
+    // 可选单继承声明：using Base = BaseDevice; 或 static constexpr auto base = Reflect::Extends<BaseDevice>();
     // 可选导出类名覆盖：static constexpr std::string_view name = "AudioMixer";
 
-    static constexpr auto members = CloverNT::Reflect::members(
-        CloverNT::Reflect::ctor<int>(),
-        CloverNT::Reflect::prop<&AudioMixer::name>(),
-        CloverNT::Reflect::prop<"gain", &AudioMixer::gain, &AudioMixer::setGain>(),
-        CloverNT::Reflect::overload<
+    static constexpr auto members = CloverNT::Reflect::Members(
+        CloverNT::Reflect::Ctor<int>(),
+        CloverNT::Reflect::Prop<&AudioMixer::name>(CloverNT::Reflect::Attr::doc<"混音器名称">),
+        CloverNT::Reflect::Prop<"gain", &AudioMixer::gain, &AudioMixer::setGain>(),
+        CloverNT::Reflect::Overload<
             "mix",
             static_cast<int (AudioMixer::*)(int)>(&AudioMixer::mix),
             static_cast<int (AudioMixer::*)(int, double)>(&AudioMixer::mix)>()
@@ -196,46 +251,50 @@ struct CloverNT::Reflect::Class<AudioMixer> {
 };
 ```
 
-### 编译期成员描述符构建函数
+### 编译期成员描述符构建与遍历函数
 
 <TypeTable
   type={{
-    'Reflect::readonly': {
-      type: 'inline constexpr ReadonlyTag readonly{}',
-      description: '传给 prop(...) 的只读标记常量，禁止跨语言调用方修改该成员变量。',
+    'Reflect::Prop (成员变量)': {
+      type: 'consteval auto Prop<&T::field>(Attrs...) noexcept / consteval auto Prop<"name", &T::field>(Attrs...) noexcept',
+      description: '绑定数据成员指针并生成 FieldPropDesc。\n未指定名称字符串时自动提取 C++ 成员名；可传入 readonly、Attr::transient、Attr::rename<...>、Attr::doc<...> 等变长注解。',
     },
-    'Reflect::prop (成员变量)': {
-      type: 'consteval auto prop<&T::field>([readonly]) noexcept / consteval auto prop<"name", &T::field>([readonly]) noexcept',
-      description: '绑定数据成员指针并生成 FieldPropDesc。\n未指定名称字符串时自动提取 C++ 成员名；const 成员或传入 Reflect::readonly 时设为只读属性。',
+    'Reflect::Prop (Getter 与 Setter 属性)': {
+      type: 'consteval auto Prop<&T::getter>(Attrs...) noexcept / consteval auto Prop<"name", &T::getter[, &T::setter]>(Attrs...) noexcept',
+      description: '将成员函数绑定为只读属性或可读写属性（生成 AccessorPropDesc），同样支持变长注解。',
     },
-    'Reflect::prop (Getter 与 Setter 属性)': {
-      type: 'consteval auto prop<&T::getter>() noexcept / consteval auto prop<"name", &T::getter[, &T::setter]>() noexcept',
-      description: '将成员函数绑定为只读属性或可读写属性（生成 AccessorPropDesc）。',
-    },
-    'Reflect::method': {
-      type: 'consteval auto method<&T::fn>() noexcept / consteval auto method<"name", &T::fn>() noexcept',
+    'Reflect::Method': {
+      type: 'consteval auto Method<&T::fn>(Attrs...) noexcept / consteval auto Method<"name", &T::fn>(Attrs...) noexcept',
       description: '暴露单个成员方法（生成 MethodDesc）。\n自动识别 const 限定符；在 shared_ptr<const T> 或 Borrowed<const T> 上调用非 const 方法会返回 BridgeErrorCode::ReadonlyViolation。',
     },
-    'Reflect::overload': {
-      type: 'consteval auto overload<"name", &T::fn1, &T::fn2, ...>() noexcept',
+    'Reflect::Overload': {
+      type: 'consteval auto Overload<"name", &T::fn1, &T::fn2, ...>() noexcept',
       description: '将两个或更多同名重载成员方法合并暴露为同一个方法名（生成 OverloadDesc），调用时按实参个数与类型依次匹配。',
     },
-    'Reflect::ctor': {
-      type: 'consteval auto ctor<Args...>() noexcept',
+    'Reflect::Ctor': {
+      type: 'consteval auto Ctor<Args...>() noexcept',
       description: '声明类构造函数的参数签名（生成 CtorDesc<Args...>）。',
     },
-    'Reflect::extends': {
-      type: 'consteval ExtendsSpec<Base> extends<Base>() noexcept',
+    'Reflect::Extends': {
+      type: 'consteval ExtendsSpec<Base> Extends<Base>() noexcept',
       description: '声明单一已反射基类（等价于在 Class<T> 内写 using Base = BaseClass;）。\n派生类实例会自动继承基类公开的全部属性与方法，并支持向基类指针转换。',
     },
-    'Reflect::members': {
-      type: 'consteval std::tuple<Descs...> members(Descs... descs) noexcept',
+    'Reflect::Members': {
+      type: 'consteval std::tuple<Descs...> Members(Descs... descs) noexcept',
       description: '将一组属性、方法、重载与构造函数描述符组装为 Class<T>::members 或 Interface<I>::members 元组。',
+    },
+    'AnyRef / AnyConstRef / MakeAnyRef / MakeAnyConstRef': {
+      type: '类型擦除字段引用',
+      description: '保存 { TypeId, void* / const void* } 并提供 as<T>() 安全强转，供运行时无 BridgeValue 依赖的通用属性访问。',
+    },
+    'ForEachField / VisitProperties / ForEachPropertyDesc / ForEachMethodDesc': {
+      type: '编译期反射遍历自由函数',
+      description: 'ForEachField 与 VisitProperties 统一支持 ReflectedAggregate 与 ReflectedClassType（按基类到派生类顺序遍历并自动跳过 transient 字段）；ForEachPropertyDesc / ForEachMethodDesc 遍历类层次结构的编译期描述符。',
     },
   }}
 />
 
-### 函数特征与运行时类描述符结构
+### 函数特征与运行时类描述符结构（`ClassDescriptor.hpp`）
 
 <TypeTable
   type={{
@@ -248,15 +307,15 @@ struct CloverNT::Reflect::Class<AudioMixer> {
       description: '编译期识别数据成员指针（ClassType、FieldType、isConst）与成员函数指针。',
     },
     'PropertyDescriptor / MethodDescriptor / CtorDescriptor': {
-      type: '运行时成员描述符结构体',
-      description: '分别保存单个属性（name、schema、readonly、get、set）、方法（name、isConst、minArity、maxArity、signature、invoke 与标量快路径 FastMethodDescriptor）以及构造函数（minArity、maxArity、paramTypes、construct）的类型擦除调用入口。',
+      type: '运行时成员描述符结构体（ClassDescriptor.hpp）',
+      description: 'PropertyDescriptor 除 BridgeValue get/set 外还提供 transient、description 与类型擦除裸引用 rawConst / rawMut；MethodDescriptor 提供 description、isConst、arity、signature、invoke 与标量快路径 FastMethodDescriptor。',
     },
-    'ClassDescriptor / classDescriptorOf<T>()': {
-      type: 'struct / const ClassDescriptor* classDescriptorOf<T>()',
+    'ClassDescriptor / ClassDescriptorOf<T>()': {
+      type: 'struct / const ClassDescriptor* ClassDescriptorOf<T>()',
       description: '已反射类的静态运行时元信息表，包含 name、typeId、base、baseChain（BaseCastEntry 向上转型表）、properties、methods 与 ctors。\n同时提供 castTo(instancePtr, targetType)、findProperty(name) 与 findMethod(name) 查询方法。',
     },
-    'InterfaceMemberRequirement / InterfaceDescriptor': {
-      type: 'struct',
+    'InterfaceMemberRequirement / InterfaceDescriptor / InterfaceDescriptorOf<I>()': {
+      type: 'struct / const InterfaceDescriptor* InterfaceDescriptorOf<I>()',
       description: '由 Reflect::Interface<I> 生成的远端接口成员定义（记录成员名、是否为方法以及只读标志）。',
     },
   }}
@@ -268,17 +327,17 @@ struct CloverNT::Reflect::Class<AudioMixer> {
 
 ```cpp title="同步调用栈内借用实例"
 AudioMixer stackMixer{2};
-(void) CloverNT::Event::EventBus::emit("MyPlugin:mixer-tick", CloverNT::Reflect::borrow(stackMixer));
+(void) CloverNT::Event::EventBus::emit("MyPlugin:mixer-tick", CloverNT::Reflect::Borrow(stackMixer));
 ```
 
 <TypeTable
   type={{
     'Borrowed<T>': {
       type: 'template <class T> struct Borrowed',
-      description: '受同步租约（BorrowLease）保护的非拥有实例指针类型（要求 T 已特化 Reflect::Class）。\n提供 get()、operator->()、operator*() 与 explicit operator bool()。',
+      description: '受 BorrowLease 作用域限制的非拥有实例指针（要求 T 已特化 Reflect::Class）。\n提供 get()、operator->()、operator*() 与 explicit operator bool()。',
     },
-    'Reflect::borrow': {
-      type: 'constexpr Borrowed<T> borrow(T* ptr) noexcept / constexpr Borrowed<T> borrow(T& ref) noexcept',
+    'Reflect::Borrow': {
+      type: 'constexpr Borrowed<T> Borrow(T* ptr) noexcept / constexpr Borrowed<T> Borrow(T& ref) noexcept',
       description: '从裸指针或左值引用构造 Borrowed<T>（传入 const 引用或指针时返回只读的 Borrowed<const T>）。',
       parameters: [
         { name: 'ptr / ref', description: '被借用的目标 C++ 实例指针或引用。' },
@@ -286,8 +345,8 @@ AudioMixer stackMixer{2};
       returns: 'Borrowed<T> 实例。',
     },
     'BorrowLease / BorrowScopeGuard': {
-      type: 'struct / class final',
-      description: '同步借用租约与 RAII 作用域句柄。\nBorrowScopeGuard 析构时会自动调用 lease()->revoke() 使租约失效；此后跨语言侧继续访问借用代理会立即返回 BridgeErrorCode::BorrowExpired。\nBorrowed<T> 禁止跨线程异步传递。',
+      type: 'struct / class final（定义于 Buffer/Buffer.hpp）',
+      description: '同步借用作用域令牌与 RAII 守卫。\nBorrowScopeGuard 析构时调用 lease()->revoke() 使令牌失效；此后跨语言侧继续访问代理将返回 BridgeErrorCode::BorrowExpired。\nBorrowed<T> 禁止跨线程异步传递。',
     },
   }}
 />
@@ -344,11 +403,9 @@ AudioMixer stackMixer{2};
   }}
 />
 
-### `Async<T>`、`AsyncResolver<T>` 与 `makeAsync`
+### `Reflect::Async<T>`、`AsyncResolver<T>` 与 `MakeAsync`
 
-`Reflect::Async<T>`（默认 `T = void`，在 `Future.hpp` 中别名为 [`Async::Future<T>`](/docs/cpp-api/host-storage)）与 JS `Promise<T>` 双向转换。
-
-它同时实现了 C++20 协程 `promise_type`，在协程体内支持 `co_return value`、`co_return Expected<T>` 与 `co_return unexpected(error)`。
+`Reflect::Async<T>`（默认 `T = void`）基于 `BridgeAsyncState`，用于跨语言异步调用并与 JS `Promise<T>` 互转（适用于 `Bridge::callAsync`、`Callable::invokeAsync` 与 `ObjectRef::callAsync`）。纯 C++ 异步任务与业务服务优先使用直接存储 `Expected<T>` 的 [`Async::Future<T>`](/docs/cpp-api/host-storage)。两者均可在跨语言调用时自动转换。
 
 <TypeTable
   type={{
@@ -368,8 +425,8 @@ AudioMixer stackMixer{2};
       type: 'template <class T = void> class AsyncResolver',
       description: '异步结果设置器，提供 resolve(value)、resolve() 与 reject(error)。',
     },
-    'makeAsync<T>': {
-      type: 'template <class T = void> std::pair<Async<T>, AsyncResolver<T>> makeAsync()',
+    'MakeAsync<T>': {
+      type: 'template <class T = void> std::pair<Async<T>, AsyncResolver<T>> MakeAsync()',
       description: '成对创建共享同一个底层 BridgeAsyncState 的 Async<T> 与 AsyncResolver<T>。',
       returns: '{ Async<T>, AsyncResolver<T> } 二元组。',
     },
@@ -378,7 +435,7 @@ AudioMixer stackMixer{2};
 
 ### `ObjectRef` 与 `Proxy<InterfaceType>`
 
-当 JS 向 C++ 传入普通对象或服务实例时，可以使用动态 `ObjectRef` 或绑定了 `Reflect::Interface<I>` 的强类型 `Proxy<I>` 进行属性读写和方法调用。
+JS 向 C++ 传入普通对象或服务实例时，使用动态 `ObjectRef` 或绑定 `Reflect::Interface<I>` 的类型化代理 `Proxy<I>` 读写属性与调用方法。
 
 <TypeTable
   type={{
@@ -417,14 +474,14 @@ AudioMixer stackMixer{2};
     },
     'Proxy<InterfaceType>': {
       type: 'template <class InterfaceType> class Proxy',
-      description: '基于 ObjectRef 的编译期强类型远端代理（配合 Reflect::Interface<InterfaceType> 特化使用）。\n提供 valid()、object()、call<&I::fn>(args...)、callAsync<&I::fn>(args...)、post<&I::fn>(args...)、get<&I::field>() 与 set<&I::field>(val)，在编译期自动推导返回类型并映射自定义属性或方法名。',
+      description: '基于 ObjectRef 的编译期类型化远端代理（配合 Reflect::Interface<InterfaceType> 特化使用）。\n提供 valid()、object()、call<&I::fn>(args...)、callAsync<&I::fn>(args...)、post<&I::fn>(args...)、get<&I::field>() 与 set<&I::field>(val)，在编译期推导返回类型并映射属性或方法名。',
     },
   }}
 />
 
-## 二进制缓冲区与视图（`Buffer.hpp`）
+## 二进制缓冲区与视图（`Buffer/Buffer.hpp`）
 
-`Buffer.hpp` 提供直接对接 V8 `ArrayBuffer` 和 `SharedArrayBuffer` `BackingStore` 的内存容器与同步借用视图，在跨语言传递二进制数据与数值数组时省去中间拷贝。
+零拷贝缓冲区容器与同步借用视图现规范定义于 `<CloverNT/API/Buffer/Buffer.hpp>`（`CloverNT::Buffer` 命名空间），并在 `<CloverNT/API/Reflect/Buffer.hpp>` 中完整重导出至 `CloverNT::Reflect`。
 
 ### 标量元素特征与底层控制块
 
@@ -434,13 +491,13 @@ AudioMixer stackMixer{2};
       type: 'enum class : std::uint8_t',
       description: '类型化数组标量元素枚举：Uint8、Int8、Int16、Uint16、Int32、Uint32、Int64、Uint64、Float32、Float64。',
     },
-    'scalarElementByteSize / scalarElementTsName': {
+    'ScalarElementByteSize / ScalarElementName': {
       type: 'constexpr std::size_t / constexpr std::string_view',
-      description: '返回 ScalarElementKind 对应的单元素字节宽度（1、2、4 或 8）与对应的 JS TypedArray 类型名（如 "Float32Array"、"BigUint64Array"）。',
+      description: '返回 ScalarElementKind 对应的单元素字节宽度（1、2、4 或 8）以及语言无关的标量名称（如 "uint8"、"float32"、"uint64"，原 scalarElementTsName 已更名并移除 JS 类型名耦合）。',
     },
     'ScalarElementTraits<T> / TypedScalarElement': {
       type: 'trait / concept',
-      description: '支持 std::byte、int8_t ~ uint64_t、float、double 共 11 种标量类型的编译期元素特征与约束。',
+      description: '支持 std::byte、int8_t ~ uint64_t、float、double 共 11 种标量类型的编译期元素特征（valid、kind、name）与约束。',
     },
     BufferBackingMode: {
       type: 'enum class : std::uint8_t { HostAllocated = 0, SandboxManaged, ExternalOwned }',
@@ -452,7 +509,7 @@ AudioMixer stackMixer{2};
     },
     BridgeTypedBytes: {
       type: 'struct { ByteBuffer buffer; ScalarElementKind elementKind{ScalarElementKind::Uint8}; bool asArrayBuffer{false}; }',
-      description: 'BridgeValue 内部保存类型化缓冲区或 ArrayBuffer、SharedArrayBuffer 的封装结构。',
+      description: 'BridgeValue 内部保存类型化缓冲区或 ArrayBuffer、SharedArrayBuffer 的封装结构（定义于 Reflect/Buffer.hpp）。',
     },
   }}
 />
@@ -487,7 +544,7 @@ AudioMixer stackMixer{2};
     },
     'ByteBuffer::wrapExternal': {
       type: 'static ByteBuffer wrapExternal(void* data, std::size_t byteLength, ExternalDeleter deleter = {}, bool readOnly = false)',
-      description: '不复制内存，直接包装插件自有内存块并自动关联到当前插件。\n当所属插件卸载时，框架会自动剥离（Detach）关联的 JS ArrayBuffer 并调用 deleter(void*, std::size_t)。',
+      description: '不复制内存，直接包装插件自有内存并关联到当前插件。\n所属插件卸载时，框架自动分离（Detach）关联的 JS ArrayBuffer 并调用 deleter(void*, std::size_t)。',
       parameters: [
         { name: 'data', description: '外部内存首地址。' },
         { name: 'byteLength', description: '字节长度。' },
@@ -498,19 +555,19 @@ AudioMixer stackMixer{2};
     },
     'valid / alive / empty / size / offset / isShared / isReadOnly / block': {
       type: 'ByteBuffer 状态查询方法',
-      description: '查询控制块有效性、存活状态、字节长度、切片偏移、是否为共享内存、是否只读以及底层 BufferControlBlock 指针。',
+      description: '查询控制块有效性、活动状态、字节长度、切片偏移、是否为共享内存、是否只读及底层 BufferControlBlock 指针。',
     },
     'data / writableData / span / u8Span / writableSpan': {
       type: 'ByteBuffer 数据访问方法',
-      description: '获取只读指针与 std::span<const std::byte>、std::span<const std::uint8_t>，或获取可写指针与 Expected<std::span<std::byte>>（只读时返回 ReadonlyViolation，已剥离时返回 BufferDetached）。',
+      description: '获取只读指针与 std::span<const std::byte>、std::span<const std::uint8_t>，或获取可写指针与 Expected<std::span<std::byte>>（只读时返回 ReadonlyViolation，已分离时返回 BufferDetached）。',
     },
     'slice / asReadOnly': {
       type: 'ByteBuffer slice(std::size_t subOffset, std::size_t subLength) const noexcept / ByteBuffer asReadOnly() const noexcept',
-      description: '在同一后备控制块上生成零拷贝子切片或只读缓冲区。',
+      description: '在同一控制块上创建无拷贝子切片或只读缓冲句柄。',
     },
     ByteView: {
       type: 'class final',
-      description: '受 BorrowLease 租约保护的只读字节借用视图，可从 std::span<const std::byte>、std::span<const std::uint8_t> 或 ByteBuffer 隐式构造。\n提供 alive()、size()、empty()、data()、lease()、span() 与 u8Span()；租约过期后调用 span() 或 u8Span() 会返回 BridgeErrorCode::BorrowExpired。',
+      description: '受 BorrowLease 作用域限制的只读字节视图，可从 std::span<const std::byte>、std::span<const std::uint8_t> 或 ByteBuffer 隐式构造。\n提供 alive()、size()、empty()、data()、lease()、span() 与 u8Span()；作用域失效后调用 span() 或 u8Span() 返回 BridgeErrorCode::BorrowExpired。',
     },
   }}
 />
@@ -521,7 +578,7 @@ AudioMixer stackMixer{2};
   type={{
     'TypedBuffer<T>::allocate / allocateShared / copyOf': {
       type: 'static TypedBuffer<T> allocate(std::size_t count) / allocateShared(std::size_t count) / copyOf(std::span<const ElementType> values)',
-      description: '按元素个数 count（总字节数为 count * sizeof(T)）分配独占或共享类型化缓冲区，或从标量 span 复制构造。',
+      description: '按元素个数 count（总字节数为 count * sizeof(T)）分配独占或共享类型化缓冲区，或从标量 span 复制构造。静态常量 kElementName 取代原 kTsName。',
     },
     'TypedBuffer<T>::fromBytes': {
       type: 'static Expected<TypedBuffer<T>> fromBytes(ByteBuffer bytes)',
@@ -551,7 +608,7 @@ AudioMixer stackMixer{2};
 `Wire.hpp` 提供面向小端架构的紧凑二进制序列化协议 `CloverWire`：
 
 - **12 字节定长帧头（`kWireHeaderBytes = 12`）**：包含魔数 `0x43 0x57`（`'C'`、`'W'`）、版本号 `0x01`（`kWireVersion`）、帧标志 `WireFrameFlags` 以及 64 位 FNV-1a 类型签名哈希 `schemaHash`。
-- **支持类型**：`void`、`bool`、全部定宽整数与浮点数、枚举、`std::string`、`std::string_view`、`ByteBuffer`、`ByteView`、`std::vector<uint8_t>`、`TypedBuffer<T>`、`TypedView<T>`、`std::optional<T>`、`std::vector<T>`、`std::array<T, N>`、`std::map<std::string, V>`、`std::unordered_map<std::string, V>`、`std::pair`、`std::tuple`、`std::variant` 以及嵌套的 `ReflectedAggregate` 结构体（可选字段采用紧凑位图编码，数值数组直接按整块 `memcpy` 读写）。
+- **防恶意输入保护**：解码容器前按剩余字节数校验元素上限，防止伪造长度引发 OOM；`WireWriter::span()` 现直接返回零拷贝 `std::span<const std::byte>`。
 
 <TypeTable
   type={{
@@ -569,70 +626,61 @@ AudioMixer stackMixer{2};
     },
     'WireWriter / WireReader': {
       type: 'class final',
-      description: '底层字节流写入器（writeHeader、writeU8、writePod、writeBytes、writeVarUint、writeString、finishBuffer）与带边界及嵌套层数检查（kMaxDepth = 64，kMaxContainer = 64M）的读取器（readHeader、readU8、readPod、readVarUint、readBytesSpan、readString）。',
+      description: '底层字节流写入器（span() 返回零拷贝 std::span<const std::byte>，另提供 writeHeader、writeU8、writePod、writeBytes、writeVarUint、writeString、finishBuffer）与带剩余字节及嵌套层数检查（kMaxDepth = 64，kMaxContainer = 64M）的读取器。',
     },
-    'wireCanonicalSignatureOf<T> / wireSchemaHashOf<T>': {
-      type: 'const std::string& wireCanonicalSignatureOf<T>() / std::uint64_t wireSchemaHashOf<T>()',
+    'WireCanonicalSignatureOf<T> / WireSchemaHashOf<T>': {
+      type: 'const std::string& WireCanonicalSignatureOf<T>() / std::uint64_t WireSchemaHashOf<T>()',
       description: '获取类型 T 的跨语言规范化协议签名字符串（如 "struct{id:u64;name:str;}"）及其 64 位 FNV-1a Schema 哈希值。',
     },
-    'encodeWire<T>': {
-      type: 'template <class T> Expected<ByteBuffer> encodeWire(const T& value)',
+    'EncodeWire<T>': {
+      type: 'template <class T> Expected<ByteBuffer> EncodeWire(const T& value)',
       description: '将非 void 值编码为带 12 字节帧头与 Schema 哈希的完整 CloverWire 二进制帧。',
       parameters: [
-        { name: 'value', description: '待编码的强类型值。' },
+        { name: 'value', description: '待编码的值。' },
       ],
       returns: '编码后的 ByteBuffer。',
     },
-    'encodeWireVoid / encodeWireError': {
-      type: 'ByteBuffer encodeWireVoid() / ByteBuffer encodeWireError(const Error& err)',
-      description: '生成 void 空响应帧，或生成带 ErrorFrame 标志（包含 code、category、message）的二进制错误响应帧。',
+    'EncodeWireVoid / EncodeWireError / DecodeWireErrorPayload': {
+      type: 'ByteBuffer EncodeWireVoid() / ByteBuffer EncodeWireError(const Error&) / Error DecodeWireErrorPayload(WireReader&)',
+      description: '生成 void 空响应帧、生成带 ErrorFrame 标志的错误响应帧，或从 WireReader 解析错误帧载荷。',
     },
-    'decodeWire<T>': {
-      type: 'template <class T> Expected<std::remove_cvref_t<T>> decodeWire(std::span<const std::byte> frame)',
+    'DecodeWire<T>': {
+      type: 'template <class T> Expected<std::remove_cvref_t<T>> DecodeWire(std::span<const std::byte> frame)',
       description: '校验帧头魔数、版本与 Schema 哈希并反序列化还原为 T。\n如果输入帧带有 ErrorFrame 标志，会自动解码并包装为失败的 Expected 返回。',
       parameters: [
         { name: 'frame', description: '完整的 CloverWire 二进制帧字节视图。' },
       ],
       returns: '解码后的值 T；哈希不匹配返回 SchemaMismatch，字节损坏返回 WireCorrupted。',
     },
-    'encodeWireArgs / decodeWireArgs<ArgsTuple>': {
-      type: 'Expected<ByteBuffer> encodeWireArgs(const Args&... args) / Expected<DecayedTuple> decodeWireArgs<ArgsTuple>(std::span<const std::byte> frame)',
+    'EncodeWireArgs / DecodeWireArgs<ArgsTuple>': {
+      type: 'Expected<ByteBuffer> EncodeWireArgs(const Args&... args) / Expected<DecayedTuple> DecodeWireArgs<ArgsTuple>(std::span<const std::byte> frame)',
       description: '将多个 RPC 调用实参按元组签名编码为带 TupleArgs 标志的请求帧，或将请求帧解码还原为参数 std::tuple。',
     },
   }}
 />
 
-## 中间值、所属插件与手动转换（`BridgeValue.hpp`、`Marshal.hpp`）
+## 中间值与手动转换（`BridgeValue.hpp`、`Marshal.hpp`）
 
 <TypeTable
   type={{
     BridgeValue: {
       type: 'struct',
-      description: '跨语言通用动态中间值（内部为 15 种候选类型的 std::variant Storage），提供 isNull()、isArray()、asArray()、isObject()、asObject()、isBorrowedObject()、kindName() 与 findField(key)。',
+      description: '跨语言通用动态中间值（内部为含 15 种变体类型的 std::variant Storage）。BridgeValue::Object 保持字段插入顺序，字段数超过 8（kHashIndexThreshold）时自动建立透明哈希索引以保证 O(1) 查找；kindName() 返回语言无关名称（如 "buffer"、"shared-buffer"、"uint8"、"remote object"、"function"、"async"）。',
     },
-    'toBridge / fromBridge<T>': {
-      type: 'Expected<BridgeValue> toBridge(const T& value[, MarshalContext& ctx]) / Expected<T> fromBridge<T>(const BridgeValue& value[, MarshalContext& ctx])',
-      description: '在强类型 C++ 值与动态 BridgeValue 之间手动转换（最大嵌套层数 MarshalContext::kMaxDepth = 64）。\n类型需分别满足 ToBridgeConvertible 或 FromBridgeConvertible。',
+    'ToBridge / FromBridge<T> / PrependErrorPath': {
+      type: 'Expected<BridgeValue> ToBridge(const T& value[, MarshalContext& ctx]) / Expected<T> FromBridge<T>(const BridgeValue& value[, MarshalContext& ctx])',
+      description: '在 C++ 值与动态 BridgeValue 之间手动转换（最大嵌套层数 MarshalContext::kMaxDepth = 64）。\n类型需满足 ToBridgeConvertible 或 FromBridgeConvertible。',
     },
-    ScopedOwnerPlugin: {
-      type: 'explicit ScopedOwnerPlugin(std::string_view pluginName) noexcept',
-      description: '线程局部（TLS）RAII 句柄。\n在插件自建的后台工作线程上注册事件、暴露对象或包装 Callable 与 wrapExternal 缓冲区时，可通过它显式指定当前插件的 ownerKey，确保插件卸载时关联资源自动清理。',
-    },
-    currentOwnerPluginName: {
-      type: 'std::string currentOwnerPluginName()',
-      description: '读取当前线程关联的所属插件标识（依次检查 ScopedOwnerPlugin TLS 栈、PluginManager::currentPlugin()，都未设置时回退为 "CloverCore"）。',
-      returns: '当前所属插件或子插件标识字符串。',
-    },
-    'PluginActivity / RevocableObjectCell': {
-      type: 'class final',
-      description: '插件活跃调用计数器与可撤销对象单元。\n插件卸载时会先调用 beginClose() 拒绝新进入的调用，再调用 waitIdle() 等待正在执行的调用返回，最后对所有注册的 RevocableObjectCell 执行 revoke() 释放底层 C++ 实例引用。',
+    'ScopedOwnerPlugin / CurrentOwnerPluginName / PluginActivity / RevocableObjectCell': {
+      type: '重导出自 Plugin/PluginActivity.hpp 与 Bridge/BridgeOwnership.hpp',
+      description: '保留在 CloverNT::Reflect 中的兼容别名，详见插件接口（Plugin）与跨语言通信（Bridge）文档。',
     },
   }}
 />
 
 ## `BridgeErrorCode` 错误码
 
-类型反射、事件派发与 Bridge 操作失败时，`Error::code` 取自 `CloverNT::Reflect::BridgeErrorCode`（底层类型 `std::int32_t`，可通过 `bridgeError(code, msg)` 或 `bridgeUnexpected(code, msg)` 构造）：
+类型反射、事件派发与 Bridge 操作失败时，`Error::code` 取自 `CloverNT::Reflect::BridgeErrorCode`（底层类型 `std::int32_t`，可通过 `BridgeError(code, msg)` 或 `BridgeUnexpected(code, msg)` 构造）：
 
 <TypeTable
   type={{
@@ -644,7 +692,7 @@ AudioMixer stackMixer{2};
     'BridgeErrorCode::CircularReference': { type: '1005', description: '待序列化对象图中存在循环引用。' },
     'BridgeErrorCode::DepthExceeded': { type: '1006', description: '对象或容器嵌套层级超过 64 层上限。' },
     'BridgeErrorCode::ObjectRevoked': { type: '1007', description: '目标 C++ 实例代理、RPC 端点或 Callable 所属插件已卸载，句柄已撤销。' },
-    'BridgeErrorCode::BorrowExpired': { type: '1008', description: '同步借用租约（Borrowed<T>、ByteView、TypedView<T>）在原调用返回后已过期。' },
+    'BridgeErrorCode::BorrowExpired': { type: '1008', description: '同步借用对象（Borrowed<T>、ByteView、TypedView<T>）在原调用返回后已失效。' },
     'BridgeErrorCode::ReadonlyViolation': { type: '1009', description: '尝试写入只读属性或只读缓冲区、在 const 实例上调用非 const 方法，或在只读及 Monitor 事件上执行可变绑定。' },
     'BridgeErrorCode::CrossThreadSyncCallForbidden': { type: '1010', description: '在非 V8 主线程上尝试同步调用有返回值的 JS 函数或同步读取 JS 对象属性。' },
     'BridgeErrorCode::PromiseReturnedToSyncCaller': { type: '1011', description: '被调用端点返回了异步 Promise 或 Async<T>，但调用方使用了同步调用接口。' },
@@ -652,7 +700,7 @@ AudioMixer stackMixer{2};
     'BridgeErrorCode::MemberNotFound': { type: '1013', description: '目标类或远端对象上不存在请求的属性、方法或匹配的重载签名。' },
     'BridgeErrorCode::ExecutionFailed': { type: '1014', description: '目标回调执行期间抛出未捕获异常或底层状态为空。' },
     'BridgeErrorCode::AlignmentViolation': { type: '1015', description: '构造 TypedBuffer<T> 时底层缓冲区地址或字节长度未按元素大小自然对齐。' },
-    'BridgeErrorCode::BufferDetached': { type: '1016', description: '底层缓冲区已被剥离（Detach）或随所属插件卸载而失效。' },
+    'BridgeErrorCode::BufferDetached': { type: '1016', description: '底层缓冲区已被分离（Detach）或随所属插件卸载而失效。' },
     'BridgeErrorCode::WireCorrupted': { type: '1017', description: 'CloverWire 帧魔数无效、版本不支持、数据截断或超出容器元素数量安全上限。' },
     'BridgeErrorCode::SchemaMismatch': { type: '1018', description: 'CloverWire 帧头中的 64 位 Schema 哈希与目标类型不匹配，或端点不支持二进制编码。' },
     'BridgeErrorCode::StreamClosed': { type: '1019', description: '目标 Bridge 数据流已关闭或句柄为空。' },

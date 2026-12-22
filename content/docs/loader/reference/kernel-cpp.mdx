@@ -43,7 +43,7 @@ using namespace CloverNT::Runtime::Kernel;
 
 <Callout type="warn">
   - `detour` 参数必须是无捕获的普通函数指针 `Sig*`；如需传入带状态捕获的 lambda，请改用下方的 `Detour<Sig>`。
-  - 外部调用方安装 Hook 时，`CloverHookInline` 会把下一跳函数指针持续写入安装时传入的成员槽位地址 `&mOriginal`。尽管 `InlineHook` 定义了移动构造与移动赋值运算符以兼容工厂函数返回，安装后的对象应固定存放在静态变量、类成员或 `std::optional<InlineHook<Sig>>`（通过 `emplace` 原地构造）中，不要在生效期间移动对象内存位置。
+  - 外部调用方安装 Hook 时，`CloverHookInline` 将下一跳函数指针持续写入安装时传入的成员槽位地址 `&mOriginal`。尽管 `InlineHook` 定义了移动构造与移动赋值运算符以兼容工厂函数返回，安装后的对象应固定存放在静态变量、类成员或 `std::optional<InlineHook<Sig>>`（通过 `emplace` 就位构造）中，勿在生效期间移动对象内存位置。
 </Callout>
 
 <TypeTable
@@ -108,7 +108,7 @@ using namespace CloverNT::Runtime::Kernel;
   }}
 />
 
-```cpp title="InlineHook 原地构造示例"
+```cpp title="InlineHook 就位构造示例"
 using Target = int(int);
 
 std::optional<InlineHook<Target>> gHook;
@@ -140,7 +140,7 @@ void install() {
     },
     'ImportHook(module, importModule, symbol, detour, priority)': {
       type: 'ImportHook(const char* module, const char* importModule, const char* symbol, Sig* detour, std::int32_t priority = 0) noexcept',
-      description: '改写指定模块导入表中的目标符号并原地构造句柄。禁止拷贝与移动。',
+      description: '改写指定模块导入表中的目标符号并就位构造句柄。禁止拷贝与移动。',
       parameters: [
         { name: 'module', description: '待改写导入表的调用方模块名（nullptr 或空字符串表示主程序）。' },
         { name: 'importModule', description: '来源模块名（Windows 匹配 IAT 中的 DLL 名；macOS 非空时匹配依赖动态库名；Linux 下不使用）。' },

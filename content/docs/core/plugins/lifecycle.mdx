@@ -1,6 +1,6 @@
 ---
 title: 插件生命周期
-description: 插件扫描、拓扑排序加载、运行状态、热重载、影子副本与退出流程
+description: 插件扫描、拓扑排序加载、运行状态、热重载、临时副本与退出流程
 icon: Workflow
 ---
 
@@ -31,14 +31,14 @@ CloverCore 遍历 `plugins/` 下的每个一级子目录并读取 `clover.json`�
 
 ### 筛选待加载集合
 
-先把所有**未包含 `.disabled` 禁用标记**且 `passive` 为 `false` 的非被动插件连同它们的依赖放入候选集合，然后循环移除不满足条件的插件，直到确定最终列表：
+将所有**不含 `.disabled` 禁用标记**且 `passive` 为 `false` 的非被动插件连同其依赖加入候选集合，循环移除不满足条件的插件，直至确定最终列表：
 
-- 插件目录下存在 `.disabled` 标记文件的插件（包括被其他候选插件硬依赖的已禁用插件）；
-- 平台或运行环境不匹配的插件（包括过滤子插件后没有任何激活子插件的 `mixed` 插件）；
-- 硬依赖缺失、已被禁用或版本不满足要求的插件；
+- 插件目录下存在 `.disabled` 标记文件的插件（包括被其他候选插件必需依赖的已禁用插件）；
+- 平台或运行环境不匹配的插件（包括过滤子插件后无激活子插件的 `mixed` 插件）；
+- 必需依赖缺失、已被禁用或版本不满足要求的插件；
 - 与已选中插件存在 `conflicts` 互斥冲突时，声明了 `conflicts` 的一方。
 
-移除具有级联效果：如果插件 A 被移除，硬依赖 A 的插件 B 也会一并被移除，所有原因会汇总输出到错误日志。
+移除具有级联效果：若插件 A 被移除，必需依赖 A 的插件 B 也会一并移除，所有原因汇总输出至错误日志。
 
 </Step>
 <Step>
@@ -54,9 +54,9 @@ CloverCore 遍历 `plugins/` 下的每个一级子目录并读取 `clover.json`�
 
 ### 逐个加载
 
-按排好的顺序依次处理（如果某个前置硬依赖加载失败，依赖它的下游插件也会标记为失败，日志输出 `a dependency failed to load`）：
+按拓扑顺序依次处理（若某个必需依赖加载失败，依赖它的下游插件也标记为失败，日志输出 `a dependency failed to load`）：
 
-- **`native`**：检查入口路径，使用 `CloverNT::Shim` 绑定动态符号，加载动态库（Windows 下加载影子副本），查找并调用 `clovernt_plugin_load`。
+- **`native`**：检查入口路径；桌面模式下通过 `CloverNT::Shim` 绑定动态符号（无头模式跳过 Shim），加载动态库（Windows 下加载临时副本），查找并调用 `clovernt_plugin_load`。
 - **`js`**：加入 JS 待加载队列，在桌面 `electron` 模块首次加载（或无头 Node 环境就绪）后依次执行。
 - **`mixed`**：先同步加载全部激活的 `native` 子插件，再将 `js` 子插件排入 JS 队列，最后将自定义类型子插件交给对应加载器；任一子插件失败时按逆序回滚本插件已加载的子插件。
 - **自定义类型**：等 `native` 与 `js` 阶段处理完后，交给已注册的对应外部加载器处理。
@@ -76,7 +76,7 @@ CloverCore 遍历 `plugins/` 下的每个一级子目录并读取 `clover.json`�
 加载 `native` 插件（或 `mixed` 中的 `native` 子插件）时按以下步骤执行：
 
 1. 检查 `entry` 是否为指向插件目录内普通文件的相对路径，不合法则报告 `invalid entry path`。
-2. 加载动态库：Windows 上加载的是入口 DLL 的影子副本，同目录下的依赖库仍从原路径加载（插件目录保留在 DLL 搜索路径中）；Linux 与 macOS 上原地调用 `dlopen`，插件自带的依赖库分别通过 ELF `RUNPATH`（`$ORIGIN`）或 Mach-O `LC_RPATH`（`@loader_path`）定位（macOS 上加载前会自动移除隔离扩展属性，并在代码签名校验不通过时重新执行 ad-hoc 代码签名）。
+2. 加载动态库：Windows 下加载入口 DLL 的临时副本，同目录下的依赖库仍从原路径加载（插件目录保留在 DLL 搜索路径中）；Linux 与 macOS 上直接调用 `dlopen`，插件自带的依赖库分别通过 ELF `RUNPATH`（`$ORIGIN`）或 Mach-O `LC_RPATH`（`@loader_path`）定位（macOS 上加载前自动移除隔离扩展属性，并在代码签名校验不通过时重新执行 ad-hoc 代码签名）。
 3. 查找导出函数 `clovernt_plugin_load`，未找到时报告 `does not export clovernt_plugin_load`。
 4. 将 `PluginManager::currentPlugin()` 设为当前插件，在异常捕获保护下调用 `load()`：
 
@@ -88,7 +88,7 @@ CloverCore 遍历 `plugins/` 下的每个一级子目录并读取 `clover.json`�
     },
     'load() 返回 false': {
       type: '加载失败',
-      description: '清理该插件已注册的 Hook、补丁、事件监听器与跨语言反射句柄，关闭动态库并删除影子副本，状态变为 Failed，记录 load callback failed。',
+      description: '清理该插件已注册的 Hook、补丁、事件监听器与跨语言反射句柄，关闭动态库并删除临时副本，状态变为 Failed，记录 load callback failed。',
     },
     'load() 抛出 C++ 异常': {
       type: '加载失败',
@@ -137,7 +137,7 @@ CloverCore 遍历 `plugins/` 下的每个一级子目录并读取 `clover.json`�
 通过 `PluginManager::unloadPlugin`（或 JS `clovernt.unloadPlugin`）主动卸载插件时，需要满足以下条件：
 
 - 目标不是 `CloverCore`，且当前状态为 `Loaded` 或 `Failed`；
-- 没有任何已加载的插件依赖它（包括硬依赖与软依赖，否则报告 `<X> cannot be unloaded because <Y> depends on it`）；
+- 没有任何已加载插件依赖它（包括必需依赖与可选依赖，否则报告 `<X> cannot be unloaded because <Y> depends on it`）；
 - `native` 插件必须定义了 `bool unload()`（否则报告 `does not support hot unload`）；
 - `native` 插件不能在自己的代码里卸载自己（包括它的事件回调、Hook detour 与自建线程），否则报告 `cannot be unloaded while the calling thread is running its code`。
 
@@ -147,8 +147,8 @@ Native 插件主动卸载的执行顺序如下：
 2. 先将该插件名下的全部 Hook **挂起**，保证卸载期间不再有新调用进入插件代码。
 3. 在异常捕获保护下调用 `unload()`。
 4. 如果 `unload()` 返回 `false` 或抛出异常，框架**把挂起的 Hook 恢复回去**，状态还原为 `Loaded` 并返回 `CallbackFailed`。
-5. 如果 `unload()` 返回 `true`，框架移除该插件的 Hook、内存补丁、事件监听器与 Bridge 端点，等待正在执行的回调全部返回，并撤销该插件通过 `CloverNT::Reflect` 导出的所有对象与函数句柄。
-6. 关闭动态库并确认模块确实已从进程地址空间卸下：若仍有外部引用使模块留在进程内，报告 `library stays loaded after being freed`，状态变为 `Failed`；否则删除影子副本，状态变更为 `Unloaded`。
+5. 若 `unload()` 返回 `true`，框架移除该插件的 Hook、内存补丁、事件监听器与 Bridge 端点，通过跳板池等待在途调用完成（Quiesce），确保所有执行中的 Hook detour 与回调均已返回，撤销该插件通过 `CloverNT::Reflect` 导出的所有对象与函数句柄，并清除该插件关联的存储与配置句柄缓存。
+6. 关闭动态库并确认模块已从进程地址空间卸载：若仍有外部引用使模块驻留进程内，报告 `library stays loaded after being freed`，状态变为 `Failed`；否则删除临时副本，状态变更为 `Unloaded`。
 
 <Callout type="warn">
   动态库在步骤 6 完成后会从进程地址空间彻底卸下。
@@ -165,9 +165,9 @@ Native 插件主动卸载的执行顺序如下：
 | 运行时热卸载 | 需定义 `unload()` | 支持 | 全部激活子插件均可卸载时支持 | 由加载器处理 |
 | 运行时热重载 | 需定义 `unload()` | 支持 | 全部激活子插件均可卸载时支持 | 由加载器处理 |
 
-运行时调用 `loadPlugin` 或 `reloadPlugin` 时，框架会重新读取磁盘上最新的 `clover.json`，并完整检查平台兼容性、硬依赖版本以及与所有已加载插件的双向 `conflicts` 冲突。
+运行时调用 `loadPlugin` 或 `reloadPlugin` 时，框架重新读取磁盘上最新的 `clover.json`，并完整检查平台兼容性、必需依赖版本以及与所有已加载插件的双向 `conflicts` 冲突。
 
-JS 插件热重载时，框架会销毁该插件在主进程专属的 `v8::Module` 模块图并清除关联的 CommonJS 缓存，同时递增渲染侧重载代数（`@v<epoch>`）。
+JS 插件热重载时，框架销毁该插件在主进程专属的 `v8::Module` 模块图，清除关联的 CommonJS 缓存与 `preloadEntry` 编译缓存，清除该插件的存储句柄缓存，并递增渲染侧重载版本号（`@v<epoch>`）。
 
 仅包含 `rendererEntry` 的插件会直接通知已打开窗口热更新，无需刷新窗口；包含 `preloadEntry` 的插件在卸载或重载时，主进程会先通知已打开的顶层窗口执行 `preloadEntry` 注册的清理回调，随后刷新窗口。
 
@@ -177,7 +177,7 @@ JS 插件热重载时，框架会销毁该插件在主进程专属的 `v8::Modul
 
 - 插件处于 `Loaded` 状态且定义了 `bool unload()`；
 - 没有其他已加载插件依赖该插件；
-- 重新读取的 `clover.json` 合法、`type` 仍为 `native`、平台匹配、硬依赖均已加载且不存在双向冲突；
+- 重新读取的 `clover.json` 合法、`type` 仍为 `native`、平台匹配、必需依赖均已加载且不存在双向冲突；
 - 调用线程不在该插件自己的代码调用栈中。
 
 检查通过后先执行完整卸载流程（若 `unload()` 失败则恢复 Hook 并保持已加载状态）。
@@ -191,21 +191,21 @@ JS 插件热重载时，框架会销毁该插件在主进程专属的 `v8::Modul
 CloverCore 使用插件根目录下的 `.disabled` 空文件（`<plugins>/<插件名>/.disabled`）作为跨进程重启持久化的禁用标记：
 
 - **启动与扫描行为**：插件目录下存在 `.disabled` 文件时，`PluginManager::scan()` 与前端设置界面仍会正常解析并展示该插件的元数据（标记 `disabled = true`），但启动自动加载与 `rescan()` 均不会加载它。
-- **持久化禁用（`disablePlugin`）**：在目标插件目录下创建 `.disabled` 文件。如果插件当前已加载且支持热卸载，会立即同步卸载；如果目标属于不支持热卸载的常驻 Native 插件，`.disabled` 仍会写入成功，插件在当前进程继续保持运行，并在下次重启客户端时跳过加载。
+- **持久化禁用（`disablePlugin`）**：在目标插件目录下创建 `.disabled` 文件。若插件当前已加载且支持热卸载，立即同步卸载；若目标为不支持热卸载的原生插件，`.disabled` 仍写入成功，插件在当前进程继续运行，下次重启客户端时跳过加载。
 - **持久化启用（`enablePlugin`）**：删除目标插件目录下的 `.disabled` 文件（若存在），并在插件尚未加载时立即执行 `loadPlugin`。
 - **与临时加载/卸载的区别**：`unloadPlugin` 仅在当前进程生命周期内卸载插件，不会创建 `.disabled`，下次启动客户端时仍会按默认规则自动加载；手动在文件管理器中新建或删除 `.disabled` 文件具有完全相同的效果。
 
-### 影子副本
+### 临时副本
 
-Windows 在加载 DLL 期间会锁定磁盘原文件，导致重新编译时无法覆盖。为此，CloverCore 在 Windows 下先把入口 DLL 复制一份影子副本再加载：
+Windows 在加载 DLL 期间会锁定磁盘原文件，导致重新编译时无法覆盖。因此，CloverCore 在 Windows 下先将入口 DLL 复制为临时副本再加载：
 
 - 副本存放在 `%TEMP%\CloverNT\images\<进程ID>\<插件名>-<序号>\` 下，保持原文件名不变；
-- `plugins/<插件名>/` 下的原始 DLL 始终可写，重新编译覆盖后直接调用热重载即可生效；
-- 主动卸载成功后立即删除副本；进程退出或异常终止留下的旧副本，会在下次加载 Native 插件时自动清理（仍在运行中的进程副本不受影响）；
-- 只有入口 DLL 会复制影子副本，同目录下的其他依赖 DLL 仍从原位置加载并在加载期间被系统锁定，更新依赖 DLL 前需先卸载插件；
-- 调用 `GetModuleFileName` 拿到的是 `%TEMP%` 下的副本路径，读取插件自身目录里的文件请使用 `PluginBase::directory()`。
+- `plugins/<插件名>/` 下的原始 DLL 始终可写，重新编译覆盖后直接热重载即可生效；
+- 主动卸载成功后立即删除副本；进程退出或异常终止遗留的旧副本，在下次加载 Native 插件时自动清理（运行中进程的副本不受影响）；
+- 仅入口 DLL 创建临时副本，同目录下的其他依赖 DLL 仍从原路径加载并在加载期间被系统锁定，更新依赖 DLL 前先卸载插件；
+- 调用 `GetModuleFileName` 返回 `%TEMP%` 下的副本路径；读取插件目录内的文件应使用 `PluginBase::directory()`。
 
-Linux 与 macOS 的 `dlopen` 不会锁定磁盘文件，因此直接原地加载。替换运行中的 `.so` 或 `.dylib` 时应采用写入新文件后重命名覆盖的方式（链接器默认行为；macOS 上新生成的二进制文件需包含有效的代码签名），不要直接原地改写正在被内存映射的文件。
+Linux 与 macOS 的 `dlopen` 不锁定磁盘文件，直接从原路径加载。替换运行中的 `.so` 或 `.dylib` 时，采用写入新文件后重命名覆盖的方式（链接器默认行为；macOS 上新生成的二进制文件须具备有效代码签名），勿直接改写已映射的文件。
 
 ## 资源清理职责划分
 
@@ -221,13 +221,13 @@ Linux 与 macOS 的 `dlopen` 不会锁定磁盘文件，因此直接原地加载
       type: 'native / js',
       description: '按所属插件标识批量移除事件监听器及 Bridge 暴露项、RPC、数据流与共享内存句柄，等待正在执行的回调返回，并将导出的 CloverNT::Reflect 对象与 Callable 标记为已撤销（ObjectRevoked）。',
     },
-    'CloverContext 与渲染层托管项': {
+    'CloverContext 与渲染层自动清理资源': {
       type: 'js',
       description: '主进程的 ctx.ipc、ctx.windows、ctx.setTimeout、ctx.setInterval、ctx.app.on、ctx.ipcMain.on 与 handle、ctx.onHeadersReceived、ctx.events.on、ctx.onUnload、入口返回清理函数（按注册的相反顺序执行），preloadEntry 返回的清理函数与 onUnload，以及 ESM rendererEntry 注册的 page、dom、webpack、stores、vue、chat 钩子与 ui.registerSettingsPage 设置页。',
     },
     'JS 模块图与缓存': {
       type: 'js',
-      description: '释放主进程专属 v8::Module 模块图与插件级 CommonJS 缓存，递增渲染层重载代数 @v<epoch>。',
+      description: '释放主进程专属 v8::Module 模块图、插件级 CommonJS 缓存与 preloadEntry 编译器缓存（mtime+size），清除关联的存储与配置缓存，并递增渲染层重载版本号 @v<epoch>。',
     },
   }}
 />
@@ -237,7 +237,7 @@ Linux 与 macOS 的 `dlopen` 不会锁定磁盘文件，因此直接原地加载
 - 自己创建的线程（如 `std::thread`、`std::jthread`、Node `Worker`）
 - 打开的文件、数据库连接或网络连接（socket）
 - 手动申请的堆内存或系统句柄
-- 未经过 `ctx` 托管、直接调用 `ctx.electron` 原生接口创建的窗口或全局监听器
+- 未经 `ctx` 注册、直接调用 `ctx.electron` 原生接口创建的窗口或全局监听器
 
 <Tabs items={['C++', 'JavaScript']}>
   <Tab value="C++">
@@ -245,7 +245,7 @@ Linux 与 macOS 的 `dlopen` 不会锁定磁盘文件，因此直接原地加载
 ```cpp
 bool unload() {
     mWorker.request_stop();
-    mWorker.join(); // 必须在 unload() 返回前停掉并等待线程退出
+    mWorker.join(); // 在 unload() 返回前停止并等待线程退出
     return true;
 }
 ```
@@ -274,9 +274,9 @@ export default definePlugin({
 退出流程与运行时主动卸载有以下区别：
 
 - **不会中断或回滚**：某个插件的 `unload()` 返回失败或抛错时，只会汇总记录到 `shutdown plugin unload reported errors: ...`，仍会强制清理其 Hook 与监听器并继续处理下一个插件。
-- **常驻插件同样停止**：未定义 `unload()` 的 Native 插件也会在此时撤掉全部 Hook 并移除事件监听器。
+- **不可热卸载插件同样停止**：未定义 `unload()` 的 Native 插件也会在此时移除全部 Hook 与事件监听器。
 - **动态库保留至进程结束**：退出阶段不调用 `FreeLibrary` 或 `dlclose` 关闭 Native 动态库，避免宿主残留后台线程在退出尾声访问已卸载代码段，日志记录 `<名称> stopped (library retained until exit)`。
-- **JS 退出处理**：JS 插件的 `onUnload`、`ctx.onUnload` 与函数式入口返回的清理回调照常执行，但跳过定时器、IPC 处理器等随进程销毁即可释放的托管项逐一解绑。
+- **JS 退出处理**：JS 插件的 `onUnload`、`ctx.onUnload` 与函数式入口返回的清理回调照常执行，跳过随进程销毁自动释放的定时器、IPC 处理器等逐项解绑操作。
 
 ## 运行时管理插件
 

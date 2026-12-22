@@ -34,9 +34,9 @@ import type {
 
 通过 `ctx.bridge`、`clovernt.bridge` 或 `clover:bridge` 访问。
 
-同一个 `mixed` 混合插件内的 C++ 子插件与主进程 JS 子插件共享同一个私有命名空间，直接按名称即可互相调用。
+同一个 `mixed` 混合插件内的 C++ 子插件与主进程 JS 子插件共享私有命名空间，按名称直接互相调用。
 
-访问其他插件设为 `visibility: "public"` 的公开能力时，通过 `bridge.peer(pluginName)` 获取目标插件的句柄。
+访问其他插件 `visibility: "public"` 的公开接口时，调用 `bridge.peer(pluginName)` 获取对端句柄。
 
 <TypeTable
   type={{
@@ -404,7 +404,7 @@ import type {
 
 在来源为 `app://.` 的顶层渲染进程页面中，调用 `cloverntRenderer.bridge.plugin(pluginName)`（接口类型为 `CloverRendererBridgeApi`）可以取得指向目标插件的 `CloverRendererPluginBridge` 实例。
 
-通过它无需手写 `ipcMain.handle` 中转代码，即可直接调用目标插件开放了 `exposure: "renderer"`（或 C++ `Bridge::Exposure::Renderer`）的 RPC 端点与数据流。
+通过它无需手动编写 `ipcMain.handle` 中转代码，即可直接调用目标插件开放了 `exposure: "renderer"`（或 C++ `Bridge::Exposure::Renderer`）的 RPC 端点与数据流。
 
 页面刷新或关闭时，主进程会自动释放该页面持有的全部流订阅句柄。
 
@@ -425,7 +425,7 @@ import type {
     },
     'callWire(name, frame)': {
       type: '(name: string, frame: Uint8Array) => Promise<Uint8Array>',
-      description: '以 CloverWire 二进制帧调用目标插件的 RPC 端点。\n主进程网关不解码中间数据，直接将字节帧转发给目标端点并原样带回响应帧。',
+      description: '以 CloverWire 二进制帧调用目标插件的 RPC 端点。\n主进程网关不解码中间负载，直接转发字节帧并返回响应帧。',
       parameters: [
         { name: 'name', description: '目标 RPC 端点名称。' },
         { name: 'frame', description: 'CloverWire 请求字节帧 Uint8Array。' },
@@ -538,7 +538,7 @@ import type {
     },
     'Wire.struct(shape)': {
       type: '<Shape extends Record<string, WireSchema<any>>>(shape: Shape) => WireSchema<InferStruct<Shape>>',
-      description: '构造结构体 Schema（签名 "struct{key:sig;...}"），对应 C++ 聚合体 struct。\n字段声明顺序与名称必须与 C++ 结构体完全一致；由 Wire.optional 包装的字段会自动记入头部存在性位图，并在 TS 类型中推导为可选属性。',
+      description: '构造结构体 Schema（签名 "struct{key:sig;...}"），对应 C++ 聚合结构体。\n字段声明顺序与名称须与 C++ 结构体一致；Wire.optional 包装的字段记入头部存在位图，并在 TS 类型中推导为可选属性。',
       parameters: [{ name: 'shape', description: '按 C++ 字段顺序排列的 { 字段名: WireSchema } 对象。' }],
       returns: '结构体类型的 WireSchema。',
     },

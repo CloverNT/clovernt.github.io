@@ -1,11 +1,12 @@
 ---
 title: 跨语言通信 (Bridge)
-description: Bridge 跨语言对象注册表、结构化与二进制 RPC、有界 Stream 数据流、命名共享内存与 PeerScope
+description: Bridge 跨语言对象注册表、结构化与二进制 RPC、有界 Stream 数据流、命名共享内存、对象所有权与 PeerScope
 icon: Cable
 ---
 
 ```cpp title="引入"
 #include <CloverNT/API/Bridge.hpp>
+#include <CloverNT/API/Bridge/BridgeOwnership.hpp> // RevocableObjectCell、BorrowedObjectHandle
 ```
 
 `CloverNT::Bridge` 命名空间用于同一个混合插件内部（C++、主进程 JS 与渲染进程前端之间）以及不同插件之间的对象共享、RPC 调用、有界多生产者数据流与共享内存通信。
@@ -44,11 +45,11 @@ icon: Cable
     },
     'ExecutionPolicy::JsThread': {
       type: '1 (std::uint8_t)',
-      description: '将调用切换到主进程 Node.js 与 V8 Isolate 线程执行。',
+      description: '将调用切换到主进程 Node.js 与 V8 Isolate 线程执行（覆盖结构化 RPC、Wire RPC 与渲染进程网关全部 4 条路径）。',
     },
     'ExecutionPolicy::WorkerPool': {
       type: '2 (std::uint8_t)',
-      description: '在异步调用（callAsync、JS 调用或渲染进程调用）时，将任务派发到后台工作线程池执行，避免阻塞 V8 主事件循环。',
+      description: '在异步调用（callAsync、JS 调用或渲染进程调用）时，将任务派发到有界后台工作线程池执行，避免阻塞 V8 主事件循环。',
     },
     'OverflowPolicy::DropOldest': {
       type: '0 (std::uint8_t)',
@@ -177,9 +178,9 @@ icon: Cable
   }}
 />
 
-## RAII 句柄（`ScopedHandle`）
+## RAII 句柄与对象所有权（`ScopedHandle`、`BridgeOwnership.hpp`）
 
-`ScopedHandle` 管理 RPC 端点注册或数据流订阅的生命周期，不可复制、仅支持移动，析构时自动注销。
+`ScopedHandle` 管理 RPC 端点或数据流订阅的生命周期，仅支持移动，析构时自动注销。跨语言暴露的 C++ 实例所有权单元定义于 `<CloverNT/API/Bridge/BridgeOwnership.hpp>`，并在 `CloverNT::Reflect` 中重导出。
 
 <TypeTable
   type={{
@@ -208,6 +209,10 @@ icon: Cable
       description: '放弃 RAII 自动注销并将句柄置空。\n资源继续保持有效，直到显式调用 Bridge::unhandle、Bridge::unsubscribe 或所属插件卸载。',
       returns: '释放出的底层 BridgeHandleId。',
     },
+    'RevocableObjectCell / BorrowedObjectHandle / RegisterPluginObjectCell': {
+      type: 'Bridge/BridgeOwnership.hpp',
+      description: 'RevocableObjectCell 包装共享 C++ 实例并提供 pin() -> Expected<PinnedAccess>（联动 PluginActivity）与卸载时 revoke()；BorrowedObjectHandle 绑定 BorrowLease 作用域；RegisterPluginObjectCell 登记插件名下的可撤销对象单元。',
+    },
   }}
 />
 
@@ -215,9 +220,9 @@ icon: Cable
 
 `Bridge` 类的全部成员均为静态方法（不可实例化）。
 
-未设置特定插件上下文时，操作默认关联到 `Reflect::currentOwnerPluginName()`。
+未设置特定插件上下文时，操作默认关联到 `Plugin::CurrentOwnerPluginName()`。
 
-在继承 `PluginBase` 的插件类中，调用 `this->bridge()` 可获取已绑定当前插件（或混合插件子插件）`ownerKey` 的 `Plugin::ScopedBridgeFacade` 对象，它提供 `expose`、`handle` 与 `peer` 转发方法。
+在继承 `PluginBase` 的插件类中，调用 `this->bridge()` 或 `context().bridge()` 可获取已绑定当前插件（或混合插件子插件）`ownerKey` 的 `Plugin::ScopedBridgeFacade` 对象，它提供 `expose`、`handle` 与 `peer` 转发方法。
 
 ### 值与对象注册表
 
@@ -273,7 +278,7 @@ icon: Cable
       description: '注册跨语言 RPC 处理函数。',
       parameters: [
         { name: 'name', description: 'RPC 端点名称。' },
-        { name: 'fn', description: '具有唯一调用签名的函数或 Lambda。参数支持按值、const T&、Reflect::Borrowed<T>、ByteView、TypedView<U> 以及末尾连续的 std::optional<T>；返回值支持 void、T、Expected<T> 与异步 Reflect::Async<T>（即 Async::Future<T>）。' },
+        { name: 'fn', description: '具有唯一调用签名的函数或 Lambda。参数支持按值、const T&、Reflect::Borrowed<T>、ByteView、TypedView<U> 以及末尾连续的 std::optional<T>；返回值支持 void、T、Expected<T>、Async::Future<T> 与 Reflect::Async<T>。' },
         { name: 'options', description: '可见性、渲染进程开放范围与执行线程策略。' },
       ],
       returns: '成功返回管理该端点的 ScopedHandle。',
@@ -297,7 +302,7 @@ icon: Cable
     },
     'Bridge::callAsync<R>': {
       type: 'template <class R = void, class... Args> static Reflect::Async<R> callAsync(std::string_view name, const Args&... args)',
-      description: '异步调用当前插件命名空间下的 RPC 端点，统一返回 Reflect::Async<R>（即 Async::Future<R>）。',
+      description: '异步调用当前插件命名空间下的 RPC 端点，返回跨语言异步句柄 Reflect::Async<R>（支持 co_await 与 .then()）。',
       parameters: [
         { name: 'name', description: '目标 RPC 端点名称。' },
         { name: 'args...', description: '传给端点的实参列表。' },
@@ -309,7 +314,7 @@ icon: Cable
       description: '使用 CloverWire 二进制请求帧同步调用当前插件命名空间下的 RPC 端点。',
       parameters: [
         { name: 'name', description: '目标 RPC 端点名称。' },
-        { name: 'requestFrame', description: '由 Reflect::encodeWireArgs 编码的二进制请求数据。' },
+        { name: 'requestFrame', description: '由 Reflect::EncodeWireArgs 编码的二进制请求数据。' },
       ],
       returns: '编码后的 CloverWire 响应帧 ByteBuffer；如果目标端点不支持二进制编码则返回 SchemaMismatch。',
     },
@@ -409,9 +414,7 @@ auto rpcHandle = bridge().handle(
 
 ### 命名共享内存（`SharedMemory`）
 
-命名共享内存会分配与 V8 `SharedArrayBuffer` 共用同一块物理内存页的缓冲区。
-
-C++ 与主进程 JS 可以直接通过原子操作读写同一段内存，无需序列化拷贝。
+命名共享内存会分配与 V8 `SharedArrayBuffer` 共用同一块物理内存页的缓冲区。C++ 与主进程 JS 可以直接通过原子操作读写同一段内存，无需序列化拷贝。
 
 <TypeTable
   type={{
@@ -427,7 +430,7 @@ C++ 与主进程 JS 可以直接通过原子操作读写同一段内存，无需
     },
     'Bridge::closeSharedMemory': {
       type: 'static bool closeSharedMemory(std::string_view name) noexcept',
-      description: '从当前插件命名空间注册表中移除指定名称的共享内存项。\n已经拿到的 ByteBuffer 与 SharedArrayBuffer 引用在各自释放前仍可正常读写。',
+      description: '从当前插件命名空间注册表中移除指定名称的共享内存项。\n已获取的 ByteBuffer 与 SharedArrayBuffer 引用在释放前仍可正常读写。',
       parameters: [
         { name: 'name', description: '共享内存块名称。' },
       ],

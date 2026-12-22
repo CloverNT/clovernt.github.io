@@ -4,16 +4,19 @@ description: AuthService 登录状态与认证流程接口、TicketService 网�
 icon: KeyRound
 ---
 
-`AuthService`（`nt().auth()` / `nt.auth`）负责查询登录状态，管理扫码登录、密码登录、快速登录、设备锁短信验证以及账号登出。
+`AuthService`（`CloverNT::Nt::Client().auth()` / `nt.auth`）负责查询登录状态，管理扫码登录、密码登录、快速登录、设备锁短信验证以及账号登出。
 
-`TicketService`（`nt().ticket()` / `nt.ticket`）负责获取 `ClientKey`、`skey`、`pskey`、`pt4_token`、`OpenID`、网页 Cookie、CSRF Token 以及第三方互联签名。
+`TicketService`（`CloverNT::Nt::Client().ticket()` / `nt.ticket`）负责获取 `ClientKey`、`skey`、`pskey`、`pt4_token`、`OpenID`、网页 Cookie、CSRF Token 以及第三方互联签名。
 
 <Tabs items={['C++', 'JavaScript / TypeScript']}>
   <Tab value="C++">
 
 ```cpp
-#include <CloverNT/API/Nt/Services/AuthAndTicketService.hpp>
-#include <CloverNT/API/Nt/Types/AuthAndTicketTypes.hpp>
+#include <CloverNT/Nt/Services/NtClient.hpp>
+#include <CloverNT/Nt/Services/AuthService.hpp>
+#include <CloverNT/Nt/Services/TicketService.hpp>
+#include <CloverNT/Nt/Types/AuthTypes.hpp>
+#include <CloverNT/Nt/Types/TicketTypes.hpp>
 ```
 
   </Tab>
@@ -66,7 +69,7 @@ import type {
 
 <Callout type="info" title="扫码与无头模式登录流程">
   - **扫码登录**：先调用 `auth.fetchQrCode()` 获取二维码图片或终端字符画，再调用 `auth.startQrPolling()` 开始轮询状态；手机扫码与确认登录时会分别触发 [`clovernt:login-qrcode-scanned`](/docs/nt-api/events) 与 [`clovernt:ready`](/docs/nt-api/events) 事件。
-  - **免密快速登录**：曾在本机成功登录且本地凭据未过期的账号可通过 `auth.getQuickLoginList()` 查询，随后调用 `auth.quickLogin(uin)` 即可免扫码登录。
+  - **快速登录**：调用 `auth.getQuickLoginList()` 查询本地凭据未过期的历史账号，随后调用 `auth.quickLogin(uin)` 直接登录，无需重新扫码或输入密码。
   - **设备锁短信验证**：当登录过程触发短信验证并派发 [`clovernt:login-verify-required`](/docs/nt-api/events) 事件后，调用 `auth.submitSmsCode(code)` 提交短信验证码即可继续完成登录。
 </Callout>
 
@@ -110,7 +113,7 @@ import type {
     'quickLogin(uin)': {
       type: 'Future<void>',
       typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
-      description: '使用本机已保存的历史登录凭据免密快速登录指定账号。\n目标账号必须存在于 getQuickLoginList() 结果中且本地凭据未过期。',
+      description: '使用本地已保存的历史凭据快速登录指定账号。\n目标账号须存在于 getQuickLoginList() 结果中且本地凭据未过期。',
       parameters: [
         { name: 'uin', description: '目标 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
       ],

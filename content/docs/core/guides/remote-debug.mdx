@@ -4,7 +4,7 @@ description: 通过 WebSocket 与 JSON-RPC 2.0 远程访问桌面模式与无头
 icon: Terminal
 ---
 
-CloverCore 内置零外部依赖的 **WebSocket + JSON-RPC 2.0** 远程调试服务，同时支持**桌面模式（Desktop）**与**无头模式（Headless）**，用于在不修改页面或重启进程的情况下执行插件热重载、订阅实时日志、检查事件总线与 Bridge、调用 NT 业务接口以及运行即时代码求值（REPL）。
+CloverCore 内置无外部依赖的 **WebSocket + JSON-RPC 2.0** 远程调试服务，同时支持**桌面模式（Desktop）**与**无头模式（Headless）**。通过该服务可在不重启进程的情况下执行插件热重载、订阅实时日志、检查事件总线与 Bridge、调用 NT 业务接口并运行交互式代码求值（REPL）。
 
 <Callout type="info">
   桌面 QQ 原生移除了 Chromium DevTools，因此远程调试不提供打开 DevTools 的接口，而是通过结构化的运行时设施接口与 `eval.run` 满足主进程和渲染进程的调试需求。
@@ -99,7 +99,7 @@ CloverCore 与业务插件一样使用统一配置目录，远程调试配置文
 
 ### 特殊数据类型编解码
 
-为了在 JSON 中无损传递 64 位 UIN（`bigint`）、二进制缓冲区（`Uint8Array`）与异常对象，协议统一使用 `$type` 包装对象；向 `events.emit`、`bridge.call`、`nt.call` 传参时同样支持反向还原：
+为在 JSON 中完整传递 64 位 UIN（`bigint`）、二进制缓冲区（`Uint8Array`）与异常对象，协议统一使用 `$type` 包装对象；向 `events.emit`、`bridge.call`、`nt.call` 传参时同样支持反向还原：
 
 | JS / C++ 类型 | JSON 编码表示 | 支持作为入参还原 |
 | --- | --- | --- |
@@ -138,10 +138,10 @@ CloverCore 与业务插件一样使用统一配置目录，远程调试配置文
 CloverCore 内部维护最近 `500` 条跨 C++ 与 JS 的全局日志环形缓冲，即使在连接调试器前打印的启动日志也可直接回溯。
 
 - **`logs.recent`**：参数 `{ limit?: number, minLevel?: number | string, title?: string }`（`limit` 默认 `100`，上限 `500`；`minLevel` 支持 `0..4` 或 `"debug" | "info" | "warn" | "error" | "fatal"`）。
-- **`logs.subscribe`**：参数 `{ minLevel?: number | string, title?: string, titles?: string[] }`，返回 `{ subscriptionId }`，实时推送 `logs.entry`。仅当存在活跃日志订阅者时才会挂载底层 C++ 全局日志回调，无订阅时零额外开销。
+- **`logs.subscribe`**：参数 `{ minLevel?: number | string, title?: string, titles?: string[] }`，返回 `{ subscriptionId }`，实时推送 `logs.entry`。仅在存在活跃日志订阅者时挂载底层 C++ 全局日志回调，无订阅时不产生额外开销。
 - **`logs.unsubscribe`**：参数 `{ subscriptionId: number }`。
-- **`logs.listLoggers`**：列出当前注册表中所有存活的 `Logger` 及其 `minLevel`。
-- **`logs.setLevel`**：参数 `{ title: string, level: number | string }`，动态调整指定日志器（或传入 `"*"` 调整全部存活日志器）的最低输出级别。
+- **`logs.listLoggers`**：列出当前注册表中所有已创建的 `Logger` 及其 `minLevel`。
+- **`logs.setLevel`**：参数 `{ title: string, level: number | string }`，动态调整指定日志器（或传入 `"*"` 调整全部已创建日志器）的最低输出级别。
 
 ### 5. 远程代码求值（`eval.run`）
 
@@ -176,7 +176,7 @@ CloverCore 内部维护最近 `500` 条跨 C++ 与 JS 的全局日志环形缓�
 
 ### 8. NT 业务服务（`nt.*`）
 
-- **`nt.services`**：自动枚举 `clovernt.nt` 上的顶层方法与各子服务（如 `msg`、`group`、`friend`、`user`、`file`、`auth`、`system` 等）的方法列表。
+- **`nt.services`**：自动枚举 `clovernt.nt` 上的顶层方法与全部 24 个业务子服务（如 `message`、`group`、`friend`、`user`、`file`、`ocr`、`cache`、`auth`、`system` 等）的方法列表。
 - **`nt.call`**：参数 `{ service?: string, method: string, args?: unknown[], timeoutMs?: number }`，动态调用 `clovernt.nt[service][method](...args)` 并自动等待 Promise 完成。
 
 ### 9. 底层网络包（`packet.*`）
@@ -188,7 +188,7 @@ CloverCore 内部维护最近 `500` 条跨 C++ 与 JS 的全局日志环形缓�
 
 ## 会话级订阅自动回收
 
-所有通过 `*.subscribe` 创建的订阅均绑定在当前 WebSocket 连接会话上。当客户端主动断开、心跳超时或重新生成令牌导致连接关闭时，服务端会自动注销该连接创建的全部日志、插件、事件总线、Bridge 流与网络包监听器，不会残留僵尸回调。
+所有通过 `*.subscribe` 创建的订阅均绑定在当前 WebSocket 连接会话上。客户端断开、心跳超时或重新生成令牌导致连接关闭时，服务端自动注销该连接创建的全部日志、插件、事件总线、Bridge 流与网络包监听器，不留残留回调。
 
 ## 客户端接入示例（Node.js）
 

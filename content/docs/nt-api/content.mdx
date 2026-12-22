@@ -5,11 +5,12 @@ icon: FolderHeart
 ---
 
 ```cpp title="C++ 引入"
-#include <CloverNT/API/Nt/Services/NtClient.hpp>
-#include <CloverNT/API/Nt/Services/FileAndUserServices.hpp>
-#include <CloverNT/API/Nt/Services/ExtendedServices.hpp>
-#include <CloverNT/API/Nt/Types/MediaAndSystemTypes.hpp>
-#include <CloverNT/API/Nt/Types/ExtendedTypes.hpp>
+#include <CloverNT/Nt/Services/NtClient.hpp>
+#include <CloverNT/Nt/Services/SearchService.hpp>
+#include <CloverNT/Nt/Services/CollectionService.hpp>
+#include <CloverNT/Nt/Services/AlbumService.hpp>
+#include <CloverNT/Nt/Types/SearchTypes.hpp>
+#include <CloverNT/Nt/Types/ContentTypes.hpp>
 ```
 
 ```ts title="JavaScript / TypeScript 引入"
@@ -20,7 +21,7 @@ import { album, collection, search } from 'clover:nt';
 
 ## `SearchService`（`nt.search`）
 
-通过 C++ 的 `CloverNT::Nt::client().search()` 或 JS 的 `nt.search` 执行全网用户搜索、公开群聊搜索以及本机缓存检索。
+通过 C++ 的 `CloverNT::Nt::Client().search()` 或 JS 的 `nt.search` 执行全网用户搜索、公开群聊搜索以及本机缓存检索。
 
 <TypeTable
   id="nt-search-api"
@@ -67,7 +68,7 @@ import { album, collection, search } from 'clover:nt';
 
 ## `CollectionService`（`nt.collection`）
 
-通过 C++ 的 `CloverNT::Nt::client().collection()` 或 JS 的 `nt.collection` 查询、创建、删除与搜索当前账号的个人收藏条目。
+通过 C++ 的 `CloverNT::Nt::Client().collection()` 或 JS 的 `nt.collection` 查询、创建、删除与搜索当前账号的个人收藏条目。
 
 <TypeTable
   id="nt-collection-api"
@@ -120,7 +121,7 @@ import { album, collection, search } from 'clover:nt';
 
 ## `AlbumService`（`nt.album`）
 
-通过 C++ 的 `CloverNT::Nt::client().album()` 或 JS 的 `nt.album` 管理 QQ 群相册、读取相册内的照片与视频列表，以及将群聊消息中的媒体直接转存到群相册。
+通过 C++ 的 `CloverNT::Nt::Client().album()` 或 JS 的 `nt.album` 管理 QQ 群相册、读取相册内的照片与视频列表，以及将群聊消息中的媒体直接转存到群相册。
 
 <TypeTable
   id="nt-album-api"
@@ -182,7 +183,7 @@ import { album, collection, search } from 'clover:nt';
 
 ---
 
-## 数据结构（`MediaAndSystemTypes.hpp`、`ExtendedTypes.hpp`）
+## 数据结构（`SearchTypes.hpp`、`ContentTypes.hpp`）
 
 ### `SearchUserResult`
 

@@ -26,9 +26,9 @@ CloverCore 的 [`CloverNT::Nt` 底层网络包](/docs/cpp-api/packet) 基于本�
 - 桌面模式下，对应的安全族必须已由用户手动解锁；锁定时调用一律返回 `0`。
 - `CloverPacketCall` 与接收类函数会**同步阻塞当前调用线程**，必须在自建的后台工作线程中调用，禁止在 UI 线程、Hook detour 或任何 `packet::*` 事件回调中调用。
 
-## 默认上锁与安全状态
+## 默认锁定与安全状态
 
-- **桌面模式（Desktop）**：`Packet` 与 `Credential` 两族接口**默认上锁**，只有用户本人在系统确认框中确认后才会解锁；锁定状态与 `PatchGuard` 配置加密保存在 `CloverLoader.dat` 中（Windows 与 Linux 位于运行时同目录，macOS 桌面模式下默认位于 `~/Library/Application Support/CloverLoader/CloverLoader.dat`）。
+- **桌面模式（Desktop）**：`Packet` 与 `Credential` 两族接口**默认锁定**，须由用户在系统确认框中确认后解锁；锁定状态与 `PatchGuard` 配置加密保存在 `CloverLoader.dat` 中（Windows 与 Linux 位于运行时同目录，macOS 桌面模式下默认位于 `~/Library/Application Support/CloverLoader/CloverLoader.dat`）。
 - **无头模式（Headless）**：不创建 `CloverLoader.dat`，不锁定敏感接口（`CloverGetLocked()` 恒返回 `0`）。
 
 ### 安全族与 PatchGuard 掩码宏
@@ -37,11 +37,11 @@ CloverCore 的 [`CloverNT::Nt` 底层网络包](/docs/cpp-api/packet) 基于本�
   type={{
     CLOVER_FAMILY_PACKET: {
       type: '0x00000001u',
-      description: 'Packet 族锁定标志位（1 为已上锁，0 为已解锁）。\n控制 CloverPacketSend、Call、ReceiveByCommand、ReceiveBySequence，以及 packet::sso::* 与 packet::o3::* 事件。桌面模式默认置 1。',
+      description: 'Packet 族锁定标志位（1 为已锁定，0 为已解锁）。\n控制 CloverPacketSend、Call、ReceiveByCommand、ReceiveBySequence，以及 packet::sso::* 与 packet::o3::* 事件。桌面模式默认置 1。',
     },
     CLOVER_FAMILY_CREDENTIAL: {
       type: '0x00000002u',
-      description: 'Credential 族锁定标志位（1 为已上锁，0 为已解锁）。\n控制 CloverPacketCredential 与 packet::credential 事件。桌面模式默认置 1。',
+      description: 'Credential 族锁定标志位（1 为已锁定，0 为已解锁）。\n控制 CloverPacketCredential 与 packet::credential 事件。桌面模式默认置 1。',
     },
     CLOVER_FAMILY_PATCHGUARD: {
       type: '0x00000004u',
@@ -103,7 +103,7 @@ const int      pgNext   = (pgState & CLOVER_PATCHGUARD_ENABLED) != 0;
 
 - 被锁定的函数调用统一返回 `0`、不调用 `sink`、`outSequence` 写入 `0`，并在日志中输出一条警告；
 - 对应族的 `packet::sso::*`、`packet::o3::*` 或 `packet::credential` 事件不会派发给任何订阅者，网络包照常放行；插件调用 `CloverEventEmit` 发布 `packet::` 开头的保留事件名会被直接拒绝；
-- 运行期间给 `Packet` 族重新上锁时，内存中的近期收包历史会被立即清空，正在等待的 `CloverPacketCall` 与 `CloverPacketReceive*` 也会返回 `0` 而不调用 `sink`；
+- 运行期间重新锁定 `Packet` 族时，内存中的近期收包历史立即清空，等待中的 `CloverPacketCall` 与 `CloverPacketReceive*` 返回 `0` 且不调用 `sink`；
 - `CloverLoader.dat` 与当前机器绑定：文件不存在、损坏或从其他机器拷入时均按全部锁定处理；多个同时运行的桌面 QQ 进程共用同一份 `CloverLoader.dat`，一处变更后其余进程约在 1 秒内同步生效。
 
 ## 数据回调与通道状态
@@ -153,7 +153,7 @@ const int      pgNext   = (pgState & CLOVER_PATCHGUARD_ENABLED) != 0;
         { name: 'bodyLength', description: '包体字节数。' },
         { name: 'timeoutMs', description: '最长等待超时时间（单位：毫秒）。' },
         { name: 'sink', description: '收到响应时的回调函数，不能为 NULL；超时或失败时不调用。' },
-        { name: 'user', description: '透传给 sink 的用户数据指针。' },
+        { name: 'user', description: '传递给 sink 的用户数据指针。' },
       ],
       returns: '收到响应并已调用 sink 返回非 0；发送失败、超时、在网络包事件回调内重入调用或 Packet 族已锁定时返回 0。',
     },
@@ -165,7 +165,7 @@ const int      pgNext   = (pgState & CLOVER_PATCHGUARD_ENABLED) != 0;
         { name: 'commandLength', description: '命令名字节长度。' },
         { name: 'timeoutMs', description: '超时毫秒数（传 0 表示不等待立即返回，不支持无限期等待）。' },
         { name: 'sink', description: '收到匹配包时的回调函数，不能为 NULL。' },
-        { name: 'user', description: '透传给 sink 的用户数据指针。' },
+        { name: 'user', description: '传递给 sink 的用户数据指针。' },
       ],
       returns: '收到匹配包并已调用 sink 返回非 0；超时、失败或 Packet 族已锁定时返回 0。',
     },
@@ -176,7 +176,7 @@ const int      pgNext   = (pgState & CLOVER_PATCHGUARD_ENABLED) != 0;
         { name: 'sequence', description: '目标 SSO 序列号（来自 CloverPacketSend 输出的 outSequence，不能为 0）。' },
         { name: 'timeoutMs', description: '超时毫秒数。' },
         { name: 'sink', description: '收到响应包时的回调函数，不能为 NULL。' },
-        { name: 'user', description: '透传给 sink 的用户数据指针。' },
+        { name: 'user', description: '传递给 sink 的用户数据指针。' },
       ],
       returns: '收到响应并已调用 sink 返回非 0；超时、失败或 Packet 族已锁定时返回 0。',
     },
@@ -192,7 +192,7 @@ const int      pgNext   = (pgState & CLOVER_PATCHGUARD_ENABLED) != 0;
       description: '立即读取最近一次捕获到的登录凭据字节流（包含数字 uin、a2、d2、16 字节 d2Key 与 uid），不阻塞调用线程。',
       parameters: [
         { name: 'sink', description: '接收凭据字节流的回调函数，不能为 NULL。' },
-        { name: 'user', description: '透传给 sink 的用户数据指针。' },
+        { name: 'user', description: '传递给 sink 的用户数据指针。' },
       ],
       returns: '成功读取并已调用 sink 返回非 0；尚未捕获到凭据、接口不可用或 Credential 族已锁定时返回 0。',
     },

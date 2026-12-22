@@ -6,7 +6,7 @@ icon: AppWindow
 
 桌面模式下，QQNT 渲染进程通过 Electron 私有 IPC 通道调用 `wrapper.node` 中的 NTKernel 服务，并接收内核主动推送的状态变更通知。
 
-CloverCore 在主进程提供受插件生命周期托管的 `ctx.ipc`（`clovernt.ipc`）与 `ctx.windows`（`clovernt.windows`），无需逆向不同版本的底层通道格式或手动猴子补丁 `BrowserWindow`，即可按语义命令名拦截业务 IPC 与管理窗口生命周期。
+CloverCore 在主进程提供随插件生命周期自动清理的 `ctx.ipc`（`clovernt.ipc`）与 `ctx.windows`（`clovernt.windows`）。无需逆向底层通道格式或手动替换 `BrowserWindow`，直接按命令名拦截业务 IPC 并管理窗口生命周期。
 
 ```ts title="引入"
 import { clovernt, definePlugin } from '@clovernt/sdk';
@@ -49,7 +49,7 @@ import type {
     },
     'onPush<TPayload>(command, handler, options?)': {
       type: '<TPayload = unknown>(command: CommandMatcher, handler: CloverIpcPushHandler<TPayload>, options?: CloverIpcOptions) => Cleanup',
-      description: '监听并可就地修改或阻断主进程 NTKernel 发往渲染进程的下行推送事件（如消息列表更新、撤回通知、表情配置推送等）。',
+      description: '监听、修改或拦截主进程 NTKernel 发往渲染进程的下行推送事件（如消息列表更新、撤回通知、表情配置推送等）。',
       parameters: [
         { name: 'command', description: '目标下行命令名（如 "nodeIKernelMsgListener/onRecvMsg"）或 RegExp。' },
         { name: 'handler', description: '接收 (payload, ctx) 的同步回调；可直接修改 payload 对象内部属性，或调用 ctx.cancel() 阻止推送到达前端。' },
@@ -90,7 +90,7 @@ import type {
   type={{
     CloverIpcCallContext: {
       type: 'CloverIpcContext & { respond: (result: unknown) => void }',
-      description: 'onRequest 钩子接收的请求上下文。\n调用 ctx.respond(value) 会立即短路本次调用，不再转发给底层 NTKernel，直接把 value 作为响应发回渲染进程（后续仍会经过已注册的 onResponse 链）。',
+      description: 'onRequest 钩子接收的请求上下文。\n调用 ctx.respond(value) 立即拦截本次调用，不再转发给底层 NTKernel，直接返回 value 给渲染进程（后续仍经过已注册的 onResponse 链）。',
     },
     CloverIpcPushContext: {
       type: 'CloverIpcContext & { cancel: () => void; readonly cancelled: boolean }',
@@ -98,7 +98,7 @@ import type {
     },
     'CloverIpcCallHooks<TArgs, TResult>': {
       type: '{ onRequest?: (args: TArgs, ctx: CloverIpcCallContext) => void | Promise<void>; onResponse?: (result: TResult, args: TArgs, ctx: CloverIpcContext) => TResult | void | Promise<TResult | void> }',
-      description: 'onRequest 可直接原地修改入参元组 args 或调用 ctx.respond() 短路；onResponse 接收上一阶段结果 result，返回非 undefined 新值时替换最终返回给前端的数据（返回 undefined 则保留原 result，也可原地修改对象属性）。',
+      description: 'onRequest 可直接修改入参元组 args 或调用 ctx.respond() 拦截并直接返回响应；onResponse 接收上一阶段结果 result，返回非 undefined 新值时替换最终结果（返回 undefined 保留原 result，也可直接修改对象属性）。',
     },
     CloverIpcOptions: {
       type: '{ priority?: number; windows?: readonly CloverWindowKind[] }',
@@ -136,7 +136,7 @@ import type {
   type={{
     'list(filter?)': {
       type: '(filter?: CloverWindowFilter) => CloverWindowInfo[]',
-      description: '列出当前所有存活的 QQ 窗口快照，支持按单个或一组 CloverWindowKind 过滤。',
+      description: '列出当前已打开的 QQ 窗口快照，支持按单个或一组 CloverWindowKind 过滤。',
       parameters: [
         { name: 'filter', description: '可选过滤条件 { kind?: CloverWindowKind | readonly CloverWindowKind[] }。' },
       ],
@@ -144,15 +144,15 @@ import type {
     },
     'reload(filter?)': {
       type: '(filter?: CloverWindowFilter) => number',
-      description: '批量刷新所有匹配的存活窗口（调用底层 webContents.reloadIgnoringCache）。',
+      description: '批量刷新所有匹配的已打开窗口（调用底层 webContents.reloadIgnoringCache）。',
       parameters: [
-        { name: 'filter', description: '可选窗口类别过滤条件；省略时刷新全部受管窗口。' },
+        { name: 'filter', description: '可选窗口类别过滤条件；省略时刷新所有由框架管理的窗口。' },
       ],
       returns: '实际触发刷新的窗口数量。',
     },
     'onBeforeCreate(handler)': {
       type: '(handler: (options: CloverMutableWindowOptions) => void) => Cleanup',
-      description: '在 QQ 每次调用 new BrowserWindow(options) 创建窗口前拦截并原地修改窗口构造选项（如背景透明、Vibrancy 毛玻璃、标题栏样式、最小宽高或字体参数）。',
+      description: '在 QQ 调用 new BrowserWindow(options) 创建窗口前拦截并修改窗口构造选项（如背景透明、Vibrancy 毛玻璃、标题栏样式、最小宽高或字体参数）。',
       parameters: [
         { name: 'handler', description: '接收可写选项对象 options 的同步回调，直接修改 options 属性即可生效。' },
       ],
@@ -160,7 +160,7 @@ import type {
     },
     'onCreated(handler, options?)': {
       type: '(handler: (win: CloverWindowInfo) => Cleanup | void, options?: { immediate?: boolean }) => Cleanup',
-      description: '监听窗口创建完成事件。\n默认 immediate 为 true，注册时会立即对当前已存在的全部窗口补发一次回调；若 handler 返回了清理函数 Cleanup，该清理函数会在对应窗口关闭或插件卸载时自动执行。',
+      description: '监听窗口创建完成事件。\n默认 immediate 为 true，注册时对当前已存在的全部窗口立即触发一次回调；若 handler 返回清理函数 Cleanup，该清理函数会在对应窗口关闭或插件卸载时自动执行。',
       parameters: [
         { name: 'handler', description: '接收窗口快照 win 的回调函数，可选返回绑定到该窗口生命周期的 Cleanup。' },
         { name: 'options', description: '可选配置 { immediate?: boolean }，设为 false 时只监听注册之后新建的窗口。' },
@@ -183,7 +183,7 @@ import type {
     },
     kind: {
       type: 'readonly CloverWindowKind',
-      description: '窗口当前的语义类别；当预热空白窗口导航到实际业务路由后会自动更新为目标类别。',
+      description: '窗口当前类别；预创建的 /blank 空白窗口导航到业务路由后自动更新为目标类别。',
     },
     name: {
       type: 'readonly string',

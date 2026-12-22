@@ -30,7 +30,7 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
 `load` 与 `unload` 不是虚函数，而是由 `CloverNT_REGISTER_PLUGIN` 在编译期通过 C++20 concept 探测出来的：
 
 - 如果没有定义签名为 `bool load()` 的公开成员函数，编译会直接失败并触发 `static_assert` 提示。
-- 如果 `unload` 的名称或返回类型与 `bool unload()` 不一致（例如误写成 `void unload()`），编译期不会报错，但该插件会被识别为常驻不可卸载插件。
+- 若 `unload` 的名称或返回类型与 `bool unload()` 不一致（例如误写成 `void unload()`），编译期不会报错，但该插件会被识别为不可热卸载插件。
 
 <TypeTable
   type={{
@@ -76,31 +76,35 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
     },
     'dataDir()': {
       type: 'std::filesystem::path',
-      description: '返回插件数据目录 Host::pluginDataDirectory(name())，即 <data_dir>/<name>。',
+      description: '返回插件数据目录 Host::PluginDataDirectory(name())，即 <data_dir>/<name>。',
     },
     'configDir()': {
       type: 'std::filesystem::path',
-      description: '返回插件配置目录 Host::pluginConfigDirectory(name())，即 <config_dir>/<name>。',
+      description: '返回插件配置目录 Host::PluginConfigDirectory(name())，即 <config_dir>/<name>。',
     },
     'env()': {
       type: 'Host::EnvironmentInfo',
       description: '返回当前宿主运行环境信息（包含 mode、hasUI、版本号与各目录路径）。',
     },
-    'storage()': {
+    'context()': {
+      type: 'Plugin::PluginContext',
+      description: '返回显式绑定当前插件身份与所有权的轻量值类型句柄，适合安全传入工作线程或独立子模块中使用日志、事件、Bridge、配置、存储与 SQLite。',
+    },
+    'storage() / storage(backend)': {
       type: 'Storage::PluginStorage&',
-      description: '返回绑定到本插件名下的键值持久化存储（JSON 文件位于 <data_dir>/<name>/storage.json）。',
+      description: '返回绑定到本插件名下的持久化键值与文档集合存储（无参时遵循 clover.json 的 storage 字段，默认为 SQLite 后端 <data_dir>/<name>/storage.db；也可显式传入 StorageBackend::Sqlite 或 StorageBackend::Json）。',
+    },
+    'sqlite(filename = "plugin.db")': {
+      type: 'Expected<Storage::SqliteDatabase>',
+      description: '打开当前插件数据目录下的原生 SQLite 数据库（默认开启 WAL、外键约束与忙等待），支持参数化查询、事务与无中间拷贝的反射聚合行映射。',
     },
     'config<T>(defaults = {})': {
       type: 'Storage::PluginConfig<T>',
-      description: '返回基于编译期反射的配置对象（配置文件位于 <config_dir>/<name>/config.json，缺失字段自动补齐默认值）。',
-    },
-    'nt()': {
-      type: 'Nt::NtClient&',
-      description: '返回 QQNT 业务客户端实例（消息、群组、好友、富媒体、票据等），桌面模式与无头模式通用。',
+      description: '返回基于编译期反射的配置对象（配置文件位于 <config_dir>/<name>/config.json，缺失字段自动补齐默认值；reload() 失败时返回错误而不会静默覆盖配置）。',
     },
     'events() / bridge()': {
       type: 'ScopedEventsFacade / ScopedBridgeFacade',
-      description: '返回预绑定当前插件（或混合插件子插件）所属插件标识（ownerKey）的事件总线与 Bridge 接口对象，在后台线程或异步回调中调用也会记在当前插件名下。',
+      description: '返回预绑定当前插件（或混合插件子插件）所属插件标识（ownerKey）的事件总线与 Bridge 接口对象，在后台线程或异步回调中调用仍归属于当前插件。',
     },
     'self()': {
       type: 'NativePlugin&',
@@ -109,12 +113,14 @@ CloverNT_REGISTER_PLUGIN(MyPlugin)
   }}
 />
 
+<Callout type="info" title="访问 QQNT 业务接口">
+  `PluginBase` 与 `<CloverNT/API/CloverNT.hpp>` 不再隐式耦合 QQNT 业务接口（也不再隐式引入 `<Windows.h>`）。调用 QQNT 业务服务时，包含聚合头文件 `<CloverNT/API/Nt.hpp>`（或按需包含 `<CloverNT/Nt/Services/...>`），通过 `CloverNT::Nt::Client()` 访问 24 个业务子服务，桌面模式与无头模式通用。
+</Callout>
+
 <Callout type="warn">
-  不要在插件类的构造函数中调用 `logger()`、`name()`、`directory()` 等函数。
+  勿在插件类构造函数中调用 `logger()`、`name()`、`directory()` 等函数。
 
-  插件实例是在 `clovernt_plugin_load` 中先完成构造、再执行 `bindSelf` 绑定上下文的。
-
-  构造函数执行时还未完成绑定，调用这些函数会抛出 `InvalidStateException`，请将初始化逻辑放在 `load()` 中。
+  插件实例在 `clovernt_plugin_load` 中先构造完成，再执行 `bindSelf` 绑定上下文。构造函数执行时尚未完成绑定，调用这些函数会抛出 `InvalidStateException`。将初始化逻辑放在 `load()` 中。
 </Callout>
 
 ## 插件注册宏
@@ -144,23 +150,23 @@ CloverCore 加载动态库后查找并调用 `clovernt_plugin_load`（未找到�
 不同模块获取默认所有者的方式有所区别：
 
 - **函数 Hook 与内存补丁（`Memory::Hook` 与 `Memory::Patch`）**：`Options::owner` 参数类型为 `std::weak_ptr<Plugin::Plugin>`，默认取 `PluginManager::currentPlugin()`。**只有在框架同步调用该插件的 `load()` 与 `unload()` 期间，`currentPlugin()` 才指向当前插件**。
-- **事件总线、Bridge 与类型反射（`EventBus`、`Bridge`、`Reflect`）**：默认读取线程局部栈 `Reflect::currentOwnerPluginName()`。除了 `load()` 与 `unload()` 期间外，**在归属当前插件的事件回调与跨语言 `Callable` 回调执行期间**也会自动压入 `Reflect::ScopedOwnerPlugin`，但插件自己创建的后台线程不会自动继承该上下文。
+- **事件总线、Bridge 与类型反射（`EventBus`、`Bridge`、`Reflect`）**：默认读取线程局部栈 `Plugin::CurrentOwnerPluginName()`（定义于 `<CloverNT/API/Plugin/PluginActivity.hpp>`）。除了 `load()` 与 `unload()` 期间外，**在归属当前插件的事件回调与跨语言 `Callable` 回调执行期间**也会自动压入 `Plugin::ScopedOwnerPlugin`，但插件自己创建的后台线程不会自动继承该上下文。
 
 <Callout type="error">
   在 `load()` 与 `unload()` 之外安装 Hook（例如在 `Events::DllLoad` 回调里等目标模块加载后再安装 Hook），或在自建后台线程中注册资源时，必须显式指定所有者：
 
-  - **延迟安装 Hook 或补丁**：在 `load()` 中通过 `mSelf = Plugin::PluginManager::instance().currentPlugin()` 保存 `std::weak_ptr<Plugin::Plugin>`，随后在回调中传入 `Memory::Hook::Options{.owner = mSelf}`。注意 `load()` 返回前插件尚未进入已加载列表，不能在 `load()` 内调用 `getPlugin(name())` 获取自身。
-  - **自建线程中注册事件或 Bridge**：优先通过 `PluginBase` 的 `this->events()` 与 `this->bridge()` 调用，或在线程作用域内声明 `Reflect::ScopedOwnerPlugin guard{name()};`。
+  - **延迟安装 Hook 或补丁**：在 `load()` 中通过 `mSelf = Plugin::PluginManager::currentPlugin()` 保存 `std::weak_ptr<Plugin::Plugin>`，随后在回调中传入 `Memory::Hook::Options{.owner = mSelf}`。注意 `load()` 返回前插件尚未进入已加载列表，不能在 `load()` 内调用 `getPlugin(name())` 获取自身。
+  - **自建线程中注册事件或 Bridge**：优先通过 `this->context()` 获取轻量 `PluginContext`（或直接使用 `this->events()` 与 `this->bridge()`），或在线程作用域内声明 `Plugin::ScopedOwnerPlugin guard{name()};`。
 </Callout>
 
-框架无法接管插件自行申请的系统资源（如自建线程、打开的文件、套接字、手动分配的内存）。这些资源必须在 `unload()` 中主动释放；如果无法保证在卸载时清理干净，建议不定义 `unload()`，让插件保持常驻。
+框架无法接管插件自行申请的系统资源（如自建线程、打开的文件、套接字、手动分配的内存）。在 `unload()` 中主动释放这些资源；若无法保证安全清理，不定义 `unload()`，使插件不可热卸载。
 
 ## 热重载
 
 定义了 `bool unload()` 的 Native 插件支持运行时热重载，修改代码后无需重启客户端：
 
 1. 重新编译生成新的动态库文件。
-2. 将新 DLL 直接覆盖到 `plugins/<插件名>/` 下（Windows 平台运行时加载的是临时影子副本，原文件未被锁定）。
+2. 将新 DLL 直接覆盖到 `plugins/<插件名>/` 下（Windows 平台运行时加载临时副本，原文件未被锁定）。
 3. 在设置界面点击「热重载」，或在代码中调用 JS `clovernt.reloadPlugin('MyPlugin')`、C++ `PluginManager::reloadPlugin`。
 
 热重载注意事项：
@@ -202,9 +208,11 @@ project(my-plugin LANGUAGES C CXX)
 
 ### 配置平台链接选项
 
+通过 `FetchContent` 引入源码时，链接 CMake 别名目标 `CloverNT::Core`（或目标 `CloverCore`）；通过预安装 SDK 引入时，调用 `find_package(CloverCore CONFIG REQUIRED)` 并链接导出的 `CloverNT::CloverCore` 与 `CloverNT::CloverCompileOptions`：
+
 ```cmake title="CMakeLists.txt"
 if (WIN32)
-    target_link_libraries(my-plugin PRIVATE CloverCore)
+    target_link_libraries(my-plugin PRIVATE CloverNT::Core) # 安装版 SDK 使用 CloverNT::CloverCore
 elseif (APPLE)
     set_target_properties(my-plugin PROPERTIES BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path")
     target_link_options(my-plugin PRIVATE "LINKER:-undefined,dynamic_lookup")
@@ -244,19 +252,21 @@ set(LIBCXX_ABI_NAMESPACE "__Cr")
 include("${clovercore_SOURCE_DIR}/cmake/Libc++.cmake")
 target_use_libcxx(my-plugin)
 
-# 如果插件直接调用了宿主导出的 Node.js 或 V8 C++ 符号，建议开启 Shim 延迟绑定：
-include("${clovercore_SOURCE_DIR}/cmake/Shim.cmake")
-clovernt_target_enable_shim(my-plugin)
+# 桌面模式下如果插件直接调用了宿主导出的 Node.js 或 V8 C++ 符号，建议开启 Shim 延迟绑定（无头模式无需且不启用 Shim）：
+if (CLOVER_RUNTIME_MODE STREQUAL "desktop")
+    include("${clovercore_SOURCE_DIR}/cmake/Shim.cmake")
+    clovernt_target_enable_shim(my-plugin)
+endif ()
 ```
 
 `Libc++.cmake` 与 CloverCore 共用同一个用户级预构建缓存（详见[编译工具链](/docs/core/getting-started/toolchain)）。
 
-开启 `clovernt_target_enable_shim` 后，框架在加载插件时会自动通过 [`CloverNT::Shim`](/docs/cpp-api/shim) 解析并生成跨版本 V8 与 Node.js 符号的中转函数（Thunk）。
+开启 `clovernt_target_enable_shim` 后，桌面模式框架在加载插件时自动通过 [`CloverNT::Shim`](/docs/cpp-api/shim) 解析跨版本 V8 与 Node.js 符号并生成跳板函数（Thunk）。编写 `raw` 共享库入口时，包含 `<CloverNT/API/LibraryEntrypoint.hpp>` 并使用 `CloverNT_LIBRARY_ENTRYPOINT`（旧名 `LIBRARY_ENTRYPOINT` 已移除）。
 
 </Step>
 <Step>
 
-### 生成清单并拼装产物目录
+### 生成清单并组织产物目录
 
 通过 `clover.json.in` 与构建后拷贝命令，在 `build/dist/<插件名>/` 生成可直接复制部署的插件目录：
 
@@ -300,7 +310,7 @@ configure_file("${CLOVER_MANIFEST_IN}" "${PLUGIN_DIST}/clover.json" @ONLY)
 
 配置要点：
 
-- Linux 与 macOS 下必须给目标设置 `PROPERTIES PREFIX ""`，否则默认编译产物名为 `libMyPlugin.so` 或 `libMyPlugin.dylib`，与填进清单的 `MyPlugin.so` / `MyPlugin.dylib` 对不上。
+- Linux 与 macOS 下须为目标设置 `PROPERTIES PREFIX ""`，否则默认输出 `libMyPlugin.so` 或 `libMyPlugin.dylib`，与清单中的 `MyPlugin.so` / `MyPlugin.dylib` 不一致。
 - 如果工程可能作为子项目被其他仓库通过 `FetchContent` 或 `add_subdirectory` 引入，请将 `CMAKE_BINARY_DIR` 替换为 `CMAKE_CURRENT_BINARY_DIR`。
 
 </Step>

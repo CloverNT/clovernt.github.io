@@ -1,12 +1,12 @@
 ---
 title: 插件上下文
-description: definePlugin / definePreload / definePreloadPlugin / defineRendererPlugin 入口定义与各进程上下文参考
+description: definePlugin / definePreloadPlugin / defineRendererPlugin 入口定义与各进程上下文参考
 icon: Package
 ---
 
 主进程（及无头宿主）加载 JavaScript 插件时，会向插件入口传入 `CloverContext` 实例 `ctx`。
 
-通过 `ctx` 注册的事件监听、Bridge 端点、NT IPC 拦截器、窗口钩子、自定义 IPC 处理器、响应头拦截器、定时器和卸载回调都会记在当前插件（或 `mixed` 混合插件的子插件）名下，在插件卸载或热重载时自动清理。
+通过 `ctx` 注册的事件监听器、Bridge 端点、NT IPC 拦截器、窗口钩子、自定义 IPC 处理器、响应头拦截器、定时器与卸载回调均归属于当前插件（或 `mixed` 混合插件的子插件），在卸载或热重载时自动清理。
 
 ```ts title="src/main.ts"
 import { definePlugin } from '@clovernt/sdk';
@@ -20,17 +20,17 @@ export default definePlugin({
 
 ## 插件入口定义
 
-`definePlugin`、`definePreload`（或 `definePreloadPlugin`）与 `defineRendererPlugin` 分别用于声明主进程、`preload` 与渲染进程入口，使 TypeScript 精确推导对应执行环境的 `ctx` 与卸载清理返回值类型。
+`definePlugin`、`definePreloadPlugin` 与 `defineRendererPlugin` 分别用于声明主进程、`preload` 与渲染进程入口，为 TypeScript 提供对应执行环境的 `ctx` 与卸载清理返回值类型推导（旧版 `definePreload` 与 `@clovernt/sdk/preload` 已移除，统一改用 `definePreloadPlugin`）。
 
 <TypeTable
   type={{
     'definePlugin(plugin)': {
       type: '<T extends PluginDefinition>(plugin: T) => T',
-      description: '声明主进程插件入口并推导 ctx 的类型，运行时原样返回传入的对象或函数。',
+      description: '声明主进程插件入口并推导 ctx 的类型，运行时直接返回传入的对象或函数。',
       parameters: [
         { name: 'plugin', description: '对象钩子形式（PluginHooks）或单函数形式（PluginSetup）的插件入口定义。' },
       ],
-      returns: '原样返回传入的 plugin。',
+      returns: '直接返回传入的 plugin。',
     },
     PluginHooks: {
       type: '{ onLoad: (ctx: CloverContext) => unknown; onUnload?: () => unknown }',
@@ -44,21 +44,17 @@ export default definePlugin({
       type: 'PluginHooks | PluginSetup',
       description: '主进程插件入口联合类型，通常配合 export default 使用。',
     },
-    'definePreload(entry)': {
-      type: '(setup: PreloadSetup) => PreloadSetup | <T extends PreloadHooks>(hooks: T) => T',
-      description: '声明支持卸载清理回调的 preloadEntry 入口（同时由 @clovernt/sdk 与 @clovernt/sdk/preload 导出），运行时原样返回传入的对象或函数。',
-    },
     'definePreloadPlugin(plugin)': {
       type: '<T extends PreloadPluginDefinition>(plugin: T) => T',
-      description: '声明 preloadEntry 入口并推导 ctx: CloverPreloadContext 类型，运行时原样返回传入的对象或函数。',
+      description: '声明 preloadEntry 入口并推导 ctx: CloverPreloadContext 类型（同时由 @clovernt/sdk 与 clover:preload 导出），支持返回 PreloadCleanup 或定义 onUnload。',
     },
     'PreloadPluginHooks / PreloadPluginSetup / PreloadPluginDefinition': {
-      type: '{ onLoad: (ctx: CloverPreloadContext) => unknown } | ((ctx: CloverPreloadContext) => unknown)',
+      type: '{ onLoad: (ctx: CloverPreloadContext) => PreloadSetupResult; onUnload?: () => unknown } | ((ctx: CloverPreloadContext) => PreloadSetupResult)',
       description: 'preload 入口定义类型。CloverPreloadContext 继承 PreloadCloverApi（bridge、log、invoke、send、on），并额外提供当前插件的 name 与已绑定当前插件名称的 logger。',
     },
     'defineRendererPlugin(plugin)': {
       type: '<T extends RendererPluginDefinition>(plugin: T) => T',
-      description: '声明 ESM rendererEntry 入口并推导 ctx: CloverRendererContext 类型，运行时原样返回传入的对象或函数。',
+      description: '声明 ESM rendererEntry 入口并推导 ctx: CloverRendererContext 类型，运行时直接返回传入的对象或函数。',
     },
     'RendererPluginHooks / RendererPluginSetup / RendererPluginDefinition': {
       type: '{ onLoad: (ctx: CloverRendererContext) => unknown; onUnload?: () => unknown } | ((ctx: CloverRendererContext) => unknown | (() => unknown))',
@@ -67,12 +63,12 @@ export default definePlugin({
   }}
 />
 
-## 托管清理函数（`Cleanup`）
+## 自动清理函数（`Cleanup`）
 
 `ctx` 与渲染进程 Hook 接口中的订阅和注册方法统一返回 `Cleanup`（`type Cleanup = () => void`）：
 
-- **提前手动注销**：在插件运行期间（例如用户在设置页关闭了某项子功能开关时），可以直接调用返回的 `cleanup()` 立即移除对应的监听器或补丁，且重复调用是幂等安全的。
-- **卸载自动清理**：即使不保存或未手动调用返回的 `cleanup()`，当插件被卸载或热重载时，框架也会自动按逆序清理该插件名下尚未释放的全部资源。
+- **手动注销**：运行期间可调用返回的 `cleanup()` 立即移除对应监听器或补丁，重复调用幂等。
+- **自动清理**：插件卸载或热重载时，框架按注册逆序自动释放所有未清理的资源。
 
 ## `CloverContext`
 
@@ -84,7 +80,7 @@ export default definePlugin({
   type={{
     name: {
       type: 'readonly string',
-      description: '当前插件名称，取自顶层 clover.json 的 name 字段。\nmixed 混合插件下的 JS 子插件同样拿到顶层插件名，不带 #unitId 后缀。',
+      description: '当前插件名称，取自顶层 clover.json 的 name 字段。\nmixed 混合插件下的 JS 子插件同样获取顶层插件名，不带 #unitId 后缀。',
     },
     version: {
       type: 'readonly string',
@@ -132,7 +128,7 @@ export default definePlugin({
   type={{
     logger: {
       type: 'readonly CloverLogger',
-      description: '已绑定当前插件名的日志器实例，不需要再调用 clovernt.log()。',
+      description: '已绑定当前插件名的日志器实例，无需调用 clovernt.log()。',
     },
     nt: {
       type: 'readonly NtClientApi',
@@ -151,12 +147,12 @@ export default definePlugin({
     },
     events: {
       type: 'readonly CloverEvents',
-      description: '事件总线接口。\n通过它注册的监听器记在当前插件（或 mixed 子插件）名下，卸载时自动移除。',
+      description: '事件总线接口。\n通过它注册的监听器归属于当前插件（或 mixed 子插件），卸载时自动移除。',
       typeDescriptionLink: '/docs/js-api/events',
     },
     bridge: {
       type: 'readonly Bridge',
-      description: '跨语言通信（Bridge）接口。\n通过它登记的暴露项、RPC 处理器、有界数据流与流订阅均记在当前插件（或 mixed 子插件）名下，卸载时自动移除。',
+      description: '跨语言通信（Bridge）接口。\n通过它注册的暴露项、RPC 处理器、有界数据流与流订阅均归属于当前插件（或 mixed 子插件），卸载时自动移除。',
       typeDescriptionLink: '/docs/js-api/bridge',
     },
     packet: {
@@ -165,9 +161,26 @@ export default definePlugin({
       typeDescriptionLink: '/docs/js-api/packet',
     },
     storage: {
-      type: 'readonly PluginStorage',
-      description: '当前插件的持久化 JSON 键值存储（对应 <data_dir>/<name>/storage.json）。',
+      type: 'readonly TypedPluginStorage',
+      description: '当前插件的默认持久化存储（默认使用 SQLite 后端 <data_dir>/<name>/storage.db，支持 KV、文档集合与事务；可在 clover.json 中通过 "storage": "json" 切换为 storage.json）。',
       typeDescriptionLink: '/docs/js-api/storage',
+    },
+    'openStorage(options?)': {
+      type: '(options?: StorageOpenOptions) => TypedPluginStorage',
+      description: '按指定后端（"sqlite" 或 "json"）、自定义文件路径或自动迁移选项打开存储实例。',
+      parameters: [
+        { name: 'options', description: '可选存储打开选项 StorageOpenOptions。' },
+      ],
+      returns: 'TypedPluginStorage 存储实例。',
+    },
+    'sqlite(filename?, options?)': {
+      type: '(filename?: string, options?: { readOnly?: boolean }) => SqliteDatabase',
+      description: '打开当前插件数据目录下的原生 SQLite 数据库（省略 filename 时返回默认 PluginStorage 的底层数据库）。',
+      parameters: [
+        { name: 'filename', description: '可选的自定义数据库文件名。' },
+        { name: 'options', description: '可选只读选项 { readOnly?: boolean }。' },
+      ],
+      returns: '原生 SqliteDatabase 实例。',
     },
     'config<T>(defaults?)': {
       type: '<T extends Record<string, unknown>>(defaults?: T) => TypedPluginConfig<T>',
@@ -192,9 +205,9 @@ export default definePlugin({
 
 `ctx` 直接提供 `electron` 模块及几个自动清理的常用包装方法，无需手动 `require('electron')`。
 
-需要修改 QQ 窗口构造参数、按语义类别追踪窗口或拦截 QQNT 原生业务 IPC 时，建议优先使用高阶封装 [`ctx.windows` 与 `ctx.ipc`](/docs/js-api/ipc-windows)。
+修改 QQ 窗口构造参数、按类别追踪窗口或拦截 QQNT 原生业务 IPC 时，优先使用 [`ctx.windows` 与 `ctx.ipc`](/docs/js-api/ipc-windows)。
 
-在无头模式（`ctx.env.hasUI === false`）下，`electron` 会指向空实现模块（stub），导入和调用不会抛错，但涉及窗口或界面的操作不会生效。调用原生 `electron` 窗口和会话接口前应先判断 `ctx.env.hasUI`。
+无头模式（`ctx.env.hasUI === false`）下，`electron` 指向空实现模块，导入和调用不会抛出异常，但窗口与界面操作不生效。调用原生 `electron` 窗口或会话接口前，先检查 `ctx.env.hasUI`。
 
 <TypeTable
   type={{
@@ -246,12 +259,12 @@ export default definePlugin({
 
   另外，CloverCore 只校验自有内部通道的调用方来源，`ctx.ipcMain` 注册的自定义通道不会自动检查来源。
 
-  如果只允许 QQ 自身页面调用，请在处理器开头判断 `event.senderFrame?.origin === 'app://.'`。
+  仅允许 QQ 自身页面调用时，在处理器开头校验 `event.senderFrame?.origin === 'app://.'`。
 </Callout>
 
 ### 定时器与卸载回调
 
-直接使用全局 `setInterval` 或 `setTimeout` 时，插件卸载后定时器仍会继续运行。插件内应始终使用 `ctx` 上的定时器方法。
+直接使用全局 `setInterval` 或 `setTimeout` 会导致定时器在插件卸载后继续运行。插件内使用 `ctx` 提供的定时器方法。
 
 <TypeTable
   type={{
@@ -288,7 +301,7 @@ export default definePlugin({
 
 ## 卸载之后的行为
 
-插件卸载完成后，`ctx` 的托管方法会按以下规则处理后续调用：
+插件卸载完成后，`ctx` 方法按以下规则处理后续调用：
 
 - `ctx.ipc.intercept`、`ctx.ipc.onPush`、`ctx.windows.onBeforeCreate`、`ctx.windows.onCreated`、`ctx.app.on`、`ctx.ipcMain.on`、`ctx.ipcMain.handle`、`ctx.onHeadersReceived`、`ctx.setTimeout`、`ctx.setInterval`、`ctx.onReady` 和 `ctx.onUnload` 全部变为空操作，未及时取消的异步流程在卸载后执行到它们时不会报错，也不会再注册新的定时器或监听器。
 - 通过 `ctx.events`、`ctx.bridge`、`ctx.ipc` 与 `ctx.windows` 登记的事件监听器、暴露项、RPC 处理器、数据流、订阅和窗口钩子会在卸载时一并移除。
@@ -350,27 +363,27 @@ export default definePlugin({
       type: 'void | PreloadCleanup | Promise<void | PreloadCleanup>',
       description: 'preloadEntry 函数式入口或 onLoad 的返回值类型。\n如果异步 onLoad 在插件已卸载之后才完成解析，框架会在 Promise 完成时立即执行其返回的 PreloadCleanup。',
     },
-    PreloadSetup: {
-      type: '(ctx: PreloadCloverApi) => PreloadSetupResult',
-      description: 'definePreload 接受的函数式预加载入口签名。',
+    PreloadPluginSetup: {
+      type: '(ctx: CloverPreloadContext) => PreloadSetupResult',
+      description: 'definePreloadPlugin 接受的函数式预加载入口签名。',
     },
-    PreloadHooks: {
-      type: '{ onLoad: (ctx: PreloadCloverApi) => PreloadSetupResult; onUnload?: () => unknown }',
-      description: 'definePreload 接受的对象式预加载生命周期钩子；卸载时先执行 onLoad 返回的清理函数，再执行 onUnload。',
+    PreloadPluginHooks: {
+      type: '{ onLoad: (ctx: CloverPreloadContext) => PreloadSetupResult; onUnload?: () => unknown }',
+      description: 'definePreloadPlugin 接受的对象式预加载生命周期钩子；卸载时先执行 onLoad 返回的清理函数，再执行 onUnload。',
     },
-    PreloadDefinition: {
-      type: 'PreloadSetup | PreloadHooks',
-      description: 'definePreload 接受的预加载入口定义联合类型。',
+    PreloadPluginDefinition: {
+      type: 'PreloadPluginSetup | PreloadPluginHooks',
+      description: 'definePreloadPlugin 接受的预加载入口定义联合类型。',
     },
   }}
 />
 
 ```ts title="src/preload.ts"
-import { definePreload } from '@clovernt/sdk/preload';
+import { definePreloadPlugin } from '@clovernt/sdk';
 
-export default definePreload((ctx) => {
+export default definePreloadPlugin((ctx) => {
     const off = ctx.on('demo:push', (payload) => {
-        ctx.log('MyPlugin').info(`received: ${String(payload)}`);
+        ctx.logger.info(`received: ${String(payload)}`);
     });
     return () => {
         off();
@@ -384,6 +397,6 @@ export default definePreload((ctx) => {
 
 ## 渲染层上下文（`CloverRendererContext`）
 
-在受信 QQ 顶层页面（`origin === 'app://.'` 且 `process.isMainFrame`）主世界中，ESM `rendererEntry` 接收 `CloverRendererContext`（继承 `RendererCloverApi` 的全部前端能力，并额外提供当前插件的 `name`、已绑定插件名称的 `logger` 与 `onUnload(fn)`）。
+在受信 QQ 顶层页面（`origin === 'app://.'` 且 `process.isMainFrame`）的页面主上下文（Main World）中，ESM `rendererEntry` 接收 `CloverRendererContext`（继承 `RendererCloverApi` 的全部前端接口，并附带当前插件 `name`、绑定插件名称的 `logger` 与 `onUnload(fn)`）。
 
 模块初始化与 `onLoad` 执行期间通过 `ctx`（或直接从 `clover:renderer` 导入的模块接口）注册的路由监听、DOM 观察器、作用域样式、Webpack / Store / Vue / 聊天钩子、IPC 监听与设置页均会自动绑定到当前插件，在插件停用或无刷新热重载时自动按逆序撤销。

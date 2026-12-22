@@ -1,13 +1,15 @@
 ---
 title: 插件接口 (Plugin)
-description: PluginBase 基类、注册宏、插件生命周期封装、清单结构与 PluginManager
+description: PluginBase 基类、PluginContext 上下文、注册宏、插件生命周期封装、清单结构与 PluginManager
 icon: Blocks
 ---
 
 ```cpp title="引入"
 #include <CloverNT/API/Plugin/PluginBase.hpp>
+#include <CloverNT/API/Plugin/PluginContext.hpp>
 #include <CloverNT/API/Plugin/RegisterHelper.hpp>
 #include <CloverNT/API/Plugin/Plugin.hpp>
+#include <CloverNT/API/Plugin/PluginActivity.hpp>
 #include <CloverNT/API/Plugin/NativePlugin.hpp>
 #include <CloverNT/API/Plugin/JsPlugin.hpp>
 #include <CloverNT/API/Plugin/MixedPlugin.hpp>
@@ -20,6 +22,10 @@ icon: Blocks
 完整的插件工程结构、构建配置与生命周期规则见 [Native 插件开发](/docs/core/plugins/native)、[混合插件开发](/docs/core/plugins/mixed) 与 [插件生命周期](/docs/core/plugins/lifecycle)。
 
 以下所有类型均位于 `CloverNT::Plugin` 命名空间。
+
+<Callout type="info">
+  通用插件接口与 QQNT 业务接口已解耦：`PluginBase`、`NativePlugin` 与 `PluginContext` 不再提供 `.nt()`。访问 QQNT 业务接口时，包含 `<CloverNT/API/Nt.hpp>` 并调用 `CloverNT::Nt::Client()`。
+</Callout>
 
 ## `PluginBase`（`PluginBase.hpp`）
 
@@ -45,6 +51,11 @@ icon: Blocks
       description: '获取关联的框架侧 NativePlugin 引用。\n如果在绑定前或解绑后调用，会抛出 InvalidStateException。',
       returns: '当前绑定的 NativePlugin 引用。',
     },
+    context: {
+      type: 'protected: PluginContext context() const',
+      description: '获取绑定当前插件身份的显式 PluginContext 值对象，可安全传递给自由函数、子服务或后台组件使用。',
+      returns: '关联当前 NativePlugin 的 PluginContext 实例。',
+    },
     logger: {
       type: 'protected: Logger& logger() const',
       description: '获取标题已设为当前插件名的日志器引用。\n同名插件在 LoggerRegistry 中共享同一个实例。',
@@ -67,12 +78,12 @@ icon: Blocks
     },
     dataDir: {
       type: 'protected: std::filesystem::path dataDir() const',
-      description: '获取插件专属的持久化数据目录（等价于 Host::pluginDataDirectory(name())）。',
+      description: '获取插件专属的持久化数据目录（等价于 Host::GetPluginDataDirectory(name())）。',
       returns: '插件数据目录路径。',
     },
     configDir: {
       type: 'protected: std::filesystem::path configDir() const',
-      description: '获取插件专属的配置目录（等价于 Host::pluginConfigDirectory(name())）。',
+      description: '获取插件专属的配置目录（等价于 Host::GetPluginConfigDirectory(name())）。',
       returns: '插件配置目录路径。',
     },
     env: {
@@ -80,23 +91,26 @@ icon: Blocks
       description: '获取当前宿主运行环境信息（运行模式、UI 能力、平台架构、版本与标准目录）。',
       returns: 'Host::EnvironmentInfo 结构体。',
     },
-    storage: {
-      type: 'protected: Storage::PluginStorage& storage() const',
-      description: '获取当前插件专属的键值持久化存储实例。',
+    'storage / storage(backend)': {
+      type: 'protected: Storage::PluginStorage& storage() const / Storage::PluginStorage& storage(Storage::StorageBackend backend) const',
+      description: '获取当前插件专属的持久化存储实例（支持默认后端或显式指定 StorageBackend::Sqlite / Json）。',
       returns: 'Storage::PluginStorage 引用。',
+    },
+    sqlite: {
+      type: 'protected: Expected<std::shared_ptr<Storage::SqliteDatabase>> sqlite(std::string_view filename = {}) const',
+      description: '打开当前插件数据目录下的 SQLite 数据库（filename 为空时返回默认 PluginStorage 的底层数据库，非空时在 dataDir() 下打开指定文件名）。',
+      parameters: [
+        { name: 'filename', description: '可选的自定义数据库文件名。' },
+      ],
+      returns: '成功返回 SqliteDatabase 共享指针。',
     },
     'config<T>': {
       type: 'protected: template <class T> Storage::PluginConfig<T> config(T defaults = {}) const',
-      description: '构造关联到当前插件（<config_dir>/<name>/config.json）的强类型 JSON 配置对象。',
+      description: '构造关联到当前插件（<config_dir>/<name>/config.json）的类型化 JSON 配置对象。',
       parameters: [
-        { name: 'defaults', description: '配置结构体的默认值实例，首次加载时自动向配置文件补齐缺失字段。' },
+        { name: 'defaults', description: '配置结构体的默认值实例，首次加载时自动补齐缺失字段。' },
       ],
-      returns: '已加载完成的 Storage::PluginConfig<T> 实例。',
-    },
-    nt: {
-      type: 'protected: Nt::NtClient& nt() const noexcept',
-      description: '获取全局 Nt::client() QQNT 业务客户端引用。',
-      returns: 'Nt::NtClient 单例引用。',
+      returns: '已加载的 Storage::PluginConfig<T> 实例。',
     },
     events: {
       type: 'protected: ScopedEventsFacade<Event::EventBus> events() const',
@@ -111,9 +125,34 @@ icon: Blocks
   }}
 />
 
+## 显式插件上下文（`PluginContext.hpp`）
+
+`PluginContext` 是轻量的插件上下文对象，包装 `NativePlugin&` 并暴露与 `PluginBase` 等价的访问器。在子模块或多线程代码中按值传递该对象，显式绑定插件归属。
+
+<TypeTable
+  type={{
+    'PluginContext(NativePlugin&)': {
+      type: 'explicit PluginContext(NativePlugin& plugin) noexcept',
+      description: '从 NativePlugin 引用构造显式上下文（在 PluginBase 中可直接调用 context() 获取）。',
+    },
+    'plugin / name / ownerKey / manifest': {
+      type: '元数据访问器',
+      description: '分别返回底层 NativePlugin&、插件逻辑名、ownerKey（混合插件子插件为 "<pluginName>#<unitId>"）与 Manifest 常量引用。',
+    },
+    'directory / dataDir / configDir / env': {
+      type: '路径与宿主环境访问器',
+      description: '返回插件根目录、数据目录、配置目录以及 Host::EnvironmentInfo。',
+    },
+    'logger / storage / sqlite / config<T> / events / bridge': {
+      type: '子系统访问器',
+      description: '提供与 PluginBase 相同语义的日志、存储、SQLite、配置以及绑定当前 ownerKey 的事件与 Bridge 访问接口。',
+    },
+  }}
+/>
+
 ## 插件注册与导出入口（`RegisterHelper.hpp`）
 
-`CloverNT_REGISTER_PLUGIN` 通过 C++20 Concept 在编译期检测插件类的生命周期函数（不使用虚函数重写），并自动生成动态库导出入口与 Linux DSO 静态对象析构表。
+`CloverNT_REGISTER_PLUGIN` 通过 C++20 Concept 在编译期检测插件类的生命周期函数（不使用虚函数重写），并自动生成动态库导出入口与 POSIX DSO 静态对象析构表。
 
 <TypeTable
   type={{
@@ -125,7 +164,7 @@ icon: Blocks
     },
     'bool unload()': {
       type: '可选成员函数（Concept: Detail::UnloadablePlugin）',
-      description: '执行插件卸载前的资源清理。\n定义此方法后，注册宏会自动调用 setUnloadHandler 登记卸载回调，使插件支持运行期热卸载与热重载；未定义时插件标记为不可动态卸载。',
+      description: '执行插件卸载前的资源清理。\n定义此方法后，注册宏会在插件注册窗口内自动登记卸载回调，使插件支持运行期热卸载与热重载；未定义时插件标记为不可动态卸载。',
       returns: '返回 true 表示允许完成卸载；返回 false 表示拒绝本次主动卸载。',
     },
     'CloverNT_REGISTER_PLUGIN(TYPE)': {
@@ -137,7 +176,7 @@ icon: Blocks
     },
     clovernt_plugin_load: {
       type: 'extern "C" CloverNT_EXPORT bool clovernt_plugin_load(CloverNT::Plugin::NativePlugin& self)',
-      description: 'CloverCore 加载原生插件动态库时查找的导出符号。\n如果不使用 CloverNT_REGISTER_PLUGIN，也可以手动导出同签名函数并通过 self 访问框架接口。',
+      description: 'CloverCore 加载原生插件动态库时查找的导出符号。\n常规插件应使用 CloverNT_REGISTER_PLUGIN 宏自动生成；卸载回调注册入口已收归内部注册窗口管理，禁止加载完成后在外部覆写其他插件的卸载处理器。',
       parameters: [
         { name: 'self', description: '框架为当前插件（或混合插件中的原生子插件）创建的 NativePlugin 实例。' },
       ],
@@ -152,7 +191,8 @@ icon: Blocks
 class ExamplePlugin : public CloverNT::Plugin::PluginBase {
 public:
     bool load() {
-        logger().info("插件已加载，目录: {}", directory().string());
+        auto ctx = context();
+        ctx.logger().info("插件已加载，目录: {}", ctx.directory().string());
         return true;
     }
 
@@ -165,11 +205,11 @@ public:
 CloverNT_REGISTER_PLUGIN(ExamplePlugin)
 ```
 
-## 框架插件实例（`Plugin.hpp`、`NativePlugin.hpp`、`JsPlugin.hpp`、`MixedPlugin.hpp`）
+## 框架插件实例与活动追踪
 
 `Plugin` 及其派生类是框架运行时维护的插件元数据与句柄对象（`PluginPtr` 为 `std::shared_ptr<Plugin>`）。
 
-### `PluginState` 与 `Plugin`
+### `PluginState` 与 `Plugin`（`Plugin.hpp`）
 
 `PluginState` 表示插件当前所处的生命周期状态。
 
@@ -190,6 +230,11 @@ CloverNT_REGISTER_PLUGIN(ExamplePlugin)
       description: '获取插件名称与插件类型（如 "native"、"js"、"mixed"）。',
       returns: '字符串视图。',
     },
+    'Plugin::ownerKey': {
+      type: 'std::string ownerKey() const',
+      description: '获取该插件实例绑定的归属标识（独立插件为 "<pluginName>"，混合插件子插件为 "<pluginName>#<unitId>"）。',
+      returns: '所属插件标识字符串。',
+    },
     'Plugin::isUnloadable': {
       type: 'bool isUnloadable() const noexcept',
       description: '判断插件是否支持运行期热卸载。',
@@ -208,7 +253,7 @@ CloverNT_REGISTER_PLUGIN(ExamplePlugin)
   }}
 />
 
-### `NativePlugin` 与绑定插件标识的接口对象
+### `NativePlugin` 与绑定插件标识的接口对象（`NativePlugin.hpp`）
 
 `NativePlugin`（共享指针别名 `NativePluginPtr`）代表单个原生动态库插件，或混合插件中的一个原生子插件。
 
@@ -238,29 +283,42 @@ CloverNT_REGISTER_PLUGIN(ExamplePlugin)
       description: '获取所属插件标识：独立插件为 "<pluginName>"，混合插件的子插件为 "<pluginName>#<unitId>"。',
       returns: '所属插件标识字符串。',
     },
-    'logger / env / storage / config<T> / nt / events / bridge': {
+    'logger / env / storage / sqlite / config<T> / events / bridge': {
       type: '与 PluginBase 同名的公开成员函数',
-      description: '行为与 PluginBase 中对应的 protected 成员函数一致，供直接接收 NativePlugin& 参数的函数使用。',
+      description: '行为与 PluginBase 中对应的 protected 成员函数一致，供直接接收 NativePlugin& 参数的函数使用（不包含 nt()）。',
     },
     'hasUnloadHandler / invokeUnloadHandler': {
       type: 'bool hasUnloadHandler() const noexcept / bool invokeUnloadHandler() const',
       description: '查询是否登记了卸载回调，或调用已登记的卸载回调（未登记时返回 true）。',
     },
-    setUnloadHandler: {
-      type: 'void setUnloadHandler(NativePlugin& plugin, NativePlugin::UnloadFn fn) noexcept',
-      description: '为 NativePlugin 登记自定义卸载回调函数（手写 clovernt_plugin_load 时使用）。',
-      parameters: [
-        { name: 'plugin', description: '目标 NativePlugin 实例。' },
-        { name: 'fn', description: '卸载回调函数指针。' },
-      ],
-    },
     'ScopedEventsFacade<EventBusT>': {
       type: 'class template',
-      description: '由 events() 返回的事件总线接口对象。\n提供 on<Topic>(cb, priority)、listen<Topic>(cb, priority)（自动调用 detachToPlugin() 并返回订阅 ID）、on(topicStr, cb, priority)、once<Topic>(cb, priority)、monitor<Topic>(cb) 与 emit(topicStr, args...)，每次调用都会自动设置 ScopedOwnerPlugin(ownerKey)。',
+      description: '由 events() 返回的事件总线接口对象。\n提供 on<Topic>(cb, priority)、listen<Topic>(cb, priority)（自动释放 RAII 句柄并返回订阅 ID，由框架在卸载时按 ownerKey 清理）、on(topicStr, cb, priority)、once<Topic>(cb, priority)、monitor<Topic>(cb) 与 emit(topicStr, args...)，每次调用都会自动设置 ScopedOwnerPlugin(ownerKey)。',
     },
     'ScopedBridgeFacade<BridgeT>': {
       type: 'class template',
       description: '由 bridge() 返回的 Bridge 接口对象。\n提供 expose(name, value[, options])、handle(name, fn[, options]) 与 peer(targetPlugin)，每次调用都会自动设置 ScopedOwnerPlugin(ownerKey)。',
+    },
+  }}
+/>
+
+### `PluginActivity` 与 `ScopedOwnerPlugin`（`PluginActivity.hpp`）
+
+插件活跃调用计数与显式线程归属作用域已从 `Reflect/BridgeValue.hpp` 独立至 `Plugin/PluginActivity.hpp`（仍在 `CloverNT::Reflect` 中重导出兼容别名）。
+
+<TypeTable
+  type={{
+    PluginActivity: {
+      type: 'class final',
+      description: '追踪插件当前正在执行中的跨语言回调与事件调用计数。\n提供 tryEnter()（返回 RAII Guard）、beginClose()、reopen()、isClosing()、inFlight()、waitIdleFor(timeoutMs) 与 waitIdle()。',
+    },
+    ScopedOwnerPlugin: {
+      type: 'explicit ScopedOwnerPlugin(std::string_view pluginName)',
+      description: '线程局部（TLS）RAII 归属作用域（内部拥有 std::string 副本，无悬垂 string_view 风险）。在插件自建工作线程上操作事件或 Bridge 时可显式绑定当前 ownerKey。',
+    },
+    'CurrentOwnerPluginName / AcquirePluginActivity': {
+      type: 'std::string CurrentOwnerPluginName() / std::shared_ptr<PluginActivity> AcquirePluginActivity(std::string_view pluginName)',
+      description: '查询当前线程关联的所属插件标识，或获取指定插件对应的 PluginActivity 实例。',
     },
   }}
 />
@@ -376,6 +434,10 @@ CloverNT_REGISTER_PLUGIN(ExamplePlugin)
       type: 'std::optional<std::string>',
       description: '脚本模块格式（"esm" 或 "cjs"，仅非 native 类型可用）。',
     },
+    'Manifest::storage': {
+      type: 'std::optional<std::string>',
+      description: '可选的默认存储后端声明（"sqlite" 或 "json"），未设置时默认使用 SQLite 后端。',
+    },
     'Manifest::platform': {
       type: 'std::optional<std::string>',
       description: '限定目标操作系统（如 "windows"、"linux"、"macos"），未设置时表示跨平台通用。',
@@ -403,11 +465,11 @@ CloverNT_REGISTER_PLUGIN(ExamplePlugin)
     },
     'Manifest::dependencies': {
       type: 'DependencyMap',
-      description: '硬依赖映射，所有列出的依赖插件必须先成功加载且满足最低版本要求。',
+      description: '必需依赖映射。列出的插件必须先加载成功且满足最低版本要求。',
     },
     'Manifest::optionalDependencies': {
       type: 'DependencyMap',
-      description: '软依赖映射，如果目标插件存在则排在其后加载，不存在时仍继续加载。',
+      description: '可选依赖映射。目标插件存在时排在其后加载，不存在时忽略。',
     },
     'Manifest::conflicts': {
       type: 'DependencyMap',
@@ -441,15 +503,10 @@ CloverNT_REGISTER_PLUGIN(ExamplePlugin)
 
 ### `PluginManager`
 
-全局插件生命周期管理单例，所有管理操作均通过静态方法调用。
+全局插件生命周期管理门面类（不可实例化，已移除冗余的 `getInstance()`），所有管理操作均通过静态方法调用。
 
 <TypeTable
   type={{
-    getInstance: {
-      type: 'static PluginManager& getInstance()',
-      description: '获取全局 PluginManager 单例引用。',
-      returns: 'PluginManager 单例引用。',
-    },
     getPlugin: {
       type: 'static std::shared_ptr<Plugin> getPlugin(std::string_view name)',
       description: '按名称查询当前已加载的插件对象。',
@@ -475,15 +532,15 @@ CloverNT_REGISTER_PLUGIN(ExamplePlugin)
     },
     loadPlugin: {
       type: 'static Expected<void> loadPlugin(std::string_view name)',
-      description: '在运行期按名称加载指定插件。\n支持 native、js、mixed 以及已注册加载器的自定义类型，前置硬依赖必须已加载。',
+      description: '在运行期按名称加载指定插件。\n支持 native、js、mixed 以及已注册加载器的自定义类型，必需依赖必须先加载。',
       parameters: [
         { name: 'name', description: '目标插件名称。' },
       ],
-      returns: '成功返回空 Expected<void>；失败返回包含原因的 Error（ErrorCategory::Plugin）。',
+      returns: '成功返回空 Expected<void>；失败返回 Error（ErrorCategory::Plugin）。',
     },
     unloadPlugin: {
       type: 'static Expected<void> unloadPlugin(std::string_view name)',
-      description: '卸载指定的已加载插件，并自动回收其关联的事件订阅与 Bridge 端点。\n如果存在正在运行的上层依赖插件，或目标插件不支持热卸载，则返回错误。',
+      description: '卸载指定的已加载插件，并自动回收其关联的事件订阅、存储句柄与 Bridge 端点。\n如果存在正在运行的上层依赖插件，或目标插件不支持热卸载，则返回错误。',
       parameters: [
         { name: 'name', description: '目标插件名称。' },
       ],
@@ -507,7 +564,7 @@ CloverNT_REGISTER_PLUGIN(ExamplePlugin)
     },
     disablePlugin: {
       type: 'static Expected<void> disablePlugin(std::string_view name)',
-      description: '在目标插件目录下创建 .disabled 持久化禁用标记文件。\n若插件当前已加载且支持热卸载，会同时执行卸载；若插件已加载但不支持热卸载（常驻原生插件），仍会写入 .disabled 并返回成功，于下次启动生效。',
+      description: '在目标插件目录下创建 .disabled 持久化禁用标记文件。\n插件支持热卸载时立即卸载；不可热卸载的原生插件仍会写入 .disabled 并返回成功，下次启动时生效。',
       parameters: [
         { name: 'name', description: '目标插件名称或带类别前缀的限定名。' },
       ],

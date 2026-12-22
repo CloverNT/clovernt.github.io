@@ -1,13 +1,15 @@
 ---
 title: 最近会话与表情
-description: 最近聊天会话管理、收藏与商城表情及图片文字识别接口
+description: 最近聊天会话管理、收藏表情、系统与商城表情及表情接龙接口
 icon: MessageCircle
 ---
 
 ```cpp title="C++ 引入"
-#include <CloverNT/API/Nt/Services/NtClient.hpp>
-#include <CloverNT/API/Nt/Services/FileAndUserServices.hpp>
-#include <CloverNT/API/Nt/Types/MediaAndSystemTypes.hpp>
+#include <CloverNT/Nt/Services/NtClient.hpp>
+#include <CloverNT/Nt/Services/RecentService.hpp>
+#include <CloverNT/Nt/Services/EmojiService.hpp>
+#include <CloverNT/Nt/Types/RecentTypes.hpp>
+#include <CloverNT/Nt/Types/EmojiTypes.hpp>
 ```
 
 ```ts title="JavaScript / TypeScript 引入"
@@ -18,7 +20,7 @@ import { emoji, recent } from 'clover:nt';
 
 ## `RecentService`（`nt.recent`）
 
-通过 C++ 的 `CloverNT::Nt::client().recent()` 或 JS 的 `nt.recent` 查询最近聊天会话列表、修改会话置顶状态以及管理未读计数。
+通过 C++ 的 `CloverNT::Nt::Client().recent()` 或 JS 的 `nt.recent` 查询最近聊天会话列表、修改会话置顶状态以及管理未读计数。
 
 <TypeTable
   id="nt-recent-api"
@@ -61,7 +63,7 @@ import { emoji, recent } from 'clover:nt';
     'markRead(peer)': {
       type: 'Future<void>',
       typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
-      description: '将指定最近会话中的全部未读消息标记为已读，功能等同于 msg.markPeerRead(peer)。',
+      description: '将指定最近会话中的全部未读消息标记为已读，功能等同于 message.markPeerRead(peer)。',
       parameters: [
         { name: 'peer', description: '目标会话标识（Peer）。' },
       ],
@@ -80,7 +82,11 @@ import { emoji, recent } from 'clover:nt';
 
 ## `EmojiService`（`nt.emoji`）
 
-通过 C++ 的 `CloverNT::Nt::client().emoji()` 或 JS 的 `nt.emoji` 管理收藏自定义表情、系统基础表情、商城原创表情、群聊表情接龙，以及调用内置引擎执行图片文字识别（OCR）。
+通过 C++ 的 `CloverNT::Nt::Client().emoji()` 或 JS 的 `nt.emoji` 管理收藏自定义表情、系统基础表情、商城原创表情与群聊表情接龙。
+
+<Callout type="info">
+  图片文字识别 `ocrImage` 已从 `EmojiService` 独立拆分为 [`OcrService`（`nt.ocr`）](/docs/nt-api/file#ocr-methods)。
+</Callout>
 
 <TypeTable
   id="nt-emoji-api"
@@ -140,15 +146,6 @@ import { emoji, recent } from 'clover:nt';
       default: 'key = "", emojiPackageId = 0',
       returns: '商城表情详情 MarketFaceDetail。',
     },
-    'ocrImage(imageFile)': {
-      type: 'Future<OcrResult>',
-      typeDescription: 'C++: Async::Future<OcrResult>\nTS:  Promise<OcrResult>',
-      description: '识别指定图片中的全部文字内容及逐行置信度。',
-      parameters: [
-        { name: 'imageFile', description: '图片的本地文件路径、file:// URI、http(s):// URL 或 base64:// 字符串（string）。' },
-      ],
-      returns: '图像文字识别结果 OcrResult。',
-    },
     'joinDragonEmoji(peer, msgId, emojiId)': {
       type: 'Future<void>',
       typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
@@ -165,7 +162,7 @@ import { emoji, recent } from 'clover:nt';
 
 ---
 
-## 数据结构（`MediaAndSystemTypes.hpp`）
+## 数据结构（`RecentTypes.hpp`、`EmojiTypes.hpp`）
 
 ### `RecentContactItem`
 
@@ -242,35 +239,5 @@ import { emoji, recent } from 'clover:nt';
     height: { type: 'int32_t（JS: number）', default: '200', description: '图像像素高度。' },
     path: { type: 'string', description: '已解密还原为标准 PNG 或 GIF 格式的本地图片绝对路径。' },
     url: { type: 'string', description: '官方 CDN 预览图片直链。' },
-  }}
-/>
-
-### `OcrResult`
-
-<StructTable
-  id="struct-ocr-result"
-  name="OcrResult"
-  kind="struct"
-  summary={"图片文字识别（OCR）完整结果。"}
-  fields={{
-    fullText: { type: 'string', description: '按行顺序拼接后的识别全文文本。' },
-    detections: {
-      type: 'std::vector<OcrTextDetection>',
-      typeDescription: 'C++: std::vector<OcrTextDetection>\nTS:  OcrTextDetection[]',
-      description: '逐行文本检测结果列表。',
-    },
-  }}
-/>
-
-### `OcrTextDetection`
-
-<StructTable
-  id="struct-ocr-text-detection"
-  name="OcrTextDetection"
-  kind="struct"
-  summary={"图片文字识别（OCR）单行检测条目。"}
-  fields={{
-    text: { type: 'string', description: '识别出的单行文本内容。' },
-    confidence: { type: 'int32_t（JS: number）', description: '识别置信度百分比整数。' },
   }}
 />

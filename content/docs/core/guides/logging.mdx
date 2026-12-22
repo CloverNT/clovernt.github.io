@@ -33,7 +33,7 @@ log->info("initialized");
 ctx.logger.info(`loaded from ${ctx.coreDir}`);
 ```
 
-桌面模式的 preload 与渲染进程中没有 `ctx` 对象，可在 QQ 自身的页面（详见 [JavaScript 插件开发](/docs/core/plugins/javascript#页面来源与安全边界)）中通过 `clovernt.log(scope)`（或 `import { log } from 'clover:renderer'`）获取日志器：
+桌面模式的 `preloadEntry`（`definePreloadPlugin`）与 ESM `rendererEntry`（`defineRendererPlugin`）入口均可直接使用已绑定当前插件名的 `ctx.logger`。在未接收 `ctx` 的普通渲染脚本中，也可在 QQ 自身的页面（详见 [JavaScript 插件开发](/docs/core/plugins/javascript#页面来源与安全边界)）通过 `clovernt.log(scope)`（或 `import { log } from 'clover:renderer'`）获取日志器：
 
 ```js
 const logger = clovernt.log('MyPlugin');
@@ -88,7 +88,7 @@ C++ 与 JavaScript 共用以下五个日志级别（数值从 `0` 到 `4`）：
   - JS 主进程的 `logger.debug()` 调用的是同一底层实现，渲染进程转发的 `debug` 日志也会按主进程默认的最低级别 `Info` 过滤。正式发布的 CloverCore 为 `Release` 构建，如需查看调试输出请改用 `info` 或自行编译 `Debug` 版。
 </Callout>
 
-可通过 `Logger::setMinLevel` 调整最低显示级别，也可通过 `Logger::shouldLog(level)` 判断某个级别当前是否会输出。
+可通过 `Logger::setMinLevel` 调整最低显示级别，也可通过 `Logger::shouldLog(level)` 判断某个级别当前是否会输出。`Logger::log` 与各级别格式化方法内部会先检查 `shouldLog(level)` 再执行 `std::format`，被过滤掉的日志级别不会产生字符串格式化开销。
 
 ## 输出格式与文件保存
 
@@ -98,9 +98,9 @@ C++ 与 JavaScript 共用以下五个日志级别（数值从 `0` 到 `4`）：
 [12:30:45.130 INF] [MyPlugin] loaded from /path/to/plugins/MyPlugin
 ```
 
-日志默认输出到 CloverLoader 的控制台通道；拿不到控制台通道时回退到标准输出 `stdout`。
+日志默认输出到 CloverLoader 控制台通道；无法获取控制台通道时改用标准输出 `stdout`。
 
-日志由后台工作线程异步队列写出，不会在调用点阻塞文件或管道 I/O；如果需要在退出前确保队列中的日志全部写入磁盘，可调用 `logger().flush()` 或 `Logger::flushAll()`。
+日志由后台工作线程异步队列（容量上限 16,384 条）写出，并在后台线程按需格式化纯文本与彩色行（避免在调用线程产生格式化与 I/O 阻塞）。退出前如需确保队列日志全部写入磁盘，调用 `logger().flush()` 或 `Logger::flushAll()`。
 
 ### 保存到独立日志文件
 

@@ -4,11 +4,14 @@ description: CloverCore 原生插件公开 C++ API 总览
 icon: Library
 ---
 
-CloverCore 的公开头文件均位于 `CloverNT/API/` 目录下。
+CloverCore 的公开头文件按职责分为两个顶层目录：
 
-引入 `<CloverNT/API/CloverNT.hpp>` 可一次性包含插件框架、事件总线、Bridge、类型反射、配置存储、运行环境、底层网络包与 `NtClient` 业务客户端声明。
+- **`CloverNT/API/`**：通用插件框架接口（错误处理、异常、日志、插件生命周期、宿主环境、存储与 SQLite、异步协程、事件总线、跨语言 Bridge、二进制缓冲区、编译期反射、内存与 Hook、符号兼容层及基础工具）。
+- **`CloverNT/Nt/`**：QQNT 业务接口（`NtClient`、24 个业务服务、`std::variant` 消息段、业务数据结构与底层网络包）。
 
-内存操作（`Memory/*`）、符号兼容层（`Shim/*`）与系统工具（`Utils/*`）按需单独引入。
+包含 `<CloverNT/API/CloverNT.hpp>` 即可引入通用插件框架的基础声明。该头文件不包含 `<Windows.h>`、QQNT 业务事件或 `Nt/*`。使用 QQNT 业务接口或业务事件时，包含聚合头文件 `<CloverNT/API/Nt.hpp>`，或按需包含 `<CloverNT/Nt/Services/*.hpp>`。
+
+使用内存操作（`Memory/*`）、符号兼容层（`Shim/*`，仅限桌面模式）、底层库入口（`LibraryEntrypoint.hpp`）与系统工具（`Utils/*`）时，单独包含对应头文件。
 
 ## 命名空间
 
@@ -16,12 +19,12 @@ CloverCore 的公开头文件均位于 `CloverNT/API/` 目录下。
   type={{
     CloverNT: {
       type: 'namespace',
-      description: '错误处理（Expected、Error）、日志器（Logger、LoggerRegistry）、异常（Exception、StackTrace、guardVeh）与平台入口宏。',
+      description: '错误处理（Expected、Error、ErrorDomain）、异步日志器（Logger、LoggerRegistry）、异常与硬件故障捕获（Exception、StackTrace、GuardSeh、GuardHardwareFault）、导出宏与平台入口宏（CloverNT_LIBRARY_ENTRYPOINT）。',
       typeDescriptionLink: '/docs/cpp-api/core',
     },
     'CloverNT::Plugin': {
       type: 'namespace',
-      description: '插件基类（PluginBase）、注册宏、插件实例封装（NativePlugin、JsPlugin、MixedPlugin）、清单（Manifest）、语义化版本（Version）与插件管理器（PluginManager）。',
+      description: '插件基类（PluginBase）、显式上下文（PluginContext）、注册宏、活跃调用追踪（PluginActivity）、插件实例封装（NativePlugin、JsPlugin、MixedPlugin）、清单（Manifest）、语义化版本（Version）、自定义加载器（PluginLoader）与插件管理器（PluginManager）。',
       typeDescriptionLink: '/docs/cpp-api/plugin',
     },
     'CloverNT::Host': {
@@ -31,123 +34,152 @@ CloverCore 的公开头文件均位于 `CloverNT/API/` 目录下。
     },
     'CloverNT::Storage': {
       type: 'namespace',
-      description: '基于反射的强类型 JSON 配置（PluginConfig<T>）与持久化键值存储（PluginStorage）。',
+      description: '基于反射的 JSON 配置（PluginConfig<T>）、支持 SQLite 与 JSON 存储后端的键值及文档集合（PluginStorage、Collection<T>、Filter / Patch），以及原生 SQLite 数据库接口（SqliteDatabase）。',
       typeDescriptionLink: '/docs/cpp-api/host-storage',
     },
     'CloverNT::Async': {
       type: 'namespace',
-      description: '异步结果与 C++20 协程支持（Future<T> 与 Promise<T>）。',
+      description: '直接存储 Expected<T> 的异步结果与 C++20 协程支持（Future<T>、Promise<T>、MakePromise 与 IExecutor）。',
       typeDescriptionLink: '/docs/cpp-api/host-storage',
+    },
+    'CloverNT::Buffer': {
+      type: 'namespace',
+      description: '跨语言二进制缓冲区与作用域视图（ByteBuffer、ByteView、TypedBuffer<T>、TypedView<T>、BorrowLease），同时重导出至 CloverNT::Reflect。',
+      typeDescriptionLink: '/docs/cpp-api/reflect',
     },
     'CloverNT::Utils': {
       type: 'namespace',
-      description: '平台识别、本地时间与模块路径查询（Utils::System），以及跨平台动态库加载封装（Utils::DynamicLibrary）。',
+      description: '平台与模块路径工具（Utils::System）、跨平台动态库封装（Utils::DynamicLibrary）、类型安全位标志（BitFlags）、编译期定长字符串（FixedString）、透明哈希与 Base64 / UTF-8 工具（String）及 RAII 句柄（UniqueHandle）。',
       typeDescriptionLink: '/docs/cpp-api/utils',
     },
     'CloverNT::Event': {
       type: 'namespace',
-      description: '强类型事件主题（EventTopic）、全局事件总线（EventBus）、RAII 订阅句柄（ScopedSubscription）与系统及 QQNT 业务内建事件。',
+      description: '静态事件主题（EventTopic）、全局事件总线（EventBus）、RAII 订阅句柄（ScopedSubscription）、平台事件（PlatformEvents）及系统与 QQNT 业务内建事件。',
       typeDescriptionLink: '/docs/cpp-api/events',
     },
     'CloverNT::Bridge': {
       type: 'namespace',
-      description: '跨语言与跨进程通信组件，提供 RPC 注册与调用、C++ 对象暴露、有界多生产者数据流（Stream<T>）、命名共享内存（SharedMemory）与跨插件访问对象（PeerScope）。',
+      description: '跨语言与跨进程通信组件，提供 RPC 注册与调用、C++ 对象暴露、有界多生产者数据流（Stream<T>）、命名共享内存（SharedMemory）、可撤销对象所有权（BridgeOwnership）与跨插件访问接口（PeerScope）。',
       typeDescriptionLink: '/docs/cpp-api/bridge',
     },
     'CloverNT::Reflect': {
       type: 'namespace',
-      description: '编译期聚合体反射、类与接口绑定、二进制缓冲区（ByteBuffer、TypedBuffer）、CloverWire 二进制协议编解码、对象代理（ObjectRef、Proxy<I>）与异步结果（Async<T>）。',
+      description: '编译期聚合结构体反射（最多 64 字段）、枚举反射（Enum）、元数据注解（Attr）、类与接口绑定（Class、ClassDescriptor）、编译期字段遍历、CloverWire 二进制协议编解码、对象代理（ObjectRef、Proxy<I>）与跨语言异步对象（Async<T>）。',
       typeDescriptionLink: '/docs/cpp-api/reflect',
     },
     'CloverNT::Memory': {
       type: 'namespace',
-      description: '进程模块枚举、IDA 风格特征码扫描、安全内存读写、字节补丁（Patch）、Inline Hook 与 Import Hook。',
+      description: '进程模块枚举、IDA 风格特征码扫描、安全内存读写、字节补丁（Patch），以及基于跳板池的 Inline Hook 与 Import Hook。',
       typeDescriptionLink: '/docs/cpp-api/memory',
     },
     'CloverNT::Shim': {
       type: 'namespace',
-      description: 'V8 与 Node.js 跨版本符号解析、等价别名回退、延迟导入重绑定与 ABI 中转函数（Thunk）。',
+      description: '桌面模式专用的 V8 与 Node.js 跨版本符号解析、等价别名回退、延迟导入重绑定与多槽位 ABI 跳板函数（Thunk）。',
       typeDescriptionLink: '/docs/cpp-api/shim',
     },
     'CloverNT::Nt': {
       type: 'namespace',
-      description: 'QQNT 高层业务客户端（NtClient、消息段、数据模型）与底层 SSO、O3 原始网络包接口（Nt::Packet）。',
+      description: 'QQNT 业务客户端（Nt::Client()、24 个业务服务、std::variant 消息段与数据结构）及底层 SSO、O3 原始网络包接口（Nt/Packet.hpp）。',
       typeDescriptionLink: '/docs/nt-api',
     },
   }}
 />
 
 <Callout type="info">
-  `CloverNT::Core` 下的头文件位于 `include/CloverNT/Core/`，属于 CloverCore 内部实现，符号未导出且不保证跨版本兼容。
+  `include/CloverNT/Core/` 下的 `CloverNT::Core` 头文件属于内部实现，安装与导出时会自动排除。不要在插件中依赖这些内部头文件。
 
-  `CloverNT::Runtime` 是底层加载器的 C 与 C++ ABI 封装，详见 [CloverLoader SDK](/docs/loader)。常规插件开发应优先使用 `CloverNT::API` 下的公开接口。
+  `CloverNT::Runtime` 是底层加载器的 C 与 C++ ABI 封装，详见 [CloverLoader SDK](/docs/loader)。常规插件请使用 `CloverNT/API/` 与 `CloverNT/Nt/` 下的公开接口。
 </Callout>
 
 ## 公开头文件树
 
 <Files>
-  <Folder name="CloverNT/API" defaultOpen>
-    <File name="CloverNT.hpp" />
-    <File name="Expected.hpp" />
-    <File name="Logger.hpp" />
-    <File name="Exception.hpp" />
-    <File name="Macros.hpp" />
-    <File name="HostEnv.hpp" />
-    <File name="Future.hpp" />
-    <File name="Bridge.hpp" />
-    <Folder name="Plugin">
-      <File name="PluginBase.hpp" />
-      <File name="RegisterHelper.hpp" />
-      <File name="Plugin.hpp" />
-      <File name="NativePlugin.hpp" />
-      <File name="JsPlugin.hpp" />
-      <File name="MixedPlugin.hpp" />
-      <File name="Manifest.hpp" />
-      <File name="Version.hpp" />
-      <File name="PluginManager.hpp" />
-      <File name="PluginLoader.hpp" />
-    </Folder>
-    <Folder name="Storage">
-      <File name="PluginConfig.hpp" />
-      <File name="PluginStorage.hpp" />
-    </Folder>
-    <Folder name="Utils">
-      <File name="System.hpp" />
-      <File name="DynamicLibrary.hpp" />
-    </Folder>
-    <Folder name="Events">
-      <File name="Event.hpp" />
-      <File name="EventTopic.hpp" />
-      <File name="Subscription.hpp" />
-      <File name="Listener.hpp" />
-      <File name="EventBus.hpp" />
-      <File name="BuiltInEvents.hpp" />
-      <File name="NtEvents.hpp" />
-      <Folder name="Nt">
-        <File name="LoginEvents.hpp" />
-        <File name="MessageEvents.hpp" />
-        <File name="GroupEvents.hpp" />
-        <File name="FriendAndSystemEvents.hpp" />
-        <File name="VasEvents.hpp" />
+  <Folder name="CloverNT" defaultOpen>
+    <Folder name="API" defaultOpen>
+      <File name="CloverNT.hpp" />
+      <File name="Nt.hpp" />
+      <File name="Expected.hpp" />
+      <File name="Logger.hpp" />
+      <File name="Exception.hpp" />
+      <File name="Macros.hpp" />
+      <File name="LibraryEntrypoint.hpp" />
+      <File name="HostEnv.hpp" />
+      <File name="Future.hpp" />
+      <File name="Bridge.hpp" />
+      <Folder name="Bridge">
+        <File name="BridgeOwnership.hpp" />
       </Folder>
-    </Folder>
-    <Folder name="Reflect">
-      <File name="Reflect.hpp" />
-      <File name="TypeId.hpp" />
-      <File name="Aggregate.hpp" />
-      <File name="Class.hpp" />
-      <File name="Buffer.hpp" />
-      <File name="BridgeValue.hpp" />
-      <File name="Marshal.hpp" />
-      <File name="Wire.hpp" />
-    </Folder>
-    <Folder name="Memory">
-      <File name="Memory.hpp" />
-      <File name="Hook.hpp" />
-    </Folder>
-    <Folder name="Shim">
-      <File name="Shim.hpp" />
-      <File name="Thunk.hpp" />
+      <Folder name="Buffer">
+        <File name="Buffer.hpp" />
+      </Folder>
+      <Folder name="Plugin">
+        <File name="PluginBase.hpp" />
+        <File name="PluginContext.hpp" />
+        <File name="RegisterHelper.hpp" />
+        <File name="Plugin.hpp" />
+        <File name="PluginId.hpp" />
+        <File name="PluginActivity.hpp" />
+        <File name="NativePlugin.hpp" />
+        <File name="JsPlugin.hpp" />
+        <File name="MixedPlugin.hpp" />
+        <File name="Manifest.hpp" />
+        <File name="Version.hpp" />
+        <File name="PluginManager.hpp" />
+        <File name="PluginLoader.hpp" />
+      </Folder>
+      <Folder name="Storage">
+        <File name="StorageTypes.hpp" />
+        <File name="PluginConfig.hpp" />
+        <File name="PluginStorage.hpp" />
+        <File name="Collection.hpp" />
+        <File name="SqliteDatabase.hpp" />
+      </Folder>
+      <Folder name="Utils">
+        <File name="System.hpp" />
+        <File name="DynamicLibrary.hpp" />
+        <File name="BitFlags.hpp" />
+        <File name="FixedString.hpp" />
+        <File name="String.hpp" />
+        <File name="UniqueHandle.hpp" />
+      </Folder>
+      <Folder name="Events">
+        <File name="Event.hpp" />
+        <File name="EventTopic.hpp" />
+        <File name="Subscription.hpp" />
+        <File name="Listener.hpp" />
+        <File name="EventBus.hpp" />
+        <File name="PlatformEvents.hpp" />
+        <File name="BuiltInEvents.hpp" />
+        <File name="NtEvents.hpp" />
+        <Folder name="Nt">
+          <File name="LoginEvents.hpp" />
+          <File name="MessageEvents.hpp" />
+          <File name="GroupEvents.hpp" />
+          <File name="FriendEvents.hpp" />
+          <File name="VasEvents.hpp" />
+        </Folder>
+      </Folder>
+      <Folder name="Reflect">
+        <File name="Reflect.hpp" />
+        <File name="TypeId.hpp" />
+        <File name="Attribute.hpp" />
+        <File name="Enum.hpp" />
+        <File name="Aggregate.hpp" />
+        <File name="Class.hpp" />
+        <File name="ClassDescriptor.hpp" />
+        <File name="Buffer.hpp" />
+        <File name="BridgeValue.hpp" />
+        <File name="Marshal.hpp" />
+        <File name="Wire.hpp" />
+      </Folder>
+      <Folder name="Memory">
+        <File name="Memory.hpp" />
+        <File name="Hook.hpp" />
+      </Folder>
+      <Folder name="Shim">
+        <File name="Shim.hpp" />
+        <File name="Thunk.hpp" />
+      </Folder>
     </Folder>
     <Folder name="Nt">
       <File name="Packet.hpp" />
@@ -155,12 +187,21 @@ CloverCore 的公开头文件均位于 `CloverNT/API/` 目录下。
       <File name="Types.hpp" />
       <Folder name="Types">
         <File name="CommonTypes.hpp" />
-        <File name="AuthAndTicketTypes.hpp" />
+        <File name="AuthTypes.hpp" />
+        <File name="TicketTypes.hpp" />
         <File name="MessageTypes.hpp" />
         <File name="GroupTypes.hpp" />
-        <File name="FriendAndUserTypes.hpp" />
-        <File name="MediaAndSystemTypes.hpp" />
-        <File name="ExtendedTypes.hpp" />
+        <File name="FriendTypes.hpp" />
+        <File name="UserTypes.hpp" />
+        <File name="MediaTypes.hpp" />
+        <File name="OcrTypes.hpp" />
+        <File name="RecentTypes.hpp" />
+        <File name="EmojiTypes.hpp" />
+        <File name="SearchTypes.hpp" />
+        <File name="ContentTypes.hpp" />
+        <File name="RobotTypes.hpp" />
+        <File name="GuildTypes.hpp" />
+        <File name="SystemTypes.hpp" />
         <File name="VasTypes.hpp" />
       </Folder>
       <File name="Segments.hpp" />
@@ -171,11 +212,28 @@ CloverCore 的公开头文件均位于 `CloverNT/API/` 目录下。
       <File name="Services.hpp" />
       <Folder name="Services">
         <File name="NtClient.hpp" />
-        <File name="AuthAndTicketService.hpp" />
-        <File name="MsgAndMediaService.hpp" />
-        <File name="GroupAndFriendService.hpp" />
-        <File name="FileAndUserServices.hpp" />
-        <File name="ExtendedServices.hpp" />
+        <File name="AuthService.hpp" />
+        <File name="TicketService.hpp" />
+        <File name="MessageService.hpp" />
+        <File name="RichMediaService.hpp" />
+        <File name="GroupService.hpp" />
+        <File name="FriendService.hpp" />
+        <File name="FileService.hpp" />
+        <File name="UserService.hpp" />
+        <File name="OnlineStatusService.hpp" />
+        <File name="RecentService.hpp" />
+        <File name="AvatarService.hpp" />
+        <File name="EmojiService.hpp" />
+        <File name="OcrService.hpp" />
+        <File name="SearchService.hpp" />
+        <File name="CollectionService.hpp" />
+        <File name="AlbumService.hpp" />
+        <File name="FileAssistantService.hpp" />
+        <File name="FlashTransferService.hpp" />
+        <File name="SettingService.hpp" />
+        <File name="CacheCleanService.hpp" />
+        <File name="RobotService.hpp" />
+        <File name="GuildService.hpp" />
         <File name="VasService.hpp" />
         <File name="SystemService.hpp" />
       </Folder>
@@ -186,49 +244,57 @@ CloverCore 的公开头文件均位于 `CloverNT/API/` 目录下。
 ## 模块导航
 
 <Cards>
-  <Card title="错误处理与日志" href="/docs/cpp-api/core" description="Expected 错误处理、Logger 日志系统、Exception 异常与硬件异常捕获、平台入口宏。" />
-  <Card title="插件接口 (Plugin)" href="/docs/cpp-api/plugin" description="PluginBase 基类、注册宏、插件清单、版本比较与 PluginManager 生命周期管理。" />
-  <Card title="运行环境与配置存储" href="/docs/cpp-api/host-storage" description="宿主环境探测、目录路径查询、强类型配置 PluginConfig、键值存储与异步 Future。" />
-  <Card title="系统与动态库工具" href="/docs/cpp-api/utils" description="操作系统识别、模块路径工具、高精度本地时间与跨平台动态库加载。" />
-  <Card title="事件总线 (Events)" href="/docs/cpp-api/events" description="强类型与动态主题订阅、事件拦截、优先级排序与系统级内建事件。" />
+  <Card title="错误处理与日志" href="/docs/cpp-api/core" description="Expected 错误处理、ErrorDomain、异步 Logger、Exception 异常、GuardSeh 与平台入口宏。" />
+  <Card title="插件接口 (Plugin)" href="/docs/cpp-api/plugin" description="PluginBase 基类、PluginContext 上下文、注册宏、插件清单、版本比较与 PluginManager。" />
+  <Card title="运行环境与配置存储" href="/docs/cpp-api/host-storage" description="宿主环境探测、类型化配置、SQLite 与 JSON 存储、文档集合、原生 SQLite 与 Async::Future。" />
+  <Card title="系统与基础工具" href="/docs/cpp-api/utils" description="平台与模块路径工具、DynamicLibrary、BitFlags、FixedString、String 工具与 UniqueHandle。" />
+  <Card title="事件总线 (Events)" href="/docs/cpp-api/events" description="静态与动态主题订阅、事件拦截、优先级排序、平台事件与系统内建事件。" />
   <Card title="跨语言通信 (Bridge)" href="/docs/cpp-api/bridge" description="跨语言 RPC、C++ 对象暴露、WorkerPool 后台派发、有界数据流与命名共享内存。" />
-  <Card title="类型反射 (Reflect)" href="/docs/cpp-api/reflect" description="编译期聚合体反射、类与接口绑定、二进制缓冲区与 CloverWire 序列化协议。" />
+  <Card title="类型反射 (Reflect)" href="/docs/cpp-api/reflect" description="聚合结构体反射、枚举与属性注解、类与接口绑定、二进制缓冲区与 CloverWire 协议。" />
   <Card title="内存与函数 Hook" href="/docs/cpp-api/memory" description="模块查询、特征码扫描、内存保护修改、字节补丁以及 Inline Hook 与 Import Hook。" />
-  <Card title="符号兼容层 (Shim)" href="/docs/cpp-api/shim" description="V8 与 Node.js 跨版本符号解析、等价别名表、延迟导入重绑定与 Thunk 中转函数。" />
-  <Card title="底层网络包 (Packet)" href="/docs/cpp-api/packet" description="SSO Packet、O3Packet 与 Credential 数据结构、收发调用及接口族锁定查询。" />
-  <Card title="NT 业务 API" href="/docs/nt-api" description="NtClient 业务客户端、消息段构建、群组管理、好友操作、媒体传输、装扮与 44 个业务事件。" />
+  <Card title="符号兼容层 (Shim)" href="/docs/cpp-api/shim" description="桌面模式专用的 V8/Node.js 跨版本符号解析、等价别名表、延迟导入重绑定与多槽位 Thunk。" />
+  <Card title="底层网络包 (Packet)" href="/docs/cpp-api/packet" description="SSO Packet、O3Packet 与 Credential 数据结构、收发调用及接口锁定查询。" />
+  <Card title="NT 业务 API" href="/docs/nt-api" description="Nt::Client() 业务客户端、24 个业务服务、std::variant 消息段、装扮与 44 个业务事件。" />
 </Cards>
 
 ## 编程约定
+
+### 命名风格
+
+- **自由函数**：全部公开自由函数采用 `PascalCase`（如 `CloverNT::MakeError`、`CloverNT::Host::GetEnvironment`、`CloverNT::Memory::FindModule`、`CloverNT::Nt::Client`、`CloverNT::Reflect::ToBridge`）。
+- **类成员函数**：成员方法与静态成员方法采用 `camelCase`（如 `logger().info(...)`、`PluginManager::loadPlugin(...)`、`EventBus::on(...)`）。
+- **宏与命名空间**：公开宏统一 `CloverNT_*` 前缀，根命名空间为 `CloverNT`。
 
 ### 错误处理与异常
 
 公开 API 统一使用 `Expected<T>`（即 `std::expected<T, Error>`）表达可预期的失败，并标注 `[[nodiscard]]`。
 
-失败结果包含 `ErrorCategory`、`code`、`message` 与可选的 `nativeCode`，详细定义见[错误处理与日志](/docs/cpp-api/core)。
+失败结果包含 `ErrorCategory`、`code`、`message`、可选的 `nativeCode` 与可扩展的 `ErrorDomain*`，详细定义见[错误处理与日志](/docs/cpp-api/core)。
 
 ```cpp
-auto mod = CloverNT::Memory::findModule("wrapper.node");
+auto mod = CloverNT::Memory::FindModule("wrapper.node");
 if (!mod) {
     logger().error("查找模块失败: {}", mod.error().message);
     return false;
 }
 ```
 
-C++ 异常仅用于前置条件不满足的场景（例如在插件实例绑定前调用 `PluginBase::self()`），或通过 `guardVeh` 与 `guardSeh` 捕获硬件异常的场景。
+C++ 异常仅用于前置条件不满足的场景（例如在插件实例绑定前调用 `PluginBase::self()`），或在 Windows 上通过 `GuardSeh` / `GuardHardwareFault` 捕获硬件异常的场景。
 
-### Windows 头文件与 `NOMINMAX`
+### 头文件与 `<Windows.h>`
 
-在 Windows 平台上，`Macros.hpp` 直接包含 `<Windows.h>`，大多数公开头文件也会间接引入它。
+`CloverNT/API/Macros.hpp` 与 `CloverNT/API/LibraryEntrypoint.hpp` 不包含 `<Windows.h>`。跨平台模块句柄 `CloverNT::ModuleHandle` 在所有平台上均为 `void*`。
 
-为避免 `<Windows.h>` 定义的 `min` 与 `max` 宏干扰 `std::min`、`std::max` 和 `std::numeric_limits`，请在包含 CloverNT 头文件前定义 `NOMINMAX`，或在 CMake 中添加 `target_compile_definitions(<target> PRIVATE NOMINMAX)`。
+插件代码需要包含 `<Windows.h>` 时，在 CMake 中定义 `WIN32_LEAN_AND_MEAN` 与 `NOMINMAX`（链接 `CloverNT::CloverCompileOptions` 时自动附加），防止 `min`、`max` 等宏与标准库冲突。
 
 ### 编译与链接规则
 
-公开 API 的符号实现位于 CloverCore 动态库中（Windows 为 `CloverCore.dll`，Linux 为 `CloverCore.so`，macOS 为 `CloverCore.dylib`）：
+公开 API 的实现位于 CloverCore 动态库中（Windows 为 `CloverCore.dll`，Linux 为 `CloverCore.so`，macOS 为 `CloverCore.dylib`）。
 
-- **Windows**：插件目标必须链接 `CloverCore.lib` 导入库，并定义 `CloverNT_SYSTEM_WINDOWS` 与对应架构宏（`CloverNT_ARCH_X64` 或 `CloverNT_ARCH_ARM64`）。
-- **Linux**：链接阶段不需要指定 `CloverCore.so`，插件加载时由动态链接器从宿主进程已加载的全局符号表中解析符号；编译时需定义 `CloverNT_SYSTEM_LINUX` 与对应架构宏。
-- **macOS**：链接阶段使用 `-undefined dynamic_lookup`，插件加载时从宿主进程已加载的 `CloverCore.dylib` 解析符号；编译时需定义 `CloverNT_SYSTEM_MACOS` 与对应架构宏。
+外部插件通过 `find_package(CloverCore CONFIG REQUIRED)` 链接导出的 `CloverNT::CloverCore` 与 `CloverNT::CloverCompileOptions` 目标。作为子目录构建时，使用目标别名 `CloverNT::Core` 与 `CloverNT::CompileOptions`：
+
+- **Windows**：链接 `CloverCore.lib` 导入库。定义 `CloverNT_SYSTEM_WINDOWS` 及对应架构宏（`CloverNT_ARCH_X64` 或 `CloverNT_ARCH_ARM64`）。
+- **Linux**：不要在链接阶段指定 `CloverCore.so`，由动态链接器在加载时从宿主进程全局符号表解析。定义 `CloverNT_SYSTEM_LINUX`、`CloverNT_SYSTEM_POSIX` 及架构宏。
+- **macOS**：传入链接选项 `-undefined dynamic_lookup`，在加载时从宿主进程的 `CloverCore.dylib` 解析符号。定义 `CloverNT_SYSTEM_MACOS`、`CloverNT_SYSTEM_POSIX` 及架构宏。
 
 完整的 CMake 构建配置见 [Native 插件开发](/docs/core/plugins/native) 与 [编译工具链](/docs/core/getting-started/toolchain)。

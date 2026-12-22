@@ -1,28 +1,32 @@
 ---
-title: 媒体与群文件
-description: RichMediaService 富媒体传输与翻译接口、FileService 群文件管理与直链获取接口
+title: 媒体、群文件与 OCR
+description: RichMediaService 富媒体传输与翻译、FileService 群文件管理与直链获取、OcrService 图片文字识别接口
 icon: FolderOpen
 ---
 
-`RichMediaService`（`nt().richMedia()` / `nt.richMedia`）负责下载消息中的富媒体文件、无消息预上传、获取短视频播放地址、跨群搜索文件以及翻译图片文字。
+`RichMediaService`（`CloverNT::Nt::Client().richMedia()` / `nt.richMedia`）负责下载消息中的富媒体文件、无消息预上传、获取短视频播放地址、跨群搜索文件以及翻译图片文字。
 
-`FileService`（`nt().file()` / `nt.file`）负责上传群文件与私聊文件、管理群文件夹与群文件、查询群文件空间配额、获取文件与图片直链以及清理本地缓存。
+`FileService`（`CloverNT::Nt::Client().file()` / `nt.file`）负责上传群文件与私聊文件、管理群文件夹与群文件、查询群文件空间配额、获取文件与图片直链以及清理本地缓存。
+
+`OcrService`（`CloverNT::Nt::Client().ocr()` / `nt.ocr`）负责图片光学字符识别（已从旧版 `EmojiService` 独立拆分）。
 
 <Tabs items={['C++', 'JavaScript / TypeScript']}>
   <Tab value="C++">
 
 ```cpp
-#include <CloverNT/API/Nt/Services/MsgAndMediaService.hpp>
-#include <CloverNT/API/Nt/Services/FileAndUserServices.hpp>
-#include <CloverNT/API/Nt/Types/GroupTypes.hpp>
-#include <CloverNT/API/Nt/Types/MediaAndSystemTypes.hpp>
+#include <CloverNT/Nt/Services/RichMediaService.hpp>
+#include <CloverNT/Nt/Services/FileService.hpp>
+#include <CloverNT/Nt/Services/OcrService.hpp>
+#include <CloverNT/Nt/Types/GroupTypes.hpp>
+#include <CloverNT/Nt/Types/MediaTypes.hpp>
+#include <CloverNT/Nt/Types/OcrTypes.hpp>
 ```
 
   </Tab>
   <Tab value="JavaScript / TypeScript">
 
 ```ts
-import { file, richMedia } from 'clover:nt';
+import { file, ocr, richMedia } from 'clover:nt';
 import type {
     FileUploadResult,
     GroupFileInfo,
@@ -395,15 +399,13 @@ import type {
       default: 'isGroup = true',
       returns: '可直接通过外部 HTTP 客户端访问的图片直链 URL（string）。',
     },
-    'getRecordInfo(fileId, outFormat?)': {
+    'getRecordInfo(fileId)': {
       type: 'Future<MediaResourceInfo>',
       typeDescription: 'C++: Async::Future<MediaResourceInfo>\nTS:  Promise<MediaResourceInfo>',
-      description: '按语音消息标识获取本地缓存路径与音频元数据（本地未下载时自动拉取）。',
+      description: '按语音消息标识获取本地缓存路径与音频元数据（本地未下载时自动拉取；已移除旧版未使用的 outFormat 参数）。',
       parameters: [
-        { name: 'fileId', description: '语音消息段中的 id（fileUuid）或文件标识（string）。' },
-        { name: 'outFormat', description: '期望的音频扩展名提示（string，可选，用于优先检索同目录下已有的同名转码文件，运行时不内置音频转码器），默认为 "mp3"。' },
+        { name: 'fileId', description: '语音消息段中的 fileUuid 或文件标识（string）。' },
       ],
-      default: 'outFormat = "mp3"',
       returns: '语音资源元数据 MediaResourceInfo。',
     },
     'getVideoUrl(peer, msgId)': {
@@ -432,6 +434,25 @@ import type {
       typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
       description: '清理本机临时下载文件与聊天媒体缓存。',
       returns: '清理完成时 resolve，无返回值。',
+    },
+  }}
+/>
+
+## `OcrService` / `nt.ocr`
+
+独立拆分的图片 OCR 光学字符识别服务（原 `emoji.ocrImage` 已迁至此服务）。
+
+<TypeTable
+  id="ocr-methods"
+  type={{
+    'ocrImage(imageFile)': {
+      type: 'Future<OcrResult>',
+      typeDescription: 'C++: Async::Future<OcrResult>\nTS:  Promise<OcrResult>',
+      description: '识别指定图片中的全部文字内容及逐行置信度。',
+      parameters: [
+        { name: 'imageFile', description: '图片的本地文件路径、file:// URI、http(s):// URL 或 base64:// 字符串（string）。' },
+      ],
+      returns: '图像文字识别结果 OcrResult。',
     },
   }}
 />
@@ -667,7 +688,7 @@ import type {
   id="struct-ocr-text-detection"
   name="OcrTextDetection"
   kind="struct"
-  summary={"图片 OCR 识别出的单行文字结果（由 [emoji.ocrImage](/docs/nt-api/session) 返回）。"}
+  summary={"图片 OCR 识别出的单行文字结果（由 ocr.ocrImage 返回）。"}
   fields={{
     'text': {
       type: 'string',
@@ -686,7 +707,7 @@ import type {
   id="struct-ocr-result"
   name="OcrResult"
   kind="struct"
-  summary={"图片 OCR 光学字符识别汇总结果（由 [emoji.ocrImage](/docs/nt-api/session) 返回）。"}
+  summary={"图片 OCR 光学字符识别汇总结果（由 ocr.ocrImage 返回）。"}
   fields={{
     'fullText': {
       type: 'string',

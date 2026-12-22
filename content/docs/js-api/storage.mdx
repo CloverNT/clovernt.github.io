@@ -1,58 +1,62 @@
 ---
 title: 配置与数据存储
-description: 插件 JSON 配置、持久化键值存储与宿主运行环境信息参考
+description: 插件 JSON 配置、SQLite 与 JSON 存储后端、文档集合查询、原生 SQLite 与宿主运行环境信息参考
 icon: Database
 ---
 
-主进程与无头宿主中的 JavaScript 插件通过 `ctx.config<T>(defaults?)` 读写插件配置文件，通过 `ctx.storage` 读写持久化键值数据，并通过 `ctx.env` 获取当前宿主运行环境信息。
+主进程与无头宿主中的 JavaScript 插件通过 `ctx.config<T>(defaults?)` 读写插件配置文件，通过 `ctx.storage` / `ctx.openStorage(options?)` 读写持久化键值与文档集合数据，通过 `ctx.sqlite(filename?, options?)` 直接访问内置 SQLite 数据库，并通过 `ctx.env` 获取当前宿主运行环境信息。
 
 这组接口与 C++ 侧的 [运行环境与配置存储](/docs/cpp-api/host-storage) 共用同一套底层实现和目录结构，在桌面模式与无头模式下行为一致。
 
 ```ts title="引入"
 import { clovernt, definePlugin } from '@clovernt/sdk';
-import { config, storage } from 'clover:storage';
-import type { HostEnvironment, PluginConfig, PluginStorage, TypedPluginConfig } from '@clovernt/sdk';
+import { config, sqlite, storage } from 'clover:storage';
+import type {
+    HostEnvironment,
+    PluginConfig,
+    PluginStorage,
+    SqliteDatabase,
+    StorageCollection,
+    StorageOpenOptions,
+    TypedPluginConfig,
+} from '@clovernt/sdk';
 ```
 
-## 获取配置与存储句柄
+## 获取配置、存储与数据库句柄
 
-除了直接从插件入口参数 `ctx` 上读取 `ctx.config(defaults?)` 和 `ctx.storage`，也可以从 `clover:storage`（或全局 `clovernt.config`、`clovernt.storage`）获取句柄。
+除了直接从插件入口参数 `ctx` 上读取 `ctx.config(defaults?)`、`ctx.storage`、`ctx.openStorage(options?)` 与 `ctx.sqlite(filename?, options?)`，也可以从 `clover:storage`（或全局 `clovernt.config`、`clovernt.storage`、`clovernt.sqlite`）获取句柄。
 
 <TypeTable
   type={{
-    'config<T>(defaults?)': {
-      type: '<T extends Record<string, unknown>>(defaults?: T) => TypedPluginConfig<T>',
-      description: '获取当前所属插件的 JSON 配置读写句柄（文件路径为 <config_dir>/<pluginName>/config.json）。\n传入 defaults 时，会自动为磁盘文件中尚未存在的顶层字段写入默认值。',
-      parameters: [
-        { name: 'defaults', description: '可选的默认配置对象。' },
-      ],
-      returns: '绑定当前插件配置文件的 TypedPluginConfig<T> 实例。',
+    'config<T>(defaults?) / config<T>(pluginName, defaults?)': {
+      type: '<T extends Record<string, unknown>>(pluginNameOrDefaults?: string | T, defaults?: T) => TypedPluginConfig<T>',
+      description: '获取指定插件（省略名称时为当前插件）的 JSON 配置读写句柄（<config_dir>/<pluginName>/config.json）。\n传入 defaults 时，会自动为磁盘文件中尚未存在的顶层字段写入默认值。',
+      returns: '绑定目标插件配置文件的 TypedPluginConfig<T> 实例。',
     },
-    'config<T>(pluginName, defaults?)': {
-      type: '<T extends Record<string, unknown>>(pluginName: string, defaults?: T) => TypedPluginConfig<T>',
-      description: '按指定插件名获取 JSON 配置读写句柄。\n该重载仅在 clover:storage 与 clovernt.config 上提供。',
+    'storage(options?) / storage(pluginName, options?)': {
+      type: '(pluginNameOrOptions?: string | StorageOpenOptions, options?: StorageOpenOptions) => PluginStorage',
+      description: '获取持久化存储句柄。\n默认使用 SQLite 后端（<data_dir>/<pluginName>/storage.db，存在旧版 storage.json 时自动迁移），也可在 clover.json 中设置 "storage": "json" 或通过 options.backend 切换后端。',
       parameters: [
-        { name: 'pluginName', description: '目标插件名称。' },
-        { name: 'defaults', description: '可选的默认配置对象。' },
+        { name: 'pluginNameOrOptions', description: '目标插件名或 StorageOpenOptions；省略时自动识别当前所属插件。' },
+        { name: 'options', description: '可选配置 { backend?: "sqlite" | "json"; path?: string; autoMigrate?: boolean }。' },
       ],
-      returns: '绑定指定插件配置文件的 TypedPluginConfig<T> 实例。',
+      returns: '绑定目标插件存储的 PluginStorage 实例。',
     },
-    'storage(pluginName?)': {
-      type: '(pluginName?: string) => PluginStorage',
-      description: '获取持久化键值存储句柄（文件路径为 <data_dir>/<pluginName>/storage.json）。',
+    'sqlite(filename?, options?)': {
+      type: '(filename?: string, options?: { readOnly?: boolean }) => SqliteDatabase',
+      description: '打开当前插件数据目录下的原生 SQLite 数据库。\n省略 filename 时返回当前插件默认 PluginStorage 的底层数据库。',
       parameters: [
-        { name: 'pluginName', description: '可选目标插件名称；省略时根据调用方自动识别所属插件。' },
+        { name: 'filename', description: '可选的自定义数据库文件名（位于 <data_dir>/<pluginName>/ 下）。' },
+        { name: 'options', description: '可选只读配置 { readOnly?: boolean }。' },
       ],
-      returns: '绑定目标插件存储文件的 PluginStorage 实例。',
+      returns: '原生 SqliteDatabase 实例。',
     },
   }}
 />
 
 ## 插件配置（`TypedPluginConfig<T>` / `PluginConfig`）
 
-读写 `<config_dir>/<name>/config.json` 的配置对象接口。
-
-`TypedPluginConfig<T>` 在 `PluginConfig` 之上为 `all`、`get`、`set`、`patch` 增加了基于泛型 `T` 的字段名与值类型检查。
+读写 `<config_dir>/<name>/config.json` 的配置对象接口。`TypedPluginConfig<T>` 在 `PluginConfig` 之上为 `all`、`get`、`set`、`patch` 增加了基于泛型 `T` 的字段名与值类型检查。
 
 <TypeTable
   type={{
@@ -104,77 +108,120 @@ import type { HostEnvironment, PluginConfig, PluginStorage, TypedPluginConfig } 
   }}
 />
 
-## 键值存储（`PluginStorage`）
+## 持久化存储（`PluginStorage`）
 
-读写 `<data_dir>/<name>/storage.json` 的持久化键值存储接口，适合保存插件运行期状态、计数器和缓存数据，与面向用户编辑的 `config.json` 分开存放。
+支持 **SQLite**（默认，`storage.db`）与 **JSON**（`storage.json`）两种存储后端，提供键值（KV）、文档集合（`StorageCollection`）、事务以及底层 `SqliteDatabase` 访问。
 
 <TypeTable
   type={{
-    path: {
-      type: 'readonly string',
-      description: '存储文件在磁盘上的绝对路径。',
+    'path / backend / open': {
+      type: 'readonly string / readonly ("sqlite" | "json") / readonly boolean',
+      description: '分别返回存储文件绝对路径、当前后端类型以及存储是否处于打开状态。',
     },
-    'has(key)': {
-      type: '(key: string) => boolean',
-      description: '检查指定键名是否存在。',
-      parameters: [
-        { name: 'key', description: '要检查的键名。' },
-      ],
-      returns: '存在返回 true，否则返回 false。',
-    },
-    'keys()': {
-      type: '() => string[]',
-      description: '获取当前存储中的全部键名。',
-      returns: '包含所有已保存键名的字符串数组。',
+    'has(key) / keys()': {
+      type: '(key: string) => boolean / () => string[]',
+      description: '检查指定键名是否存在，或获取全部已保存键名列表。',
     },
     'get(key, fallback?)': {
       type: '(key: string, fallback?: unknown) => unknown',
-      description: '读取指定键对应的值。',
-      parameters: [
-        { name: 'key', description: '要读取的键名。' },
-        { name: 'fallback', description: '键不存在时返回的默认值；省略时返回 undefined。' },
-      ],
-      returns: '对应的数据值或 fallback。',
+      description: '读取指定键对应的值；键不存在时返回 fallback（默认 undefined）。',
     },
     'set(key, value)': {
       type: '(key: string, value: unknown) => void',
-      description: '写入指定键的值并保存到本地文件。\n当 value 传入 undefined 时会自动删除该键。',
-      parameters: [
-        { name: 'key', description: '目标键名。' },
-        { name: 'value', description: '任意可 JSON 序列化的值；传 undefined 等价于删除该键。' },
-      ],
-      returns: '无返回值。',
+      description: '写入指定键的值并持久化；传入 undefined 时删除该键。',
     },
-    'remove(key)': {
+    'remove(key) / delete(key)': {
       type: '(key: string) => boolean',
-      description: '删除指定键并保存到本地文件。',
-      parameters: [
-        { name: 'key', description: '要删除的键名。' },
-      ],
-      returns: '该键原本存在且成功删除时返回 true，不存在返回 false。',
+      description: '删除指定键，该键原本存在且成功删除时返回 true。',
     },
-    'delete(key)': {
-      type: '(key: string) => boolean',
-      description: '删除指定键，行为与参数同 remove(key)。',
-      parameters: [
-        { name: 'key', description: '要删除的键名。' },
-      ],
-      returns: '该键原本存在且成功删除时返回 true，不存在返回 false。',
-    },
-    'clear()': {
+    'clear() / clearAll()': {
       type: '() => void',
-      description: '清空当前插件存储中的全部键值对并写入磁盘。',
-      returns: '无返回值。',
+      description: 'clear() 清空全部键值对；clearAll() 同时清空全部键值对与所有文档集合。',
     },
-    'reload()': {
+    'reload() / flush() / close()': {
       type: '() => void',
-      description: '从磁盘重新加载 storage.json，覆盖内存中的内容。\n文件解析失败时抛出异常。',
-      returns: '无返回值。',
+      description: '从磁盘重新加载数据、立即刷盘，或显式关闭当前存储句柄（插件热卸载时由框架自动移除缓存并关闭旧句柄）。',
     },
-    'flush()': {
-      type: '() => void',
-      description: '将内存中的存储内容立即写入磁盘文件。\n写入失败时抛出异常。',
-      returns: '无返回值。',
+    'collection(name) / collections() / hasCollection(name) / dropCollection(name)': {
+      type: '文档集合管理方法',
+      description: '获取或创建指定名称的 StorageCollection、枚举全部集合名、检查集合存在性或删除整个集合。',
+    },
+    'transaction(fn, mode?)': {
+      type: '<R>(fn: () => R, mode?: "deferred" | "immediate" | "exclusive") => R',
+      description: '在原子事务中执行同步回调函数 fn 并返回其结果；fn 抛出异常时自动回滚事务。',
+    },
+    'sqlite()': {
+      type: '() => SqliteDatabase | null',
+      description: '当当前后端为 "sqlite" 时返回底层 SqliteDatabase 实例；使用 "json" 后端时返回 null。',
+    },
+  }}
+/>
+
+## 文档集合（`StorageCollection`）
+
+通过 `ctx.storage.collection<Doc>('name')` 获取，在 SQLite 与 JSON 后端上提供统一的文档 CRUD、类 MongoDB 过滤/更新操作符与字段索引。
+
+<TypeTable
+  type={{
+    name: {
+      type: 'readonly string',
+      description: '集合名称。',
+    },
+    'insert(doc) / insertMany(docs) / upsert(doc)': {
+      type: '(doc: T) => string / (docs: T[]) => string[] / (doc: T) => string',
+      description: '插入单条文档、批量插入或按文档 id 字段执行插入/更新，返回文档 ID。',
+    },
+    'findById(id) / findOne(filter?) / find(filter?, options?)': {
+      type: '查询文档方法',
+      description: '按 ID 或过滤条件查询单条或列表文档；options 支持 { sort?: StorageSortField[] | Record<string, 1 | -1 | "asc" | "desc">; limit?: number; offset?: number }。',
+    },
+    'count(filter?) / exists(filter?)': {
+      type: '(filter?) => number / (filter?) => boolean',
+      description: '统计匹配文档数量或判断是否存在匹配文档。',
+    },
+    'updateById(id, patch) / updateOne(filter, patch) / updateMany(filter, patch) / replaceById(id, doc)': {
+      type: '更新与替换文档方法',
+      description: '按补丁对象或操作符更新单条/多条文档（updateOne/updateMany 返回 { matchedCount, modifiedCount }），或整条替换文档。',
+    },
+    'deleteById(id) / deleteOne(filter) / deleteMany(filter) / clear()': {
+      type: '删除文档方法',
+      description: '按 ID、条件删除单条或多条文档，或清空当前集合。',
+    },
+    'ensureIndex(field, options?) / dropIndex(field) / indexes()': {
+      type: '索引管理方法',
+      description: '为指定字段（支持点分嵌套路径）创建普通或唯一索引（{ unique?: boolean }）、删除索引或列出全部索引信息 StorageIndexInfo[]。',
+    },
+  }}
+/>
+
+- **过滤操作符（`StorageFieldOps` & 逻辑组合）**：`$eq`、`$ne`、`$gt`、`$gte`、`$lt`、`$lte`、`$in`、`$nin`、`$exists`、`$contains`、`$startsWith`、`$endsWith`、`$and`、`$or`、`$not`（支持点分路径字段名如 `'meta.level'`）。
+- **更新操作符（`StorageOperatorPatch`）**：`$set`、`$unset`、`$inc`、`$push`、`$pull`。
+
+## 原生 SQLite 数据库（`SqliteDatabase`）
+
+通过 `ctx.sqlite(filename?, options?)` 或 `ctx.storage.sqlite()` 获取，底层内置线程安全的 SQLite（启用 WAL、FTS5、JSON1 与预处理语句缓存）。
+
+<TypeTable
+  type={{
+    'path / open / readOnly': {
+      type: 'readonly string / readonly boolean / readonly boolean',
+      description: '数据库文件路径、打开状态及是否以只读模式打开。',
+    },
+    'exec(sql)': {
+      type: '(sql: string) => void',
+      description: '执行建表（DDL）或多条无返回结果 SQL 语句。',
+    },
+    'run(sql, params?)': {
+      type: '(sql: string, params?: unknown[] | Record<string, unknown>) => SqliteRunResult',
+      description: '执行 INSERT / UPDATE / DELETE 参数化写语句，返回 { changes, lastInsertRowid }。',
+    },
+    'query(sql, params?) / queryOne(sql, params?)': {
+      type: '(sql: string, params?) => unknown[] / unknown',
+      description: '执行参数化 SELECT 查询，返回结果行对象数组或首行对象（无结果时 queryOne 返回 undefined）。',
+    },
+    'transaction(fn, mode?) / checkpoint() / close()': {
+      type: '事务与维护方法',
+      description: '执行原子事务（mode 默认 "immediate"）、手动 WAL checkpoint 或关闭数据库连接。',
     },
   }}
 />
@@ -203,7 +250,7 @@ import type { HostEnvironment, PluginConfig, PluginStorage, TypedPluginConfig } 
     },
     qqVersion: {
       type: 'readonly string',
-      description: '当前运行时的 QQNT 版本号（如 "9.9.28-45678"）。',
+      description: '当前运行时的 QQNT 版本号（如 "9.9.38-55723"）。',
     },
     buildId: {
       type: 'readonly string',
@@ -219,11 +266,11 @@ import type { HostEnvironment, PluginConfig, PluginStorage, TypedPluginConfig } 
     },
     configDir: {
       type: 'readonly string',
-      description: '全局配置根目录（config/）的绝对路径。\n读写单个插件自己的配置文件时，请优先使用 ctx.configDir。',
+      description: '全局配置根目录（config/）的绝对路径。\n读写插件自身配置文件时，优先使用 ctx.configDir。',
     },
     dataDir: {
       type: 'readonly string',
-      description: '全局数据根目录（data/）的绝对路径。\n读写单个插件自己的文件时，请优先使用 ctx.dataDir 与 ctx.configDir。',
+      description: '全局数据根目录（data/）的绝对路径。\n读写插件自身文件时，优先使用 ctx.dataDir 与 ctx.configDir。',
     },
     logsDir: {
       type: 'readonly string',
@@ -254,6 +301,12 @@ interface BotConfig {
     enabled: boolean;
 }
 
+interface ScoreDoc {
+    id: string;
+    uin: number;
+    points: number;
+}
+
 export default definePlugin({
     onLoad(ctx) {
         const cfg = ctx.config<BotConfig>({
@@ -261,7 +314,10 @@ export default definePlugin({
             enabled: true,
         });
 
-        ctx.logger.info(`config path: ${cfg.path} (mode=${ctx.env.mode}, hasUI=${ctx.env.hasUI})`);
+        const scores = ctx.storage.collection<ScoreDoc>('scores');
+        scores.ensureIndex('uin', { unique: true });
+
+        ctx.logger.info(`storage backend=${ctx.storage.backend} path=${ctx.storage.path}`);
 
         ctx.events.on('clovernt:group-message', async (ev) => {
             if (!cfg.get('enabled')) return;
@@ -269,6 +325,13 @@ export default definePlugin({
 
             const hits = Number(ctx.storage.get('pingHits', 0)) + 1;
             ctx.storage.set('pingHits', hits);
+
+            const id = `u_${ev.senderUin}`;
+            if (!scores.exists({ id })) {
+                scores.insert({ id, uin: Number(ev.senderUin), points: 1 });
+            } else {
+                scores.updateById(id, { $inc: { points: 1 } });
+            }
 
             await ev.reply([
                 seg.at(ev.senderUin),
@@ -281,9 +344,9 @@ export default definePlugin({
 
 ## QQNT 业务客户端与消息构建
 
-`ctx.nt`（以及 `clover:nt`、顶层 `nt`）包含的全部 23 个业务服务，以及 `seg`、`MessageBuilder`、`Peers`、`ChatType` 的完整说明见 NT 业务 API 文档：
+`ctx.nt`（以及 `clover:nt`、顶层 `nt`）包含的全部 24 个业务服务，以及 `seg`、`MessageBuilder`、`Peers`、`ChatType` 的完整说明见 NT 业务 API 文档：
 
 <Cards>
-  <Card title="NT 业务 API 总览" href="/docs/nt-api" description="查阅 ctx.nt 与 clover:nt 的全部 23 个业务服务及通用内核调用方法。" />
-  <Card title="消息段与构建器" href="/docs/nt-api/segments" description="查阅 seg 工厂函数、MessageBuilder、Peers、ChatType 与 MessageSegment 字段。" />
+  <Card title="NT 业务 API 总览" href="/docs/nt-api" description="查阅 ctx.nt 与 clover:nt 的全部 24 个业务服务及通用内核调用方法。" />
+  <Card title="消息段与构建器" href="/docs/nt-api/segments" description="查阅 seg 工厂函数、MessageBuilder、Peers、ChatType 与 MessageSegment 联合类型定义。" />
 </Cards>

@@ -1,42 +1,41 @@
 ---
 title: 总览
-description: C++ 与 JavaScript 统一的 QQNT 业务客户端接口、类型映射与子服务索引
+description: C++ 与 JavaScript 统一的 QQNT 业务客户端接口、类型映射与 24 个子服务索引
 icon: Network
 ---
 
-`CloverNT::Nt::NtClient`（C++）与 `nt`、`clover:nt`（JavaScript 与 TypeScript）是面向桌面模式（Desktop）和无头模式（Headless）的统一 QQNT 业务客户端实例。
+`CloverNT::Nt::NtClient`（C++，调用 `CloverNT::Nt::Client()` 获取）与 `nt`、`clover:nt`（JS / TS）提供统一的 QQNT 业务客户端接口，适用于桌面模式（Desktop）和无头模式（Headless）。
 
-客户端按功能划分为 23 个子服务，涵盖登录与票据、消息收发与合并转发、富媒体与群文件、群组管理、好友与用户资料、会话与表情、个性化装扮、收藏与文件传输、频道与机器人以及系统设置接口。
+客户端按业务域划分为 **24 个子服务**，覆盖登录与票据、消息收发与合并转发、富媒体与群文件、图片 OCR、群组管理、好友与用户资料、会话与表情、个性化装扮、收藏与文件传输、频道与机器人以及缓存清理与系统设置。
 
-<Callout type="info" title="桌面模式与无头模式可用性及 Packet 锁说明">
-  - **常规业务接口**：消息收发、撤回、历史记录查询、群组与好友管理、富媒体上传下载、网页票据获取等常规操作在桌面模式与无头模式下行为一致，桌面模式下无需解锁底层 `Packet` 接口族即可直接调用。
-  - **底层协议与直链操作**：直接发起原始 SSO 或 OIDB 请求的操作（例如 `system.callOidb`、`system.sendMsfRequest`、`ticket.getThirdPartySig`、`group.setSpecialTitle`、`group.signIn` 以及群文件和私聊文件直链获取）在无头模式下默认可用；在桌面模式下需要先由用户在设置面板「开发者选项」中解锁 `Packet` 接口族，未解锁时调用会返回错误。详见 [网络包收发与拦截](/docs/core/guides/packets)。
-  - **仅桌面模式接口**：`vas` 服务下的客户端主题皮肤查询与切换接口依赖桌面端界面资源，仅在桌面模式下可用。
+<Callout type="info" title="桌面模式与无头模式可用性及 Packet 锁定说明">
+  - **常规业务接口**：消息收发、撤回、历史查询、群组与好友管理、富媒体上传下载、网页票据获取等操作在桌面与无头模式下行为一致。桌面模式下无需解除 `Packet` 接口锁定即可调用。
+  - **后台异步 I/O**：富媒体下载、本地流式哈希与外发媒体预处理均在后台 I/O 线程池执行，不阻塞 V8 主事件循环。三端（Windows / Linux / macOS）均内置连接复用 HTTP 客户端。
+  - **底层协议与直链操作**：发起原始 SSO 或 OIDB 请求的操作（如 `system.callOidb`、`system.sendMsfRequest`、`ticket.getThirdPartySig`、`group.setSpecialTitle`、`group.signIn` 以及群文件与私聊文件直链获取）在无头模式下默认可用；桌面模式下须先在设置面板「开发者选项」中解除 `Packet` 锁定，未解除时返回错误。详见 [网络包收发与拦截](/docs/core/guides/packets)。
+  - **仅桌面模式接口**：`vas` 下的客户端主题皮肤接口依赖桌面端界面，仅在桌面模式下可用。
 </Callout>
 
 ## 引入方式
 
-C++ 插件既可以引入聚合头文件，也可以按需引入子头文件以缩短编译时间。
+C++ 业务头文件位于顶层目录 `CloverNT/Nt/`，按服务与类型模块拆分为独立头文件，与通用框架 `CloverNT/API/` 解耦。包含聚合头文件 `<CloverNT/API/Nt.hpp>` 可一次性引入全部 NT 服务、消息段与内置事件。
 
-JavaScript 与 TypeScript 插件可以从 `@clovernt/sdk` 导入 `nt` 客户端对象，也可以从运行时内建模块 `clover:nt` 直接按名称导入各个子服务。
+JS / TS 插件可从 `@clovernt/sdk` 导入 `nt` 客户端对象，或从内建模块 `clover:nt` 按名称导入子服务。
 
 <Tabs items={['C++', 'JavaScript / TypeScript']}>
   <Tab value="C++">
 
-```cpp title="聚合头文件引入"
-#include <CloverNT/API/Nt/Services.hpp>
-#include <CloverNT/API/Nt/Segments.hpp>
-#include <CloverNT/API/Nt/MessageBuilder.hpp>
-#include <CloverNT/API/Events/BuiltInEvents.hpp>
+```cpp title="通过聚合头文件引入（推荐）"
+#include <CloverNT/API/CloverNT.hpp>
+#include <CloverNT/API/Nt.hpp>
 
-// 在 Plugin::PluginBase 子类中可通过 this->nt() 获取；任意位置也可调用全局函数获取
-auto& nt = CloverNT::Nt::client();
+// 调用全局入口获取 NtClient（PluginBase 不再提供 .nt()）
+auto& nt = CloverNT::Nt::Client();
 ```
 
-```cpp title="按模块细粒度引入"
-#include <CloverNT/API/Nt/Types/CommonTypes.hpp>
-#include <CloverNT/API/Nt/Services/MsgAndMediaService.hpp>
-#include <CloverNT/API/Nt/Services/GroupAndFriendService.hpp>
+```cpp title="按业务模块按需引入"
+#include <CloverNT/Nt/Types/CommonTypes.hpp>
+#include <CloverNT/Nt/Services/MessageService.hpp>
+#include <CloverNT/Nt/Services/GroupService.hpp>
 #include <CloverNT/API/Events/Nt/MessageEvents.hpp>
 ```
 
@@ -51,10 +50,10 @@ import { ChatType, definePlugin, MessageBuilder, nt, Peers, seg } from '@clovern
 ```ts title="从内建模块 clover:nt 按子服务引入"
 import nt, {
     isReady, invokeKernel, callWrapperService,
-    auth, ticket, msg, richMedia, group, friend,
-    file, user, onlineStatus, recent, avatar, emoji,
+    auth, ticket, message, richMedia, group, friend,
+    file, user, onlineStatus, recent, avatar, emoji, ocr,
     search, collection, album, fileAssistant, flashTransfer,
-    setting, storage, robot, guild, vas, system,
+    setting, cache, robot, guild, vas, system,
 } from 'clover:nt';
 ```
 
@@ -63,56 +62,69 @@ import nt, {
 
 ### C++ 头文件目录结构
 
-`CloverNT/API/Nt` 与 `CloverNT/API/Events` 目录下的聚合头文件与拆分头文件结构如下：
+`CloverNT/API/Nt.hpp`、`CloverNT/Nt/` 与 `CloverNT/API/Events/` 目录下的聚合头文件与拆分结构如下：
 
 <Files>
-  <Folder name="CloverNT/API/Nt" defaultOpen>
-    <File name="Types.hpp（聚合包含 Types/* 全部数据类型头文件）" />
-    <Folder name="Types">
-      <File name="CommonTypes.hpp（ChatType、Peer）" />
-      <File name="AuthAndTicketTypes.hpp（AccountInfo、QrCodeInfo、LoginStateInfo、QuickLoginAccount、ClientKeyInfo、WebCredentials）" />
-      <File name="MessageTypes.hpp（SendMessageResult、QuotedMessage、EmojiLikeUserInfo、UrlPreviewInfo）" />
-      <File name="GroupTypes.hpp（GroupInfo、GroupMemberInfo、公告、精华、荣誉、群文件与上传结果结构体）" />
-      <File name="FriendAndUserTypes.hpp（FriendInfo、好友分组、好友与加群申请、UserProfile、OnlineStatusInfo）" />
-      <File name="MediaAndSystemTypes.hpp（表情、OCR、最近会话、版本与运行状态、设备信息、媒体资源、搜索结果）" />
-      <File name="ExtendedTypes.hpp（收藏、群相册、文件助手、闪传、机器人、频道结构体）" />
-      <File name="VasTypes.hpp（用户装扮、会员数据、头像挂件与气泡铭牌素材、桌面皮肤、群皮肤、MessageVasInfo）" />
+  <Folder name="CloverNT" defaultOpen>
+    <Folder name="API">
+      <File name="Nt.hpp（聚合头文件：包含 BuiltInEvents.hpp 与全部 Nt/* 头文件）" />
+      <Folder name="Events">
+        <File name="NtEvents.hpp（聚合包含 Nt/* 全部 44 个业务事件结构体）" />
+        <Folder name="Nt">
+          <File name="LoginEvents.hpp" />
+          <File name="MessageEvents.hpp" />
+          <File name="GroupEvents.hpp" />
+          <File name="FriendEvents.hpp" />
+          <File name="VasEvents.hpp" />
+        </Folder>
+        <File name="BuiltInEvents.hpp（汇总全部 50 个内建事件主题定义）" />
+      </Folder>
     </Folder>
-    <File name="Segments.hpp（聚合包含 Segments/* 与 Types.hpp）" />
-    <Folder name="Segments">
-      <File name="ElementSegments.hpp（TextSeg 至 ContactSeg 消息段结构体、MessageSegment 与 toSegment）" />
-      <File name="MessageModels.hpp（ForwardNode、ForwardMessageItem、MessageRecord）" />
+    <Folder name="Nt" defaultOpen>
+      <File name="Types.hpp（聚合包含 Types/* 全部 17 个数据类型头文件）" />
+      <Folder name="Types">
+        <File name="CommonTypes.hpp（ChatType、Peer）" />
+        <File name="AuthTypes.hpp（AccountInfo、QrCodeInfo、LoginStateInfo、QuickLoginAccount）" />
+        <File name="TicketTypes.hpp（ClientKeyInfo、WebCredentials）" />
+        <File name="MessageTypes.hpp（SendMessageResult、QuotedMessage、EmojiLikeUserInfo、UrlPreviewInfo）" />
+        <File name="GroupTypes.hpp（GroupInfo、GroupMemberInfo、公告、精华、荣誉、群文件、GroupRequestInfo）" />
+        <File name="FriendTypes.hpp（FriendInfo、FriendCategoryInfo、FriendRequestInfo）" />
+        <File name="UserTypes.hpp（UserProfile、ProfilePatch、OnlineStatusInfo、UserStatusDetail）" />
+        <File name="MediaTypes.hpp（MediaResourceInfo）" />
+        <File name="OcrTypes.hpp（OcrResult、OcrTextDetection）" />
+        <File name="RecentTypes.hpp（RecentContactItem）" />
+        <File name="EmojiTypes.hpp（CustomFaceInfo、BaseEmojiInfo、MarketFaceDetail）" />
+        <File name="SearchTypes.hpp（SearchUserResult、SearchGroupResult）" />
+        <File name="ContentTypes.hpp（收藏、群相册、文件助手与闪传结构体）" />
+        <File name="RobotTypes.hpp（RobotFriendInfo）" />
+        <File name="GuildTypes.hpp（GuildSelfProfile、GuildSummaryInfo、GuildChannelInfo）" />
+        <File name="SystemTypes.hpp（VersionInfo、RuntimeStatusInfo、DeviceInfo）" />
+        <File name="VasTypes.hpp（用户装扮、会员数据、挂件/气泡/铭牌素材、桌面主题、群皮肤、MessageVasInfo）" />
+      </Folder>
+      <File name="Segments.hpp（聚合包含 Segments/* 与 Types.hpp）" />
+      <Folder name="Segments">
+        <File name="ElementSegments.hpp（21 种 *Seg 消息段结构体、std::variant MessageSegment 与 ToSegment）" />
+        <File name="MessageModels.hpp（ForwardNode、ForwardMessageItem、MessageRecord）" />
+      </Folder>
+      <File name="MessageBuilder.hpp（MessageBuilder、SendableMessage、EncodeForwardNodesJson、DecodeForwardNodesJson）" />
+      <File name="Services.hpp（聚合包含 Services/* 全部 24 个服务与 NtClient）" />
+      <Folder name="Services">
+        <File name="NtClient.hpp（NtClient 与全局 Client()）" />
+        <File name="AuthService.hpp / TicketService.hpp" />
+        <File name="MessageService.hpp / RichMediaService.hpp / FileService.hpp / OcrService.hpp" />
+        <File name="GroupService.hpp / FriendService.hpp / UserService.hpp / OnlineStatusService.hpp / AvatarService.hpp" />
+        <File name="RecentService.hpp / EmojiService.hpp / SearchService.hpp / CollectionService.hpp / AlbumService.hpp" />
+        <File name="FileAssistantService.hpp / FlashTransferService.hpp / GuildService.hpp / RobotService.hpp" />
+        <File name="SettingService.hpp / CacheCleanService.hpp / SystemService.hpp / VasService.hpp" />
+      </Folder>
+      <File name="Packet.hpp（底层原始 SSO / O3 网络包与凭据接口）" />
     </Folder>
-    <File name="MessageBuilder.hpp（MessageBuilder、SendableMessage、encodeForwardNodesJson、decodeForwardNodesJson）" />
-    <File name="Services.hpp（聚合包含 Services/* 全部服务与 NtClient）" />
-    <Folder name="Services">
-      <File name="AuthAndTicketService.hpp（AuthService、TicketService）" />
-      <File name="MsgAndMediaService.hpp（MsgService、RichMediaService）" />
-      <File name="GroupAndFriendService.hpp（GroupService、FriendService）" />
-      <File name="FileAndUserServices.hpp（FileService、UserService、OnlineStatusService、RecentService、AvatarService、EmojiService、SearchService）" />
-      <File name="ExtendedServices.hpp（CollectionService、AlbumService、FileAssistantService、FlashTransferService、SettingService、StorageCleanService、RobotService、GuildService）" />
-      <File name="VasService.hpp（VasService）" />
-      <File name="SystemService.hpp（SystemService）" />
-      <File name="NtClient.hpp（NtClient 与全局 client()）" />
-    </Folder>
-    <File name="Packet.hpp（底层原始 SSO 网络包与凭据接口）" />
-  </Folder>
-  <Folder name="CloverNT/API/Events">
-    <File name="NtEvents.hpp（聚合包含 Nt/* 全部业务事件结构体）" />
-    <Folder name="Nt">
-      <File name="LoginEvents.hpp" />
-      <File name="MessageEvents.hpp" />
-      <File name="GroupEvents.hpp" />
-      <File name="FriendAndSystemEvents.hpp" />
-      <File name="VasEvents.hpp" />
-    </Folder>
-    <File name="BuiltInEvents.hpp（汇总全部内建事件主题定义）" />
   </Folder>
 </Files>
 
 ## C++ 与 JavaScript 类型映射
 
-C++ 与 JavaScript（TypeScript）之间的参数、返回值及结构体字段遵循统一的类型映射规则：
+C++ 与 JavaScript（TypeScript）之间的参数、返回值及结构体字段遵循统一的类型映射规则（JS / TS 侧全部 NT 响应结构体字段均标记为 `readonly`）：
 
 | C++ 类型 | JS / TS 入参类型 | JS / TS 返回值与字段类型 | 说明 |
 | --- | --- | --- | --- |
@@ -131,10 +143,10 @@ C++ 与 JavaScript（TypeScript）之间的参数、返回值及结构体字段�
 <TypeTable
   id="nt-client-methods"
   type={{
-    'client()': {
+    'Client()': {
       type: 'NtClient&',
-      typeDescription: 'C++: NtClient& CloverNT::Nt::client() noexcept（仅 C++ 全局函数）',
-      description: '获取进程内全局唯一的 NtClient 客户端实例引用。\n继承自 Plugin::PluginBase 的 C++ 插件也可以直接调用成员函数 this->nt()。',
+      typeDescription: 'C++: NtClient& CloverNT::Nt::Client() noexcept（仅 C++ 全局函数）',
+      description: '获取进程内全局唯一的 NtClient 客户端实例引用（原名 client()；PluginBase 与 NativePlugin 不再提供 .nt() 成员函数）。',
       returns: '全局业务客户端实例 NtClient 的引用。',
     },
     'isReady()': {
@@ -171,25 +183,24 @@ C++ 与 JavaScript（TypeScript）之间的参数、返回值及结构体字段�
 
 ## 子服务索引
 
-在 C++ `NtClient` 中，好友服务方法名为 `friends()`（避开 C++ 关键字 `friend`），用户资料服务方法名为 `user()`（同时保留同义别名 `profile()`）。
-
-在 JavaScript 与 TypeScript（`nt` 与 `clover:nt`）中，好友服务与用户资料服务统一使用单数规范属性名 `nt.friend` 与 `nt.user`。
+在 C++ `NtClient` 中，好友服务方法名为 `friends()`（避开 C++ 关键字 `friend`），用户资料服务方法名为 `user()`（同时保留同义别名 `profile()`）。在 JavaScript 与 TypeScript（`nt` 与 `clover:nt`）中，好友服务与用户资料服务统一使用单数规范属性名 `nt.friend` 与 `nt.user`。
 
 | C++ 方法 / JS 属性 | C++ / TS 服务类型 | 功能简介 | 对应章节 |
 | --- | --- | --- | --- |
-| 无 | `ChatType`、`Peer`、`MessageSegment`、`MessageBuilder` | 会话标识、消息段模型、链式构建器与消息数据结构 | [消息段与构建器](/docs/nt-api/segments) |
+| 无 | `ChatType`、`Peer`、`MessageSegment`、`MessageBuilder` | 会话标识、21 种类型化消息段、链式构建器与消息数据结构 | [消息段与构建器](/docs/nt-api/segments) |
 | `auth()` / `nt.auth` | `AuthService` / `NtAuthApi` | 登录状态查询、扫码与密码登录、快速登录、短信验证与快捷网页凭据 | [登录与票据](/docs/nt-api/auth) |
 | `ticket()` / `nt.ticket` | `TicketService` / `NtTicketApi` | ClientKey、批量 `pskey`、`pt4_token`、OpenID 与第三方互联签名 | [登录与票据](/docs/nt-api/auth) |
-| `msg()` / `nt.msg` | `MsgService` / `NtMsgApi` | 消息发送、撤回、历史查询、草稿、合并转发、表情回应、戳一戳与语音转文字 | [消息收发与转发](/docs/nt-api/msg) |
+| `message()` / `nt.message` | `MessageService` / `NtMessageApi` | 消息发送、撤回、历史查询、草稿、合并转发、表情回应、戳一戳与语音转文字（原 `msg`） | [消息收发与转发](/docs/nt-api/msg) |
 | `richMedia()` / `nt.richMedia` | `RichMediaService` / `NtRichMediaApi` | 消息媒体下载、无消息预上传、视频播放直链、群文件搜索与图片翻译 | [媒体与群文件](/docs/nt-api/file) |
 | `file()` / `nt.file` | `FileService` / `NtFileApi` | 群文件与私聊文件上传、群文件夹管理、空间配额、文件与图片直链获取、缓存清理 | [媒体与群文件](/docs/nt-api/file) |
+| `ocr()` / `nt.ocr` | `OcrService` / `NtOcrApi` | 通用图片 OCR 光学字符识别（已从 `emoji` 独立拆分） | [媒体与群文件](/docs/nt-api/file) |
 | `group()` / `nt.group` | `GroupService` / `NtGroupApi` | 群资料与成员查询、移出群成员、禁言、管理员、名片、专属头衔、公告、精华、群荣誉、签到与审批 | [群组管理](/docs/nt-api/group) |
 | `friends()` / `nt.friend` | `FriendService` / `NtFriendApi` | 好友列表与分组管理、备注、特别关心、资料点赞、黑名单与好友申请处理 | [好友与用户资料](/docs/nt-api/user) |
 | `user()`（`profile()`） / `nt.user` | `UserService` / `NtUserApi` | 用户详细资料、`UID` 与 `UIN` 双向转换、个人资料与头像修改 | [好友与用户资料](/docs/nt-api/user) |
 | `onlineStatus()` / `nt.onlineStatus` | `OnlineStatusService` / `NtOnlineStatusApi` | 自身与好友在线状态查询、自定义状态设置与状态点赞 | [好友与用户资料](/docs/nt-api/user) |
 | `avatar()` / `nt.avatar` | `AvatarService` / `NtAvatarApi` | 用户与群聊头像本地缓存路径查询、强制刷新下载与直链生成 | [好友与用户资料](/docs/nt-api/user) |
 | `recent()` / `nt.recent` | `RecentService` / `NtRecentApi` | 最近联系人列表、会话置顶、移除最近会话与未读消息计数 | [最近会话与表情](/docs/nt-api/session) |
-| `emoji()` / `nt.emoji` | `EmojiService` / `NtEmojiApi` | 收藏表情管理、系统表情与商城表情查询、图片 OCR 与接龙表情 | [最近会话与表情](/docs/nt-api/session) |
+| `emoji()` / `nt.emoji` | `EmojiService` / `NtEmojiApi` | 收藏表情管理、系统表情与商城表情查询与接龙表情 | [最近会话与表情](/docs/nt-api/session) |
 | `vas()` / `nt.vas` | `VasService` / `NtVasApi` | 用户装扮与会员信息、头像挂件与气泡铭牌素材、ZPlan、桌面主题皮肤与群装扮 | [个性化装扮](/docs/nt-api/vas) |
 | `search()` / `nt.search` | `SearchService` / `NtSearchApi` | 陌生人搜索、公开群搜索与本地聊天记录搜索 | [搜索、收藏与相册](/docs/nt-api/content) |
 | `collection()` / `nt.collection` | `CollectionService` / `NtCollectionApi` | QQ 收藏列表查询、创建文本收藏、删除收藏与关键词搜索 | [搜索、收藏与相册](/docs/nt-api/content) |
@@ -199,24 +210,24 @@ C++ 与 JavaScript（TypeScript）之间的参数、返回值及结构体字段�
 | `guild()` / `nt.guild` | `GuildService` / `NtGuildApi` | QQ 频道个人资料、已加入频道与子频道列表、频道头像挂件链接 | [频道与机器人](/docs/nt-api/guild) |
 | `robot()` / `nt.robot` | `RobotService` / `NtRobotApi` | 机器人好友列表、机器人功能指令查询与会话重置 | [频道与机器人](/docs/nt-api/guild) |
 | `setting()` / `nt.setting` | `SettingService` / `NtSettingApi` | 自动登录开关与客户端配置项读取 | [客户端设置与系统](/docs/nt-api/system) |
-| `storage()` / `nt.storage` | `StorageCleanService` / `NtStorageApi` | 聊天缓存扫描、按会话清理缓存与全量缓存清理 | [客户端设置与系统](/docs/nt-api/system) |
+| `cache()` / `nt.cache` | `CacheCleanService` / `NtCacheCleanApi` | 聊天缓存扫描、按会话清理缓存与全量缓存清理（原 `storage`） | [客户端设置与系统](/docs/nt-api/system) |
 | `system()` / `nt.system` | `SystemService` / `NtSystemApi` | 版本与运行状态、设备信息、服务端时间、文件哈希及通用 OIDB 与 MSF 请求 | [客户端设置与系统](/docs/nt-api/system) |
 | 无 | `clovernt:*` | 登录、消息、群务、好友、装扮与频道等全部 44 个内建业务事件 | [业务事件](/docs/nt-api/events) |
 
 ## 章节导航
 
 <Cards>
-  <Card title="消息段与构建器" href="/docs/nt-api/segments" description="ChatType、Peer 与 Peers、消息段结构体、MessageBuilder 与 seg 构建器及消息数据模型。" />
+  <Card title="消息段与构建器" href="/docs/nt-api/segments" description="ChatType、Peer 与 Peers、21 种消息段类型、MessageBuilder 与 seg 构建器及消息数据结构。" />
   <Card title="登录与票据" href="/docs/nt-api/auth" description="AuthService 与 TicketService：扫码、密码与快速登录、短信验证及各类网页与互联票据。" />
-  <Card title="消息收发与转发" href="/docs/nt-api/msg" description="MsgService：消息发送、撤回、历史查询、草稿、合并转发、表情回应、戳一戳与语音转文字。" />
-  <Card title="媒体与群文件" href="/docs/nt-api/file" description="RichMediaService 与 FileService：富媒体上传下载、群文件目录管理、直链获取与图片翻译。" />
+  <Card title="消息收发与转发" href="/docs/nt-api/msg" description="MessageService：消息发送、撤回、历史查询、草稿、合并转发、表情回应、戳一戳与语音转文字。" />
+  <Card title="媒体、群文件与 OCR" href="/docs/nt-api/file" description="RichMediaService、FileService 与 OcrService：富媒体上传下载、群文件目录管理、直链获取与图片 OCR。" />
   <Card title="群组管理" href="/docs/nt-api/group" description="GroupService：群资料与成员管理、禁言、专属头衔、公告、精华、群荣誉、签到与入群审批。" />
   <Card title="好友与用户资料" href="/docs/nt-api/user" description="friend、user、onlineStatus 与 avatar：好友分组、用户资料、UID 与 UIN 转换、在线状态与头像。" />
-  <Card title="最近会话与表情" href="/docs/nt-api/session" description="recent 与 emoji：最近联系人会话管理、收藏表情、系统与商城表情查询及图片 OCR。" />
+  <Card title="最近会话与表情" href="/docs/nt-api/session" description="recent 与 emoji：最近联系人会话管理、收藏表情、系统与商城表情查询及表情接龙。" />
   <Card title="个性化装扮" href="/docs/nt-api/vas" description="VasService：会员与装扮资料、挂件与气泡铭牌素材、桌面主题皮肤、群扩容配额与群装扮。" />
   <Card title="搜索、收藏与相册" href="/docs/nt-api/content" description="search、collection 与 album：用户与群搜索、QQ 收藏管理及群相册读写。" />
   <Card title="文件助手与闪传" href="/docs/nt-api/transfer" description="fileAssistant 与 flashTransfer：文件助手列表与转存、QQ 闪传文件集查询与下载。" />
   <Card title="频道与机器人" href="/docs/nt-api/guild" description="guild 与 robot：QQ 频道与子频道查询、频道头像挂件及机器人好友功能接口。" />
-  <Card title="客户端设置与系统" href="/docs/nt-api/system" description="setting、storage 与 system：客户端设置读取、聊天缓存清理、运行状态与通用 OIDB 和 MSF 请求。" />
+  <Card title="客户端设置与系统" href="/docs/nt-api/system" description="setting、cache 与 system：客户端设置读取、聊天缓存清理、运行状态与通用 OIDB 和 MSF 请求。" />
   <Card title="业务事件" href="/docs/nt-api/events" description="全部 44 个 clovernt:* 业务事件主题、拦截取消能力与事件数据结构说明。" />
 </Cards>

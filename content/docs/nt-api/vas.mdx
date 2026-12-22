@@ -5,16 +5,16 @@ icon: Palette
 ---
 
 ```cpp title="C++ 引入"
-#include <CloverNT/API/Nt/Services/NtClient.hpp>
-#include <CloverNT/API/Nt/Services/VasService.hpp>
-#include <CloverNT/API/Nt/Types/VasTypes.hpp>
+#include <CloverNT/Nt/Services/NtClient.hpp>
+#include <CloverNT/Nt/Services/VasService.hpp>
+#include <CloverNT/Nt/Types/VasTypes.hpp>
 ```
 
 ```ts title="JavaScript / TypeScript 引入"
 import { vas } from 'clover:nt';
 ```
 
-通过 C++ 的 `CloverNT::Nt::client().vas()` 或 JS 的 `nt.vas` 查询用户的装扮与会员特权信息，并解析和下载头像挂件、聊天气泡与铭牌素材。
+通过 C++ 的 `CloverNT::Nt::Client().vas()` 或 JS 的 `nt.vas` 查询用户的装扮与会员特权信息，并解析和下载头像挂件、聊天气泡与铭牌素材。
 
 该服务同时提供本机气泡与字体开关管理、桌面客户端主题皮肤切换，以及会员群升级配额和群皮肤查询能力。
 
@@ -125,7 +125,7 @@ import { vas } from 'clover:nt';
       description: '按会员铭牌或自定义字母铭牌 ID 解析铭牌动效压缩包 URL。\n当 preferAvif 为 true 但该铭牌没有 AVIF 格式包时，会自动改为查询常规 ZIP 格式包。',
       parameters: [
         { name: 'nameplateId', description: '铭牌 ID（int32_t，来自 UserVasInfo、MessageVasInfo 或 VasVipNameplateInfo）。' },
-        { name: 'isAlphabetDiy', description: '是否为自定义字母拼装铭牌（bool，默认 false）。' },
+        { name: 'isAlphabetDiy', description: '是否为自定义字母铭牌（bool，默认 false）。' },
         { name: 'preferAvif', description: '是否优先获取 AVIF 序列帧压缩包（bool，默认 true）。' },
         { name: 'download', description: '是否将压缩包下载保存到本地文件（bool，默认 false）。' },
       ],
@@ -192,7 +192,7 @@ import { vas } from 'clover:nt';
     'setSelfBubbleId(bubbleId)': {
       type: 'Future<void>',
       typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
-      description: '设置当前登录账号发送消息与本地界面渲染使用的聊天气泡 ID。\n如果账号未拥有对应特权，发给他人时服务端可能会将其回退为默认气泡。',
+      description: '设置当前登录账号发送消息与本地渲染使用的聊天气泡 ID。\n账号未拥有对应特权时，服务端可能将其降级为默认气泡。',
       parameters: [
         { name: 'bubbleId', description: '目标气泡 ID（int32_t），传 0 恢复默认气泡。' },
       ],
@@ -293,8 +293,8 @@ import { vas } from 'clover:nt';
     'getSystemThemes()': {
       type: 'Future<std::vector<SkinThemeInfo>>',
       typeDescription: 'C++: Async::Future<std::vector<SkinThemeInfo>>\nTS:  Promise<SkinThemeInfo[]>',
-      description: '获取客户端内置的全部系统单品主题皮肤列表。\n仅在 Desktop 模式下可用。',
-      returns: '系统单品主题皮肤数组 SkinThemeInfo[]。',
+      description: '获取客户端内置的全部系统主题皮肤列表。\n仅在 Desktop 模式下可用。',
+      returns: '系统主题皮肤数组 SkinThemeInfo[]。',
     },
     'getSystemThemePackages()': {
       type: 'Future<std::vector<SkinPackageInfo>>',
@@ -562,7 +562,7 @@ import { vas } from 'clover:nt';
     uin: { type: 'int64_t（JS: bigint）', description: '用户数字 QQ 号。' },
     vipBitflag: { type: 'int64_t（JS: bigint）', description: '会员权益状态位掩码。' },
     splendid: { type: 'VasVipSplendidInfo', description: '臻彩动态头像与臻彩资料卡状态。' },
-    nameplate: { type: 'VasVipNameplateInfo', description: '自定义或字母拼装铭牌详情。' },
+    nameplate: { type: 'VasVipNameplateInfo', description: '自定义或字母铭牌详情。' },
     colourNick: { type: 'VasVipColourNickInfo', description: '炫彩昵称装扮状态。' },
     addon: { type: 'VasVipAddonInfo', description: '头像附加挂饰状态。' },
     appIconId: { type: 'int32_t（JS: number）', description: '客户端个性桌面图标 ID。' },
@@ -587,8 +587,8 @@ import { vas } from 'clover:nt';
   summary={"臻彩动态头像与资料卡装扮配置。"}
   fields={{
     isSplendidFace: { type: 'bool', description: '当前是否启用了臻彩头像。' },
-    faceItemId: { type: 'int64_t（JS: bigint）', description: '臻彩头像单品 ID。' },
-    cardItemId: { type: 'int64_t（JS: bigint）', description: '臻彩资料卡背景单品 ID。' },
+    faceItemId: { type: 'int64_t（JS: bigint）', description: '臻彩头像项 ID。' },
+    cardItemId: { type: 'int64_t（JS: bigint）', description: '臻彩资料卡背景项 ID。' },
     avatarType: { type: 'int32_t（JS: number）', description: '臻彩头像资源类型编号。' },
     nvalue: { type: 'int64_t（JS: bigint）', description: '臻彩编号或附加数值。' },
     isGray: { type: 'bool', description: '装扮是否因特权过期而置灰。' },
@@ -601,9 +601,9 @@ import { vas } from 'clover:nt';
   id="struct-vas-vip-nameplate-info"
   name="VasVipNameplateInfo"
   kind="struct"
-  summary={"自定义或字母拼装铭牌详细配置。"}
+  summary={"自定义或字母铭牌详细配置。"}
   fields={{
-    itemId: { type: 'int32_t（JS: number）', description: '铭牌单品 ID。' },
+    itemId: { type: 'int32_t（JS: number）', description: '铭牌项 ID。' },
     vipTypeId: { type: 'int32_t（JS: number）', description: '关联会员类型 ID。' },
     pendantId: { type: 'int32_t（JS: number）', description: '铭牌附属角标挂饰 ID。' },
     type: { type: 'int32_t（JS: number）', description: '铭牌样式类型编码。' },
@@ -618,9 +618,9 @@ import { vas } from 'clover:nt';
   id="struct-vas-vip-colour-nick-info"
   name="VasVipColourNickInfo"
   kind="struct"
-  summary={"炫彩昵称单品开关状态。"}
+  summary={"炫彩昵称开关状态。"}
   fields={{
-    itemId: { type: 'int32_t（JS: number）', description: '炫彩昵称单品 ID，0 表示未配置。' },
+    itemId: { type: 'int32_t（JS: number）', description: '炫彩昵称项 ID，0 表示未配置。' },
     isClose: { type: 'bool', description: '用户是否主动关闭了炫彩昵称展示。' },
   }}
 />
@@ -631,9 +631,9 @@ import { vas } from 'clover:nt';
   id="struct-vas-vip-addon-info"
   name="VasVipAddonInfo"
   kind="struct"
-  summary={"头像附加挂饰单品开关状态。"}
+  summary={"头像附加挂饰开关状态。"}
   fields={{
-    itemId: { type: 'int32_t（JS: number）', description: '附加挂饰单品 ID，0 表示未配置。' },
+    itemId: { type: 'int32_t（JS: number）', description: '附加挂饰项 ID，0 表示未配置。' },
     isClose: { type: 'bool', description: '用户是否主动关闭了该附加挂饰展示。' },
   }}
 />
@@ -647,7 +647,7 @@ import { vas } from 'clover:nt';
   summary={"限量编号或靓号徽章条目。"}
   fields={{
     appId: { type: 'int32_t（JS: number）', description: '编号装扮所属业务应用 ID。' },
-    itemId: { type: 'int64_t（JS: bigint）', description: '装扮单品 ID。' },
+    itemId: { type: 'int64_t（JS: bigint）', description: '装扮项 ID。' },
     numberItemId: { type: 'int64_t（JS: bigint）', description: '编号样式模板 ID。' },
     numberIdx: { type: 'int32_t（JS: number）', description: '用户持有的具体限量编号序号。' },
   }}
@@ -699,7 +699,7 @@ import { vas } from 'clover:nt';
   summary={"会员铭牌或自定义字母铭牌资源包信息。"}
   fields={{
     nameplateId: { type: 'int32_t（JS: number）', description: '铭牌 ID。' },
-    isAlphabetDiy: { type: 'bool', description: '是否为自定义字母拼装铭牌。' },
+    isAlphabetDiy: { type: 'bool', description: '是否为自定义字母铭牌。' },
     bid: { type: 'int64_t（JS: bigint）', description: '素材业务桶 ID（铭牌固定为 34）。' },
     scid: { type: 'string', description: '解析使用的素材标识字符串。' },
     zipUrl: { type: 'string', description: '铭牌动画资源 ZIP 包的 HTTPS 下载直链。' },

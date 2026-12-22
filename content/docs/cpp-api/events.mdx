@@ -1,22 +1,25 @@
 ---
 title: 事件总线 (Events)
-description: EventTopic 强类型事件定义、ScopedSubscription 订阅句柄、EventBus 全局总线与系统内建事件
+description: EventTopic 静态事件定义、ScopedSubscription 订阅句柄、EventBus 全局总线、平台事件与系统内建事件
 icon: Radio
 ---
 
 ```cpp title="引入"
-#include <CloverNT/API/Events/Event.hpp>
-// 或按需单独引入：
-#include <CloverNT/API/Events/EventTopic.hpp>
-#include <CloverNT/API/Events/Subscription.hpp>
-#include <CloverNT/API/Events/Listener.hpp>
 #include <CloverNT/API/Events/EventBus.hpp>
-#include <CloverNT/API/Events/BuiltInEvents.hpp>
+#include <CloverNT/API/Events/PlatformEvents.hpp> // DllLoad（已由 CloverNT.hpp 包含）
+// 如需网络包事件与 44 个 QQNT 业务事件，请额外引入：
+#include <CloverNT/API/Events/BuiltInEvents.hpp> // 或直接 #include <CloverNT/API/Nt.hpp>
+// 完整事件聚合头（含 BuiltInEvents.hpp）：
+#include <CloverNT/API/Events/Event.hpp>
 ```
 
 所有事件总线接口均位于 `CloverNT::Event` 命名空间。
 
 跨语言事件派发规则与使用示例参见[事件系统](/docs/core/guides/events)。
+
+<Callout type="info">
+  `<CloverNT/API/Events/EventBus.hpp>` 与 `<CloverNT/API/CloverNT.hpp>` 仅默认包含平台级事件 `PlatformEvents.hpp`，不再默认引入 `BuiltInEvents.hpp` 与 44 个 QQNT 业务事件。订阅网络包或 QQNT 业务事件时，包含 `<CloverNT/API/Events/BuiltInEvents.hpp>`、`<CloverNT/API/Events/NtEvents.hpp>` 或聚合头文件 `<CloverNT/API/Nt.hpp>`。
+</Callout>
 
 ## 事件主题与上下文（`EventTopic.hpp`）
 
@@ -28,7 +31,7 @@ icon: Radio
   type={{
     'EventTopic<Topic, PayloadT, Mutable, Cancellable, KernelOnly>': {
       type: 'template <Reflect::FixedString Topic, class PayloadT, bool Mutable = false, bool Cancellable = false, bool KernelOnly = false> struct EventTopic',
-      description: '强类型事件定义结构体。\n提供类型成员 Payload（无事件数据时为 void）以及静态常量 topic（std::string_view）、isMutable、isCancellable 与 isKernelOnly。',
+      description: '静态事件定义结构体。\n提供类型成员 Payload（无事件数据时为 void）及静态常量 topic（std::string_view）、isMutable、isCancellable 与 isKernelOnly。',
     },
     'Detail::IsEventTopic': {
       type: 'template <class T> concept IsEventTopic',
@@ -58,7 +61,7 @@ using CommandTopic = CloverNT::Event::EventTopic<
 
 监听器按照 `Highest`、`High`、`Normal`、`Low`、`Lowest`、`Monitor` 的优先级顺序依次执行。
 
-同一优先级内按 `SubscriptionId` 升序（先注册先执行）调用。
+同一优先级内按 `SubscriptionId` 升序（先注册先执行）调用。底层采用写时复制（Copy-on-Write）监听器快照进行无锁分发，仅在存在跨语言借用对象时创建 `BorrowLease`。
 
 <TypeTable
   type={{
@@ -151,19 +154,14 @@ using CommandTopic = CloverNT::Event::EventTopic<
     },
     release: {
       type: 'constexpr SubscriptionId release() noexcept',
-      description: '放弃 RAII 自动取消订阅并将句柄置空，之后可通过 EventBus::off(id) 手动取消订阅。',
-      returns: '释放出的底层 SubscriptionId。',
-    },
-    detachToPlugin: {
-      type: 'SubscriptionId detachToPlugin() noexcept',
-      description: '解除局部作用域析构时的自动取消，使订阅保持有效，直到所属插件卸载时由框架按 ownerKey 统一清理。',
+      description: '放弃局部作用域的 RAII 自动取消并将句柄置空（已移除与 release() 重复的 detachToPlugin()）。\n释放后订阅保持有效，可通过 EventBus::off(id) 手动取消，或在所属插件卸载时由框架按 ownerKey 统一清理。',
       returns: '释放出的底层 SubscriptionId。',
     },
   }}
 />
 
 <Callout type="warn">
-  请将 `ScopedSubscription` 保存在插件类的成员变量中，或显式调用 `detachToPlugin()`（在 `PluginBase` 派生类中也可以直接调用 `events().listen<Topic>(...)`）。
+  请将 `ScopedSubscription` 保存在插件类的成员变量中，或显式调用 `release()`（在 `PluginBase` / `PluginContext` 中也可以直接调用 `events().listen<Topic>(...)`）。
 
   如果将它留在局部临时变量中，离开函数作用域时析构函数会立即取消订阅。
 </Callout>
@@ -172,19 +170,19 @@ using CommandTopic = CloverNT::Event::EventTopic<
 
 `EventBus` 的全部接口均为静态方法（不可实例化）。
 
-未传入 `ownerOverride` 时，订阅和发布的所属插件名取自 `Reflect::currentOwnerPluginName()`。
+未传入 `ownerOverride` 时，订阅和发布的所属插件名取自 `Plugin::CurrentOwnerPluginName()`。
 
-在继承 `PluginBase` 的插件类中，建议优先通过 `this->events()` 调用，将订阅自动关联到当前插件（或混合插件的子插件）。
+在继承 `PluginBase` 的插件类中，建议优先通过 `this->events()` 或 `context().events()` 调用，将订阅自动关联到当前插件（或混合插件的子插件）。
 
-### 强类型主题订阅与发布
+### 静态类型主题订阅与发布
 
 <TypeTable
   type={{
     'EventBus::on<Topic>': {
       type: 'template <Detail::IsEventTopic Topic, class Callback> static Expected<ScopedSubscription> on(Callback&& callback, EventPriority priority = EventPriority::Normal, std::string_view ownerOverride = {})',
-      description: '订阅强类型事件主题。\n编译期会自动校验回调参数类型、可变引用权限（!Topic::isMutable 时禁止 T&）以及上下文可取消性（!Topic::isCancellable 时禁止 InterceptEventContext<true>）。',
+      description: '订阅静态事件主题。\n编译期校验回调参数类型、可变引用权限（!Topic::isMutable 时禁止 T&）与上下文可取消性（!Topic::isCancellable 时禁止 InterceptEventContext<true>）。',
       parameters: [
-        { name: 'callback', description: '回调函数。参数可为 ()、(Payload)、(const Payload&) 或 (Payload&)（仅可变主题），末尾可附加 ReadOnlyEventContext 或 InterceptEventContext<C>；返回类型支持 void 或 Expected<U>（返回失败 Expected 时会自动记录到框架错误日志）。' },
+        { name: 'callback', description: '回调函数。参数支持 ()、(Payload)、(const Payload&) 或 (Payload&)（仅可变主题），末尾可附加 ReadOnlyEventContext 或 InterceptEventContext<C>；返回类型支持 void 或 Expected<U>（失败时自动记录错误日志）。' },
         { name: 'priority', description: '执行优先级，默认为 EventPriority::Normal。' },
         { name: 'ownerOverride', description: '显式指定所属插件标识（ownerKey），为空时取当前线程上下文关联的插件。' },
       ],
@@ -192,7 +190,7 @@ using CommandTopic = CloverNT::Event::EventTopic<
     },
     'EventBus::once<Topic>': {
       type: 'template <Detail::IsEventTopic Topic, class Callback> static Expected<ScopedSubscription> once(Callback&& callback, EventPriority priority = EventPriority::Normal, std::string_view ownerOverride = {})',
-      description: '注册一次性强类型事件监听器，首次触发后自动取消订阅。',
+      description: '注册一次性静态事件监听器，首次触发后自动取消订阅。',
       parameters: [
         { name: 'callback', description: '与 on<Topic> 相同签名的可调用对象。' },
         { name: 'priority', description: '执行优先级，默认为 EventPriority::Normal。' },
@@ -202,7 +200,7 @@ using CommandTopic = CloverNT::Event::EventTopic<
     },
     'EventBus::monitor<Topic>': {
       type: 'template <Detail::IsEventTopic Topic, class Callback> static Expected<ScopedSubscription> monitor(Callback&& callback, std::string_view ownerOverride = {})',
-      description: '以 EventPriority::Monitor 优先级注册只读监听器。\n编译期禁止使用非 const 引用参数与可取消上下文。',
+      description: '以 EventPriority::Monitor 优先级注册只读监听器。\n编译期禁止非 const 引用参数与可取消上下文。',
       parameters: [
         { name: 'callback', description: '只读回调函数，末尾仅允许附加 const ReadOnlyEventContext&。' },
         { name: 'ownerOverride', description: '可选的所属插件标识覆盖值。' },
@@ -211,11 +209,11 @@ using CommandTopic = CloverNT::Event::EventTopic<
     },
     'EventBus::emit<Topic>': {
       type: 'template <Detail::IsEventTopic Topic, class PayloadRef> static Expected<bool> emit(PayloadRef&& payload) / template <Detail::IsEventTopic Topic> static Expected<bool> emit()',
-      description: '发布插件自定义的强类型事件（要求 !Topic::isKernelOnly）。\n如果 Topic::isMutable 为 true，必须传入非 const 左值引用 Payload& 以接收监听器对事件数据的修改；Payload 为 void 时调用无参重载。',
+      description: '发布插件自定义静态事件（要求 !Topic::isKernelOnly）。\nTopic::isMutable 为 true 时传入非 const 左值引用 Payload& 以接收修改；Payload 为 void 时调用无参重载。',
       parameters: [
         { name: 'payload', description: '事件数据对象或左值引用（非 void 主题）。' },
       ],
-      returns: '派发完成后返回 Expected<bool>：值为 true 表示事件被监听器取消，false 表示未被取消。',
+      returns: '派发完成后返回 Expected<bool>：true 表示事件已被取消，false 表示未取消。',
     },
     'EventBus::emit<Topic> (内核专用)': {
       type: 'static Expected<bool> emit(PayloadRef&& payload, KernelPublishToken token) / static Expected<bool> emit(KernelPublishToken token)',
@@ -231,9 +229,7 @@ using CommandTopic = CloverNT::Event::EventTopic<
 
 ### 动态字符串主题订阅与发布
 
-用于多参数自定义事件或跨插件按主题名动态订阅。
-
-不包含冒号 `:` 的裸主题名会自动补全为 `"<ownerPlugin>:<rawTopic>"`。
+用于多参数自定义事件或跨插件按主题名动态订阅。不包含冒号 `:` 的裸主题名会自动补全为 `"<ownerPlugin>:<rawTopic>"`。
 
 <TypeTable
   type={{
@@ -382,6 +378,9 @@ using CommandTopic = CloverNT::Event::EventTopic<
 />
 
 ```cpp title="订阅与拦截事件示例"
+#include <CloverNT/API/CloverNT.hpp>
+#include <CloverNT/API/Nt.hpp>
+
 // 在 PluginBase::load() 中注册监听，跟随插件生命周期自动清理
 auto subId = events().listen<CloverNT::Event::Events::PacketSend>(
     [this](CloverNT::Nt::Packet& pkt, const CloverNT::Event::InterceptEventContext<true>& ctx) {
@@ -405,7 +404,7 @@ auto subId = events().listen<CloverNT::Event::Events::PacketSend>(
     },
     EventInvocation: {
       type: 'class final',
-      description: '单次事件派发帧（不可复制）。\n提供 topic()、sourcePlugin()、isCancellable()、isMutablePayload()、isCancelled()、cancel()、nativeArgs()、jsIsolate()、jsFastArgs()、jsFastArgCount()、borrowLease()、makeReadOnlyContext(...)、makeInterceptContext<C>(...)、bridgeArgs()（按需生成并缓存 BridgeValue 数组）、invalidateBridgeCache() 与 commitBridgeMutation(updated)。',
+      description: '单次事件派发帧（不可复制）。\n提供 topic()、sourcePlugin()、isCancellable()、isMutablePayload()、isCancelled()、cancel()、nativeArgs()、jsIsolate()、jsFastArgs()、jsFastArgCount()、borrowLease()（按需分配并在析构时撤销）、makeReadOnlyContext(...)、makeInterceptContext<C>(...)、bridgeArgs()（按需生成并缓存 BridgeValue 数组）、invalidateBridgeCache() 与 commitBridgeMutation(updated)。',
     },
     'ListenerSlot / ListenerSlotPtr': {
       type: 'class / std::shared_ptr<ListenerSlot>',
@@ -414,9 +413,12 @@ auto subId = events().listen<CloverNT::Event::Events::PacketSend>(
   }}
 />
 
-## 内建事件（`BuiltInEvents.hpp` 与 `NtEvents.hpp`）
+## 内建事件（`PlatformEvents.hpp`、`BuiltInEvents.hpp` 与 `NtEvents.hpp`）
 
 所有内建事件均位于 `CloverNT::Event::Events` 命名空间，且 `KernelOnly` 均为 `true`。
+
+- `<CloverNT/API/Events/PlatformEvents.hpp>`：仅包含平台级 `DllLoadInfo` 与 `Events::DllLoad`（已默认包含于 `<CloverNT/API/CloverNT.hpp>`）。
+- `<CloverNT/API/Events/BuiltInEvents.hpp>`：包含 `PlatformEvents.hpp`、5 个底层网络包/凭据事件、`NtEvents.hpp` 以及汇总全部 50 个主题的编译期元组 `Events::All`。
 
 ### 系统与底层网络包事件
 
@@ -426,7 +428,7 @@ auto subId = events().listen<CloverNT::Event::Events::PacketSend>(
     'clovernt:dll-load': {
       cppTopic: 'Events::DllLoad',
       payload: 'DllLoadInfo',
-      description: '宿主进程加载新的动态库模块时触发。',
+      description: '宿主进程加载新的动态库模块时触发（定义于 PlatformEvents.hpp）。',
     },
     'clovernt:packet-send': {
       cppTopic: 'Events::PacketSend',
@@ -469,8 +471,6 @@ auto subId = events().listen<CloverNT::Event::Events::PacketSend>(
   }}
 />
 
-`<CloverNT/API/Events/BuiltInEvents.hpp>` 同时导出编译期元组 `Events::All`，汇总上述 6 个系统底层事件与全部 44 个 QQNT 业务事件（共 50 个主题）。
-
 `DllLoadInfo` 是 `Events::DllLoad` 的事件数据结构：
 
 <TypeTable
@@ -505,8 +505,8 @@ auto subId = events().listen<CloverNT::Event::Events::PacketSend>(
 
 ### QQNT 业务事件（`NtEvents.hpp`）
 
-`<CloverNT/API/Events/NtEvents.hpp>` 汇总了 `Events/Nt/` 目录下的 5 个分类头文件（`LoginEvents.hpp`、`MessageEvents.hpp`、`GroupEvents.hpp`、`FriendAndSystemEvents.hpp`、`VasEvents.hpp`）。
+`<CloverNT/API/Events/NtEvents.hpp>` 汇总了 `Events/Nt/` 目录下的 5 个分类头文件（`LoginEvents.hpp`、`MessageEvents.hpp`、`GroupEvents.hpp`、`FriendEvents.hpp`、`VasEvents.hpp`）。
 
-其中包含登录状态、消息收发与撤回、群组变更与互动、好友与申请审批、个性化装扮推送等全部 44 个强类型业务事件主题。
+其中包含登录状态、消息收发与撤回、群组变更与互动、好友与申请审批、个性化装扮推送等全部 44 个业务事件主题。
 
 所有 44 个业务事件的主题定义与事件数据结构体字段参考见 [业务事件](/docs/nt-api/events)。

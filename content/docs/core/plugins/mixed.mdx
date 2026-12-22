@@ -6,7 +6,7 @@ icon: Layers
 
 许多功能完整的插件既需要 **C++ 原生能力**（函数 Hook、特征码扫描、高性能数据处理），又需要 **JavaScript 与 Electron 能力**（注册设置界面、操作 DOM 或拦截渲染请求）。
 
-如果把它们拆成两个独立插件，用户不仅要同时安装和启用两份插件，版本同步与配置目录共享也很不便。
+拆分为两个独立插件时，用户需分别安装与启用，版本同步及配置目录共享均较复杂。
 
 将清单顶层 `type` 设为 `"mixed"`，即可在**同一个插件目录、同一份 `clover.json`** 下通过 `plugins` 数组声明多个子插件，对外作为一个整体插件运行与管理。
 
@@ -127,12 +127,12 @@ icon: Layers
 混合插件对外使用统一的顶层插件名称，对内按子插件分别登记与回收资源：
 
 1. **共享目录、配置存储与日志名称**：
-   - Native 子插件中的 `name()`、`directory()`、`dataDir()`（`<data_dir>/<插件名>`）、`configDir()`（`<config_dir>/<插件名>`）、`storage()`、`config<T>()` 与 `logger()` 都指向顶层插件（如 `"ExampleMixed"`）。
-   - JS 子插件收到的 `ctx.name`、`ctx.config`、`ctx.storage` 与 `ctx.logger` 同样使用顶层插件名，多个 JS 子插件也可以各自拥有独立的入口文件。
+   - Native 子插件中的 `name()`、`directory()`、`dataDir()`（`<data_dir>/<插件名>`）、`configDir()`（`<config_dir>/<插件名>`）、`context()`、`storage()`、`sqlite()`、`config<T>()` 与 `logger()` 都指向顶层插件（如 `"ExampleMixed"`）。
+   - JS 子插件收到的 `ctx.name`、`ctx.config`、`ctx.storage`、`ctx.sqlite` 与 `ctx.logger` 同样使用顶层插件名，多个 JS 子插件也可以各自拥有独立的入口文件。
 2. **共享私有事件与 Bridge 命名空间**：
    - 同属一个混合插件的 C++ 子插件、主进程 JS 子插件与渲染进程脚本共用 `<插件名>:*` 事件命名空间，以及 [`CloverNT::Bridge`](/docs/core/guides/bridge) 的 `Visibility::Private` 私有命名空间。
    - 任一子插件调用 `EventBus::emit("ready", ...)` 或 `ctx.events.emit('ready', ...)` 都会发布到 `"ExampleMixed:ready"`，且监听器收到的 `sourcePlugin` 统一为顶层插件名 `"ExampleMixed"`。
-   - C++ 子插件注册的 `Visibility::Private` Bridge 端点、数据流与共享内存可直接被同插件的主进程 JS 子插件通过 `ctx.bridge` 访问；若同时设置 `Exposure::Renderer`，渲染进程页面也可以通过 `cloverntRenderer.bridge.plugin('ExampleMixed')` 直接调用，无需手写主进程 IPC 转发，同时对其他外部插件保持隔离。
+   - C++ 子插件注册的 `Visibility::Private` Bridge 端点、数据流与共享内存可直接被同插件的主进程 JS 子插件通过 `ctx.bridge` 访问；若同时设置 `Exposure::Renderer`，渲染进程页面也可通过 `cloverntRenderer.bridge.plugin('ExampleMixed')` 直接调用，无需手动编写主进程 IPC 转发，同时对其他外部插件保持隔离。
 3. **按 `<插件名>#<子插件id>` 隔离资源回收**：
    - 在框架内部，每个子插件注册的 Hook、内存补丁、事件监听器、Bridge 端点、跨语言反射对象与 `ctx` 资源都记录在对应的 `<插件名>#<子插件id>` 名下。
    - 当某个子插件加载失败需要回滚，或整个混合插件按逆序卸载时，每个子插件的资源都能独立清理，互不干扰。
@@ -250,8 +250,8 @@ ui.registerSettingsPage({
 - **分阶段加载**：
   - **启动阶段**：按清单声明顺序先同步加载全部激活的 `native` 子插件；待 Electron 就绪后依次加载全部 `js` 子插件；最后交给对应的外部加载器加载自定义类型子插件。全部子插件加载成功后，顶层 `MixedPlugin` 进入 `Loaded` 状态。
   - **运行时热加载（`loadPlugin`）**：要求宿主 JS 环境与外部子插件所需的加载器均已就绪，随后按 `plugins` 数组声明顺序依次加载。
-- **失败自动回滚**：无论是启动加载还是热加载，只要**任一子插件加载失败**，框架会立即按**完全相反的顺序**卸载并清理本轮已经加载成功的全部前置子插件，不会留下半加载状态。
-- **整体可卸载条件**：只有当该混合插件当前激活的**全部子插件都支持卸载**（即每个激活的 `native` 子插件都定义了 `bool unload()`，且外部子插件加载器支持子插件卸载）时，整个混合插件才支持热卸载与热重载；否则在设置界面中会显示「常驻，不支持热卸载」。
+- **失败自动回滚**：无论启动加载或热加载，只要**任一子插件加载失败**，框架立即按**逆序**卸载并清理本轮已加载的前置子插件，避免残留部分加载状态。
+- **整体可卸载条件**：仅当该混合插件当前激活的**全部子插件均支持卸载**（即每个激活的 `native` 子插件均定义了 `bool unload()`，且外部子插件加载器支持子插件卸载）时，整个混合插件才支持热卸载与热重载；否则在设置界面中标记为不支持热卸载。
 - **热重载（`reloadPlugin`）**：先按逆序完整卸载全部子插件，重新读取并校验磁盘上的 `clover.json`，再按顺序重新加载全部子插件。
 
 ## 为自定义加载器适配子插件支持

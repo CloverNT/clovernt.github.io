@@ -1,12 +1,16 @@
 ---
-title: 系统与动态库工具
-description: Utils::System 平台与路径工具以及 Utils::DynamicLibrary 跨平台动态库封装
+title: 系统与基础工具
+description: Utils::System 平台与路径工具、DynamicLibrary 动态库封装、BitFlags、FixedString、String 与 UniqueHandle 基础原语
 icon: Settings
 ---
 
 ```cpp title="引入"
 #include <CloverNT/API/Utils/System.hpp>
 #include <CloverNT/API/Utils/DynamicLibrary.hpp>
+#include <CloverNT/API/Utils/BitFlags.hpp>
+#include <CloverNT/API/Utils/FixedString.hpp>
+#include <CloverNT/API/Utils/String.hpp>
+#include <CloverNT/API/Utils/UniqueHandle.hpp>
 ```
 
 ## 平台与路径工具（`Utils/System.hpp`）
@@ -15,9 +19,7 @@ icon: Settings
 
 ### `Platform` 与 `TimeWithMs`
 
-`Platform` 枚举当前操作系统类别。
-
-`TimeWithMs` 表示精确到毫秒的本地时间，[`Logger`](/docs/cpp-api/core) 的日志时间戳同样使用该结构。
+`Platform` 枚举当前操作系统类别。`TimeWithMs` 表示精确到毫秒的本地时间，[`Logger`](/docs/cpp-api/core) 的日志时间戳同样使用该结构。
 
 <TypeTable
   type={{
@@ -50,11 +52,24 @@ icon: Settings
       description: '读取当前本地时间。\nWindows 基于 GetLocalTime，Linux 与 macOS 基于 CLOCK_REALTIME 与 localtime_r。',
       returns: '包含当前时、分、秒、毫秒的 TimeWithMs 结构体。',
     },
+    GetCurrentModuleHandle: {
+      type: 'ModuleHandle GetCurrentModuleHandle() noexcept',
+      description: '获取调用方代码所在动态库（CloverCore 模块）的跨平台 ModuleHandle。',
+      returns: '模块句柄 void*。',
+    },
+    GetModuleHandleOf: {
+      type: 'ModuleHandle GetModuleHandleOf(const void* address) noexcept',
+      description: '根据任意代码或数据指针地址反查其所属动态库映像的 ModuleHandle。',
+      parameters: [
+        { name: 'address', description: '位于目标模块地址空间内的任意指针。' },
+      ],
+      returns: '所属模块句柄 void*；查询失败时返回 nullptr。',
+    },
     GetModuleFilePath: {
       type: 'std::filesystem::path GetModuleFilePath(ModuleHandle module)',
       description: '查询指定模块句柄对应的磁盘可执行文件或动态库完整路径。',
       parameters: [
-        { name: 'module', description: '模块标识（Windows 为 HMODULE；Linux 为模块内符号地址 void*；macOS 支持 mach_header 指针、模块内符号地址或 dlopen 句柄）。传入 nullptr 时返回宿主主程序可执行文件路径（Linux 读取 /proc/self/exe，macOS 调用 _NSGetExecutablePath）。' },
+        { name: 'module', description: '跨平台模块句柄（CloverNT::ModuleHandle，即 void*）。传入 nullptr 时返回宿主主程序可执行文件路径（Linux 读取 /proc/self/exe，macOS 调用 _NSGetExecutablePath）。' },
       ],
       returns: '模块文件的完整路径；查询失败时返回空路径。',
     },
@@ -62,13 +77,13 @@ icon: Settings
       type: 'std::filesystem::path GetModuleDirectory(ModuleHandle module)',
       description: '查询指定模块文件所在的父目录路径。',
       parameters: [
-        { name: 'module', description: '模块标识。Windows 下传入 nullptr 返回主程序所在目录；Linux 与 macOS 下传入 nullptr 返回 CloverCore 动态库自身所在的目录。' },
+        { name: 'module', description: '模块句柄。Windows 下传入 nullptr 返回主程序所在目录；Linux 与 macOS 下传入 nullptr 返回 CloverCore 动态库自身所在的目录。' },
       ],
-      returns: '模块所在目录路径；无法获取模块路径时回退为进程当前工作目录（current_path）。',
+      returns: '模块所在目录路径；无法获取时返回进程当前工作目录（current_path）。',
     },
     IsPathInside: {
       type: 'bool IsPathInside(const std::filesystem::path& child, const std::filesystem::path& parent)',
-      description: '判断路径 child 是否位于目录 parent 内部（两者规范化后相等时也返回 true）。\n内部优先使用 std::filesystem::weakly_canonical 规范化已存在的路径前缀并解析符号链接；失败时回退为 std::filesystem::absolute 与词法规范化比较。',
+      description: '判断路径 child 是否位于目录 parent 内部（规范化后相等时返回 true）。\n优先使用 std::filesystem::weakly_canonical 规范化路径并解析符号链接；失败时改用 std::filesystem::absolute 与词法规范化比较。',
       parameters: [
         { name: 'child', description: '待检查的子路径。' },
         { name: 'parent', description: '基准父目录路径。' },
@@ -80,9 +95,7 @@ icon: Settings
 
 ## 动态库加载封装（`Utils/DynamicLibrary.hpp`）
 
-`CloverNT::Utils::DynamicLibrary` 是原生动态库的 RAII 封装类，不可复制，仅支持移动构造与移动赋值。
-
-实例析构时会自动调用 `close()` 卸载已打开的动态库。
+`CloverNT::Utils::DynamicLibrary` 是原生动态库的 RAII 封装类，不可复制，仅支持移动构造与移动赋值。实例析构时会自动调用 `close()` 卸载已打开的动态库。
 
 <TypeTable
   type={{
@@ -120,7 +133,7 @@ icon: Settings
     },
     getSymbolAddress: {
       type: 'Expected<void*> getSymbolAddress(std::string_view name) const',
-      description: '按导出符号名查找原始地址（Windows 调用 GetProcAddress，Linux 调用 dlsym）。',
+      description: '按导出符号名查找原始地址（Windows 调用 GetProcAddress，Linux 与 macOS 调用 dlsym）。',
       parameters: [
         { name: 'name', description: '导出符号名称（未按 extern "C" 导出的 C++ 函数需要传入修饰后的符号名）。' },
       ],
@@ -159,3 +172,71 @@ int value = (*fn)(20, 22);
 
   调用方需要确保 `DynamicLibrary` 实例的生命周期覆盖所有符号指针的使用范围。
 </Callout>
+
+## 通用基础原语（`BitFlags`、`FixedString`、`String`、`UniqueHandle`）
+
+以下头文件位于 `CloverNT::Utils` 命名空间，为框架与插件提供零依赖的纯头文件通用原语。
+
+### 位标志枚举（`Utils/BitFlags.hpp`）
+
+<TypeTable
+  type={{
+    'BitFlags<E>': {
+      type: 'template <class E> requires std::is_enum_v<E> class BitFlags final',
+      description: '类型安全的位标志包装器，提供 raw()、operator bool()、has(E)、hasAny(BitFlags) 以及 |、&、|=、&=、== 运算符。',
+    },
+    'EnableBitFlags<E> / HasFlag': {
+      type: 'template <class E> struct EnableBitFlags : std::false_type / constexpr bool HasFlag(E value, E flag) noexcept',
+      description: '为枚举特化 EnableBitFlags<E> : std::true_type，自动启用 |、&、^、~、|=、&=、^= 位运算符与 HasFlag 判断（如 MemoryProtection 与 ScanHint）。',
+    },
+  }}
+/>
+
+### 编译期定长字符串与哈希（`Utils/FixedString.hpp`）
+
+<TypeTable
+  type={{
+    'FixedString<N>': {
+      type: 'template <std::size_t N> struct FixedString',
+      description: '可用作非类型模板参数（NTTP）的编译期定长字符串（已从 Reflect/TypeId.hpp 下沉并重导出至 Reflect）。提供 FixedString::from(sv)、view()、c_str()、size()、empty() 与隐式 std::string_view 转换。',
+    },
+    Fnv1a64: {
+      type: 'constexpr std::uint64_t Fnv1a64(std::string_view text) noexcept',
+      description: '计算字符串的 64 位 FNV-1a 哈希值（结果为 0 时返回 1）。',
+    },
+  }}
+/>
+
+### 字符串、路径与 Base64 工具（`Utils/String.hpp`）
+
+<TypeTable
+  type={{
+    'TransparentStringHash / StringMap<V> / StringSet': {
+      type: '透明异构查找容器别名',
+      description: '支持直接用 std::string_view / const char* 查询 std::unordered_map<std::string, V> 与 std::unordered_set<std::string>，避免临时 std::string 堆分配。',
+    },
+    'ToLowerAsciiChar / AsciiLower / IequalsAscii': {
+      type: 'ASCII 大小写工具函数',
+      description: '不依赖 locale 的 ASCII 小写转换与忽略大小写比较。',
+    },
+    'PathToUtf8 / Utf8ToPath / SanitizePathComponent': {
+      type: '跨平台 UTF-8 路径转换与文件名清洗',
+      description: '统一 std::filesystem::path 与 UTF-8 std::string 的互转，并过滤非法路径字符与路径穿越片段。',
+    },
+    'Base64Encode / Base64Decode': {
+      type: 'std::string Base64Encode(std::span<const std::uint8_t>) / std::optional<std::vector<std::uint8_t>> Base64Decode(std::string_view)',
+      description: '标准 Base64 字节编解码工具函数。',
+    },
+  }}
+/>
+
+### 通用 RAII 句柄（`Utils/UniqueHandle.hpp`）
+
+<TypeTable
+  type={{
+    'HandleTraits / UniqueHandle<Traits>': {
+      type: 'template <HandleTraits Traits> class UniqueHandle final',
+      description: '通用移动语义 RAII 资源句柄模板（要求 Traits 提供 HandleType、Invalid() 与 Close(h)）。提供 get()、valid()、operator bool()、release()、reset()、put() 与 swap()。',
+    },
+  }}
+/>

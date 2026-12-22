@@ -62,7 +62,7 @@ icon: Braces
     },
     rendererEntry: {
       type: 'string',
-      description: '仅适用于 js 插件或子插件。\n在桌面 Electron 受信顶层页面主世界执行的脚本相对路径。',
+      description: '仅适用于 js 插件或子插件。\n在桌面 Electron 受信顶层页面主上下文（Main World）中执行的脚本相对路径。',
     },
     plugins: {
       type: 'SubPluginSpec[]',
@@ -131,6 +131,11 @@ icon: Braces
     format: {
       type: '"esm" | "cjs"',
       description: '模块格式声明，仅适用于 js、mixed（作为非 native 子插件的默认模块格式）或外部加载器插件，禁止在 native 插件或 native 子插件上声明。\n省略时按扩展名（.mjs 或 .cjs）、就近 package.json 的 type 字段或源码语法自动识别。',
+    },
+    storage: {
+      type: '"sqlite" | "json"',
+      default: '"sqlite"',
+      description: '插件持久化存储（PluginStorage）默认后端。\n省略或设为 "sqlite" 时使用 SQLite WAL 数据库（<data_dir>/<name>/storage.db，首次打开时若存在旧版 storage.json 会自动迁移）；设为 "json" 时继续使用 JSON 文件（<data_dir>/<name>/storage.json）。',
     },
     platform: {
       type: '"windows" | "linux" | "macos" | "any"',
@@ -208,11 +213,11 @@ C++ 的 `Manifest` 结构体中不包含 `logo` 字段，但 Native 插件在 `c
   type={{
     dependencies: {
       type: 'Record<string, string>',
-      description: '硬依赖。\n目标插件缺失、版本不满足或加载失败时，本插件会被跳过或标记为加载失败；只要有已加载的插件依赖目标插件，目标插件就不能在运行时被卸载。',
+      description: '必需依赖。\n目标插件缺失、版本不满足或加载失败时，本插件会被跳过或标记为加载失败；只要有已加载插件依赖目标插件，目标插件便无法在运行时卸载。',
     },
     optionalDependencies: {
       type: 'Record<string, string>',
-      description: '软依赖。\n目标插件存在且版本满足时，保证目标插件先于本插件加载；目标插件不存在时忽略。只要本插件处于已加载状态，被软依赖的目标插件同样不能单独卸载。',
+      description: '可选依赖。\n目标插件存在且版本满足时，确保目标插件先于本插件加载；目标插件不存在时忽略。只要本插件处于已加载状态，被依赖的目标插件同样无法单独卸载。',
     },
     conflicts: {
       type: 'Record<string, string>',
@@ -232,7 +237,7 @@ CloverCore 先根据依赖关系做拓扑排序，同一层级的插件按名称
 <Callout type="error">
   如果插件依赖关系成环，**所有插件都不会加载**，并在日志中输出 `plugin dependencies contain a cycle`。
 
-  使用 `loadBefore` 时请注意避免与反向依赖绕成环路。
+  使用 `loadBefore` 时，避免与反向依赖形成循环。
 </Callout>
 
 ## 常见校验错误
@@ -280,6 +285,11 @@ JSON 语法解析失败。`clover.json` 不支持 `//` 或 `/* */` 注释，也�
 <Accordion title="format must be 'esm' or 'cjs' / native plugin cannot declare format">
 
 `format` 只能填写 `"esm"` 或 `"cjs"`，且不能声明在 `native` 插件或 `mixed` 里的 `native` 子插件上。
+
+</Accordion>
+<Accordion title="storage must be 'sqlite' or 'json'">
+
+`storage` 字段若存在，只能填写 `"sqlite"` 或 `"json"`，不能传入其他字符串或非字符串类型。
 
 </Accordion>
 <Accordion title="invalid version: ...">

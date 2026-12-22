@@ -176,7 +176,7 @@ void installHook(void) {
       description: '向底层异步日志队列写入一条日志。',
       parameters: [
         { name: 'level', description: '日志级别（CloverLogLevel）。' },
-        { name: 'category', description: '以 NUL 结尾的 UTF-8 分类名称（通常填插件名）；传 NULL 或空字符串时回退为 "Clover"。' },
+        { name: 'category', description: '以 NUL 结尾的 UTF-8 分类名称（通常填插件名）；传 NULL 或空字符串时默认使用 "Clover"。' },
         { name: 'message', description: '以 NUL 结尾的已格式化 UTF-8 日志正文。' },
       ],
       returns: '无返回值（void）。',
@@ -212,7 +212,7 @@ void installHook(void) {
       description: '订阅进程内后续的动态库加载通知。',
       parameters: [
         { name: 'callback', description: '模块加载回调函数指针，不能为 NULL。' },
-        { name: 'user', description: '透传给回调的用户数据指针，不需要时传 NULL。' },
+        { name: 'user', description: '传递给回调的用户数据指针，不需要时传 NULL。' },
       ],
       returns: '成功返回非 0 订阅句柄，失败返回 0。',
     },
@@ -286,7 +286,7 @@ void installHook(void) {
       parameters: [
         { name: 'name', description: '以 NUL 结尾的事件名称。' },
         { name: 'callback', description: '事件回调函数指针，不能为 NULL。' },
-        { name: 'user', description: '透传给回调的用户数据指针。' },
+        { name: 'user', description: '传递给回调的用户数据指针。' },
       ],
       returns: '成功返回非 0 订阅句柄，失败返回 0。',
     },

@@ -293,7 +293,7 @@ Linux 平台下的动态库文件名为 `CloverCore.so`（不带 `lib` 前缀）
 # 开启控制台日志转发
 ./CloverLoader --console
 
-# 指定 QQ 路径、附加环境变量，并在 `--` 之后向 QQ 透传启动参数
+# 指定 QQ 路径、附加环境变量，并在 `--` 之后向 QQ 传递启动参数
 ./CloverLoader -t /usr/bin/qq --env ELECTRON_OZONE_PLATFORM_HINT=wayland --console -- --ozone-platform-hint=auto
 ```
 
@@ -350,7 +350,7 @@ Linux 平台下的动态库文件名为 `CloverCore.so`（不带 `lib` 前缀）
     },
     '-- <args...>': {
       type: '位置参数',
-      description: '将双横线之后的所有参数原样追加给 QQ 进程。',
+      description: '将双横线之后的所有参数直接传递给 QQ 进程。',
     },
   }}
 />
@@ -387,7 +387,7 @@ macOS 桌面版发行包附带 `CloverTools`，用于构建 `QQ-Clover.app` 以�
     },
     '--in-place': {
       type: 'flag',
-      description: '原地修改指定的 .app 应用包而不复制新副本（仅适用于自行复制的应用包副本，请勿直接作用于 /Applications/QQ.app）。',
+      description: '直接修改指定的 .app 应用包而不复制新副本（仅适用于自行复制的应用包副本，勿直接作用于 /Applications/QQ.app）。',
     },
     '-f, --force': {
       type: 'flag',
@@ -440,7 +440,7 @@ CloverCore 自身的配置与其他插件统一存放在 `<config_dir>/CloverCor
 CloverLoader 只扫描 `plugins/` 下的一级子目录，且只直接加载 `clover.json` 中 `type` 为 `raw` 的插件。请依次检查以下项目：
 
 - **插件目录位置是否正确**：在 macOS 上运行 `QQ-Clover.app` 时，默认扫描路径为 `~/Library/Application Support/CloverLoader/plugins/CloverCore/`，而非 `CloverLoader` 解压目录下的 `plugins/`；
-- **目录层级是否多套了一层**：确认路径下直接存在 `plugins/CloverCore/clover.json`（常见错误是解压后多出了一层外层目录）；
+- **目录层级是否正确**：确认路径下直接存在 `plugins/CloverCore/clover.json`（解压后勿保留多余外层目录）；
 - **文件是否完整**：确认 `CloverCore/` 目录内同时包含动态库文件（`.dll`、`.so` 或 `.dylib`）与完整的 `framework/` 子目录；
 - **macOS 代码签名是否有效**：若日志提示 `code signature not valid`，请在 `CloverLoader` 目录下执行 `./CloverTools -s` 后重新启动客户端。
 
@@ -475,16 +475,16 @@ CloverLoader 默认开启严格特征码校验（strict mode）。
 
 当客户端版本更新导致内部特征码变化、触发 `signature mismatch on this QQ build` 的 `FATAL` 日志时，运行时会立即终止进程。
 
-请更新适配该客户端版本的 CloverLoader（macOS 更新 `CloverLoader` 后需重新执行 `./CloverTools -p -f` 更新写入 `QQ-Clover.app` 内的 `CloverLoader.dylib`），或回退到受支持的客户端版本。
+更新适配该客户端版本的 CloverLoader（macOS 更新 `CloverLoader` 后重新执行 `./CloverTools -p -f` 更新写入 `QQ-Clover.app` 内的 `CloverLoader.dylib`），或降级至受支持的客户端版本。
 
 </Accordion>
 <Accordion title="Node.js 与 V8 符号版本兼容性">
 
 CloverCore 桌面端编译期使用的 Node.js 与 V8 头文件基准版本为 QQNT `9.9.38-55723`（macOS 对应 `7.0.6-55723`）。
 
-不同版本客户端的导出符号发生轻微变动时，CloverCore 内建的[`符号兼容层（Shim）`](/docs/cpp-api/shim)会自动解析符号并生成调用中转函数（Thunk）。
+不同版本客户端的导出符号发生轻微变动时，CloverCore 内建的 [`符号兼容层（Shim）`](/docs/cpp-api/shim) 自动解析符号并生成跳板函数（Thunk）。
 
-编写直接调用 V8 或 Node.js 符号的 Native 插件时，建议在 CMake 中启用 `clovernt_target_enable_shim` 以提升跨版本兼容性。
+编写直接调用 V8 或 Node.js 符号的 Native 插件时，在 CMake 中启用 `clovernt_target_enable_shim` 以提升跨版本兼容性。
 
 </Accordion>
 </Accordions>

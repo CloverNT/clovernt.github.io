@@ -4,7 +4,7 @@ description: GroupService 群资料与成员查询、群管操作、公告、精
 icon: Users
 ---
 
-`GroupService`（`nt().group()` / `nt.group`）提供已加入群列表与群详情查询、群成员查询与搜索、移出群成员、单人禁言与全员禁言、管理员任命、群主转让、群名片与群专属头衔设置接口。
+`GroupService`（`CloverNT::Nt::Client().group()` / `nt.group`）提供已加入群列表与群详情查询、群成员查询与搜索、移出群成员、单人禁言与全员禁言、管理员任命、群主转让、群名片与群专属头衔设置接口。
 
 同时还提供群公告读写、精华消息管理、群荣誉榜单查询、每日群签到以及加群与邀请请求审批接口。
 
@@ -12,9 +12,9 @@ icon: Users
   <Tab value="C++">
 
 ```cpp
-#include <CloverNT/API/Nt/Services/GroupAndFriendService.hpp>
-#include <CloverNT/API/Nt/Types/GroupTypes.hpp>
-#include <CloverNT/API/Nt/Types/FriendAndUserTypes.hpp>
+#include <CloverNT/Nt/Services/NtClient.hpp>
+#include <CloverNT/Nt/Services/GroupService.hpp>
+#include <CloverNT/Nt/Types/GroupTypes.hpp>
 ```
 
   </Tab>
@@ -201,7 +201,7 @@ import type {
       default: 'durationSeconds = -1',
       returns: '设置完成时 resolve，无返回值。',
     },
-    'setIdentityTitleInfo(groupId, userUin, titleId, titleText?)': {
+    'setIdentityTitleInfo(groupId, userUin, titleId)': {
       type: 'Future<void>',
       typeDescription: 'C++: Async::Future<void>\nTS:  Promise<void>',
       description: '设置群成员互动身份标识或活跃等级头衔展示样式。',
@@ -209,9 +209,7 @@ import type {
         { name: 'groupId', description: '目标群号（C++ 为 int64_t，JS 可传 number 或 string）。' },
         { name: 'userUin', description: '目标群成员 QQ 号（C++ 为 int64_t，JS 可传 number 或 string）。' },
         { name: 'titleId', description: '身份头衔模板 ID（int32_t / number）。' },
-        { name: 'titleText', description: '附加头衔文本（string，可选），默认为空字符串 ""。' },
       ],
-      default: 'titleText = ""',
       returns: '设置完成时 resolve，无返回值。',
     },
     'setName(groupId, groupName)': {
@@ -731,7 +729,7 @@ import type {
     },
     'msgSeq': {
       type: 'int64_t（JS: bigint）',
-      description: '原消息在群内的消息序列号（可传给 msg.getSingleMessageBySeq 拉取完整消息内容）。',
+      description: '原消息在群内的消息序列号（可传给 message.getSingleMessageBySeq 拉取完整消息内容）。',
     },
     'msgRandom': {
       type: 'int64_t（JS: bigint）',

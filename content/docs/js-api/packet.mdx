@@ -97,11 +97,11 @@ import type { Credential, Encryption, O3Packet, Packet, PacketApi } from '@clove
         { name: 'command', description: 'SSO 命令名字符串。' },
         { name: 'body', description: '明文包体字节（支持 Uint8Array、Buffer、DataView 或 ArrayBuffer）。' },
       ],
-      returns: '成功发出且拿到序列号时返回正整数 seq；已入队发送但未能立即拿到序列号时返回 0；通道未就绪、Packet 族已锁定、包体过大或宿主拒绝发送时返回 undefined。',
+      returns: '成功发出并获取序列号时返回正整数 seq；已入队但未立即获取序列号时返回 0；通道未就绪、Packet 族已锁定、包体过大或宿主拒绝发送时返回 undefined。',
     },
     'call(command, body, timeoutMs)': {
       type: '(command: string, body: ArrayBuffer | ArrayBufferView, timeoutMs: number) => Packet | undefined',
-      description: '发送 SSO 请求包并同步阻塞当前线程等待匹配的响应包。\n即使底层发送时未能拿到序列号，也能识别对应的响应包。',
+      description: '发送 SSO 请求包并同步阻塞当前线程等待匹配响应。\n即使发送时未获取序列号，也能匹配对应响应包。',
       parameters: [
         { name: 'command', description: 'SSO 命令名字符串。' },
         { name: 'body', description: '明文包体字节。' },
@@ -120,7 +120,7 @@ import type { Credential, Encryption, O3Packet, Packet, PacketApi } from '@clove
     },
     'receiveSeq(seq, timeoutMs)': {
       type: '(seq: number, timeoutMs: number) => Packet | undefined',
-      description: '按序列号同步阻塞等待对应的响应包（刚收到不久的响应也能取到）。\n通常配合返回正整数序号的 send 使用；如果 send 返回了 0，则没有可用序号，应改用 call 或事件监听。',
+      description: '按序列号同步阻塞等待对应响应包（包含刚到达的响应）。\n配合返回正整数 seq 的 send 使用；若 send 返回 0，改用 call 或事件监听。',
       parameters: [
         { name: 'seq', description: '目标请求序列号（正整数）。' },
         { name: 'timeoutMs', description: '最大等待毫秒数；传入 <= 0 时使用默认超时 5000 毫秒。' },
@@ -131,9 +131,9 @@ import type { Credential, Encryption, O3Packet, Packet, PacketApi } from '@clove
 />
 
 <Callout type="error">
-  `call`、`receive` 与 `receiveSeq` 是同步阻塞调用，最长会卡住 JS 主线程 `timeoutMs` 毫秒（默认 5 秒），等待期间所有窗口渲染、定时器和 IPC 处理都会暂停。
+  `call`、`receive` 与 `receiveSeq` 为同步阻塞调用，最长阻塞 JS 主线程 `timeoutMs` 毫秒（默认 5 秒）。等待期间，窗口渲染、定时器与 IPC 处理均暂停。
 
-  常规逻辑不要在 JS 主线程上直接调用它们，应使用非阻塞的 `send` 搭配 `ctx.events.on('clovernt:packet-recv', ...)` 异步等待响应。
+  避免在 JS 主线程直接调用它们。改用非阻塞 `send` 配合 `ctx.events.on('clovernt:packet-recv', ...)` 异步接收响应。
 </Callout>
 
 ## 数据类型
@@ -268,7 +268,7 @@ export default definePlugin({
 
 ### 非阻塞发包与异步匹配响应
 
-先注册 `clovernt:packet-recv` 监听器再调用 `send`，不阻塞 JS 主线程即可异步拿到响应：
+先注册 `clovernt:packet-recv` 监听器再调用 `send`，在不阻塞 JS 主线程的前提下异步获取响应：
 
 ```ts title="src/request.ts"
 import type { CloverContext, Packet } from '@clovernt/sdk';

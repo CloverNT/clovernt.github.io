@@ -30,7 +30,7 @@ import type {
 <Callout type="info">
   `ui`（`cloverntRenderer.ui`）只在来源为 `app://.` 的 QQ 顶层渲染进程页面中可用。
 
-  `rendererEntry` 会在 QQ 自身的每个窗口（主窗口、聊天窗口、设置窗口等）里执行，直接在顶层调用 `ui.registerSettingsPage` 是安全的：非设置窗口只把配置记在内存注册表里而不会调用 `render`；在设置窗口里，CloverNT 面板会自动读取并展示已注册的页面。
+  `rendererEntry` 会在每个 QQ 窗口（主窗口、聊天窗口、设置窗口等）中执行，可直接于顶层调用 `ui.registerSettingsPage`：CloverNT 设置面板与 WebGL2 3D「关于」视图均按需动态加载，非设置窗口仅注入核心样式并登记页面配置，不加载设置 UI 代码，也不调用 `render`；进入设置窗口（或主题通过 `ui.setHost` 接管）时才加载并渲染已注册页面。
 
   在 ESM 模式的 `rendererEntry` 执行期间注册的设置页会自动关联到当前插件，插件停用或无刷新热重载时会自动注销。
 </Callout>
@@ -59,7 +59,7 @@ import type {
     },
     'ui.openSettings(target?)': {
       type: '(target?: string) => boolean',
-      description: '在当前窗口打开 CloverNT 设置面板并跳转到指定目标。\n该方法只作用于当前窗口：如果当前窗口还没有挂载设置面板，会把目标记下来并返回 false，等面板挂载后再跳转；如果主题通过 ui.setHost 接管了设置入口，则改为调用宿主的 open(target) 并返回 true。',
+      description: '在当前窗口打开 CloverNT 设置面板并跳转到指定目标。\n该方法仅作用于当前窗口：若当前窗口尚未挂载设置面板，记录目标并返回 false，待面板挂载后跳转；若主题通过 ui.setHost 接管设置入口，则调用宿主的 open(target) 并返回 true。',
       parameters: [
         { name: 'target', description: '可选跳转目标，省略时默认为 "overview"。' },
       ],
@@ -100,7 +100,7 @@ import type {
 
 `target` 省略时默认打开 `"overview"`，支持以下几种写法：
 
-- 内建页面：`"overview"`（总览）、`"plugins"`（插件管理）、`"fonts"`（字体）、`"developer"`（开发者选项，未开启开发者模式时回退到总览）
+- 内建页面：`"overview"`（总览）、`"plugins"`（插件管理）、`"fonts"`（字体）、`"developer"`（开发者选项；未开启开发者模式时自动跳转至总览）
 - 自定义页面 `id`：直接打开对应的插件设置页
 - 插件名称 `plugin`：打开属于该插件的第一个设置页（依次匹配 `config.plugin === target`、`config.id === target` 或 `config.id` 以 `` `${target}:` `` 开头）
 
@@ -165,7 +165,7 @@ import type {
 
 ## 主题化设置控件工厂（`ui.components`）
 
-为了避免插件作者手写大量繁琐的 `document.createElement` 模板代码，CloverCore 直接将内置设置面板自用的全套无依赖 DOM 控件以 `ui.components`（类型 `CloverUiComponents`）公开。
+为避免重复编写大量 `document.createElement` 模板代码，CloverCore 将内置设置面板使用的无依赖 DOM 控件以 `ui.components`（类型 `CloverUiComponents`）公开。
 
 其中 `CloverUiContent = Node | string | false | null | undefined`，传入 `false`、`null` 或 `undefined` 的子节点会自动跳过，方便编写条件渲染表达式。
 
@@ -216,7 +216,7 @@ import type {
     },
     'numberInput(options)': {
       type: '(options: { value: number; min?: number; max?: number; step?: number; disabled?: boolean; width?: string; onChange: (value: number) => void }) => HTMLInputElement',
-      description: '创建带范围裁剪（min / max）与步进（step）校验的数值输入框，输入非法非数字时自动回退到上一个有效值。',
+      description: '创建带范围裁剪（min / max）与步进（step）校验的数值输入框，输入非数字时自动恢复为上一个有效值。',
       parameters: [
         { name: 'options', description: '数值范围配置与数值变更回调 onChange。' },
       ],
@@ -253,7 +253,7 @@ import type {
 
 ### 复用底层 CSS 类名
 
-如果需要自行拼装自定义布局，也可以直接使用 CloverNT 面板内置的 CSS 类名（完整的 CSS 变量、类名清单与覆盖规则见 [界面样式与主题](/docs/js-api/theming)）：
+需要自行构建自定义布局时，可直接使用 CloverNT 面板内置的 CSS 类名（完整 CSS 变量、类名清单与覆盖规则见 [界面样式与主题](/docs/js-api/theming)）：
 
 - `clovernt-group` / `clovernt-group__head` / `clovernt-group__title` / `clovernt-group__note`
 - `clovernt-card`

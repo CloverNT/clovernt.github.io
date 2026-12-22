@@ -15,12 +15,12 @@ Native 插件可通过 `<CloverNT/API/Memory/Hook.hpp>` 安装类型安全的 In
 <TypeTable
   type={{
     'Inline Hook': {
-      type: 'Memory::Hook::Inline::create',
+      type: 'Memory::Hook::Inline::Create',
       description: '直接改写目标函数开头的机器指令，把调用跳转到你的 detour 函数。\n适用于任意未导出内部函数或导出函数，不限制调用来自哪个模块。',
     },
     'Import Hook': {
-      type: 'Memory::Hook::Import::create',
-      description: '改写指定模块导入表（Windows PE IAT、Linux ELF GOT 或 macOS Mach-O 外部符号指针表）中的函数指针。\n只拦截该模块经由导入表发出的跨模块调用，模块内部直接调用拦不到，但不依赖目标函数的开头指令形态，稳定性更高。',
+      type: 'Memory::Hook::Import::Create',
+      description: '改写指定模块导入表（Windows PE IAT、Linux ELF GOT 或 macOS Mach-O 外部符号指针表）中的函数指针。\n仅拦截该模块经由导入表发出的跨模块调用，无法拦截模块内部直接调用，但不依赖目标函数的开头指令形态，稳定性更高。',
     },
   }}
 />
@@ -34,7 +34,7 @@ Native 插件可通过 `<CloverNT/API/Memory/Hook.hpp>` 安装类型安全的 In
 
 ### 定位目标函数地址
 
-通常通过模块导出符号查找（`Module::findExport`）或特征码扫描（`Memory::findFirst`）拿到目标函数的入口虚拟地址。
+通常通过模块导出符号查找（`Module::findExport`）或特征码扫描（`Memory::FindFirst`）获取目标函数的入口虚拟地址。
 
 具体查找方式见[内存读写与特征码](/docs/core/guides/memory)。
 
@@ -53,7 +53,7 @@ using TargetSig = int(int, float);
 <Callout type="warn">
   `Sig` 的返回类型、参数个数、参数类型与调用约定必须与目标函数完全一致。
 
-  签名写错在编译期不会报错，运行期会破坏调用栈或寄存器，引发难以定位的崩溃。
+  签名错误在编译期不会报错，运行期会破坏调用栈或寄存器，引发崩溃。
 </Callout>
 
 </Step>
@@ -68,13 +68,13 @@ using Target = int(int);
 class MyPlugin : public Plugin::PluginBase {
 public:
     bool load() {
-        const auto target = Memory::findFirst("QQNT.dll", "48 89 5C 24 ? 57 48 83 EC 20");
+        const auto target = Memory::FindFirst("QQNT.dll", "48 89 5C 24 ? 57 48 83 EC 20");
         if (!target) {
             logger().error("signature not found");
             return false;
         }
 
-        auto hook = Memory::Hook::Inline::create<Target>(
+        auto hook = Memory::Hook::Inline::Create<Target>(
                 target.get(),
                 [](Memory::Hook::OriginalFunction<Target>& original, int value) {
                     return original(value + 1);
@@ -95,7 +95,7 @@ private:
 
 示例中的特征码仅用于演示写法，实际工程中请替换为目标函数的真实特征码。
 
-`Inline::create` 返回成功时 Hook 已经生效，无需再手动调用 `enable()`。
+`Inline::Create` 返回成功时 Hook 已经生效，无需再手动调用 `enable()`。
 
 </Step>
 <Step>
@@ -116,22 +116,22 @@ detour 函数的第一个参数固定为 `Memory::Hook::OriginalFunction<Sig>& o
 </Step>
 </Steps>
 
-## `Inline::create` 的几种创建写法
+## `Inline::Create` 的几种创建写法
 
-根据手头已有的类型信息，可以选择不同的 `Inline::create` 重载：
+根据当前已有的类型信息，选择对应的 `Inline::Create` 重载：
 
 | 已知信息 | 调用写法 |
 | --- | --- |
-| 虚拟地址与显式函数签名 | `Inline::create<Sig>(address, detour, options)` |
-| 带类型的函数指针 | `Inline::create(&func, detour, options)`（从指针类型自动推导 `Sig`） |
-| 虚拟地址与具体类型的 detour | `Inline::create(address, detour, options)`（从 detour 推导 `Sig`；首参数写 `auto&` 时必须显式写出返回类型） |
-| 非虚成员函数指针 | `Inline::createMember<&Class::method>(detour, options)`（`original` 之后的第一个参数是 `Class* self`） |
-| 虚成员函数或指定地址的成员函数 | `Inline::createMember<&Class::method>(address, detour, options)` |
+| 虚拟地址与显式函数签名 | `Inline::Create<Sig>(address, detour, options)` |
+| 带类型的函数指针 | `Inline::Create(&func, detour, options)`（从指针类型自动推导 `Sig`） |
+| 虚拟地址与具体类型的 detour | `Inline::Create(address, detour, options)`（从 detour 推导 `Sig`；首参数写 `auto&` 时必须显式写出返回类型） |
+| 非虚成员函数指针 | `Inline::CreateMember<&Class::method>(detour, options)`（`original` 之后的第一个参数是 `Class* self`） |
+| 虚成员函数或指定地址的成员函数 | `Inline::CreateMember<&Class::method>(address, detour, options)` |
 
 成员函数 Hook 示例：
 
 ```cpp
-auto hook = Memory::Hook::Inline::createMember<&Player::attack>(
+auto hook = Memory::Hook::Inline::CreateMember<&Player::attack>(
         [](auto& original, Player* self, int damage) -> int {
             return original(self, damage);
         });
@@ -140,7 +140,7 @@ auto hook = Memory::Hook::Inline::createMember<&Player::attack>(
 ## 安装 Import Hook
 
 ```cpp
-auto hook = Memory::Hook::Import::create<int(int)>(
+auto hook = Memory::Hook::Import::Create<int(int)>(
         "QQNT.dll",        // 被改写导入表的调用方模块
         "other.dll",       // 导出该函数的来源模块
         "SomeExport",      // 导入的函数名
@@ -155,11 +155,11 @@ auto hook = Memory::Hook::Import::create<int(int)>(
 2. **来源模块名**：Windows 下对应导入表中登记的导出 DLL 名称（不区分大小写）；macOS 下匹配 Mach-O 二级命名空间绑定记录中的依赖动态库名（不区分大小写）；Linux 下改写目标模块的 GOT，仅按调用方模块与函数名定位，但该参数仍不能传空；
 3. **目标函数名**：按名称导入的导出符号名。
 
-`Import::create` 不支持从 detour 自动推导签名，必须显式写出模板参数 `<Sig>`。
+`Import::Create` 不支持从 detour 自动推导签名，必须显式写出模板参数 `<Sig>`。
 
 ## Hook 句柄（`InlineHandle` 与 `ImportHandle`）
 
-`create` 返回的 `InlineHandle<Sig>` 与 `ImportHandle<Sig>` 只能移动、不能拷贝，**析构时会自动卸载 Hook**。
+`Create` 返回的 `InlineHandle<Sig>` 与 `ImportHandle<Sig>` 只能移动、不能拷贝，**析构时会自动卸载 Hook**。
 
 因此必须将句柄保存到插件类的成员变量中，避免局部变量离开作用域时立即被销毁。
 
@@ -194,7 +194,7 @@ auto hook = Memory::Hook::Import::create<int(int)>(
 
 ## 配置选项（`Hook::Options`）
 
-所有 `create` 重载的最后一个参数都是可选的 `Memory::Hook::Options`：
+所有 `Create` 重载的最后一个参数都是可选的 `Memory::Hook::Options`：
 
 <TypeTable
   type={{
@@ -212,7 +212,7 @@ auto hook = Memory::Hook::Import::create<int(int)>(
 
 在 `load()` 与 `unload()` 之外（如 `Events::DllLoad` 回调或自建后台线程中）创建 Hook 时，**必须显式传入 `Options::owner`**。
 
-否则 Hook 会记在 `CloverCore` 名下，卸载你的插件时框架不会自动挂起与清理它，详见 [Native 插件开发](/docs/core/plugins/native#资源所属关系与自动清理)。
+否则 Hook 会归属于 `CloverCore`，卸载当前插件时框架不会自动挂起与清理它，详见 [Native 插件开发](/docs/core/plugins/native#资源所属关系与自动清理)。
 
 ## 多插件调用链与优先级
 
@@ -228,14 +228,14 @@ auto hook = Memory::Hook::Import::create<int(int)>(
 
 ```cpp
 // 设置更小的数值，排在默认优先级（0）的 Hook 前面执行
-auto hook = Memory::Hook::Inline::create<Target>(target, detour, {.priority = -100});
+auto hook = Memory::Hook::Inline::Create<Target>(target, detour, {.priority = -100});
 ```
 
 ## 槽位与并发限制
 
-- detour 支持传入带状态捕获的 lambda。
-- 每种不同的函数签名 `Sig` 最多同时存在 **64 个** Hook（按签名分别计数，例如 `int(int)` 与 `void(void*)` 各有独立的 64 个槽位），超出上限时 `create` 返回 `NoFreeSlots`。
-- `remove()` 与句柄析构会等待**其他线程**上正在执行的 detour 返回（`disable()` 不做阻塞等待）。不要在 detour 内部操作其他 Hook，以免两个线程互相等待导致死锁。
+- detour 支持传入带状态捕获的 lambda，底层由 CloverCore 内置可执行跳板池（`HookTrampolinePool`）与每签名无锁槽位池统一分配。
+- 每种不同的函数签名 `Sig` 最多同时存在 **256 个** Hook（按签名分别计数，例如 `int(int)` 与 `void(void*)` 各有独立的 256 个槽位），超出上限时 `Create` 返回 `NoFreeSlots`。
+- `remove()`、句柄析构以及插件热卸载均通过跳板池等待在途调用完成（Quiesce），确保**其他线程**上正在执行的 detour 返回（`disable()` 不阻塞等待）。勿在 detour 内部操作其他 Hook，避免死锁。
 - 禁止在 detour 中卸载或重载所属插件本身，详见[插件生命周期](/docs/core/plugins/lifecycle#运行时卸载流程)。
 
 ## 安全注意事项
@@ -253,14 +253,14 @@ auto hook = Memory::Hook::Inline::create<Target>(target, detour, {.priority = -1
 
 建议先在 detour 第一行打印一条日志，确认是否真的没有走到。常见原因包括：
 
-- 特征码不够唯一，命中了未执行的其他分支（可用 `Memory::findAll` 检查命中了几处）；
+- 特征码不够唯一，命中了未执行的其他分支（可用 `Memory::FindAll` 检查命中了几处）；
 - 对应的业务代码路径尚未被触发；
 - 使用的是 `Import Hook`，但实际调用发生在目标模块内部，没有经过导入表。
 
 </Accordion>
 <Accordion title="进入 detour 或调用原函数后崩溃">
 
-通常是函数签名或调用约定写错了。
+通常是函数签名或调用约定错误。
 
 请核对参数个数、各参数位宽、大型结构体返回值（SRET）以及是否遗漏了成员函数的 `this` 指针。
 

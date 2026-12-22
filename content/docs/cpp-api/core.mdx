@@ -1,6 +1,6 @@
 ---
 title: 错误处理与日志
-description: Expected 错误处理、Logger 日志器、Exception 异常体系与平台入口宏
+description: Expected 错误处理、ErrorDomain、异步 Logger 日志器、Exception 异常与硬件故障捕获、平台入口宏
 icon: Cpu
 ---
 
@@ -9,25 +9,34 @@ icon: Cpu
 #include <CloverNT/API/Logger.hpp>
 #include <CloverNT/API/Exception.hpp>
 #include <CloverNT/API/Macros.hpp>
+#include <CloverNT/API/LibraryEntrypoint.hpp> // 仅 raw 原生动态库入口需要
 ```
 
 <Callout type="info">
-  跨语言零拷贝缓冲区 `ByteBuffer`、`ByteView`、`TypedBuffer<T>` 与 `TypedView<T>` 定义在 `<CloverNT/API/Reflect/Buffer.hpp>` 中，详见[类型反射 (Reflect)](/docs/cpp-api/reflect)。
+  跨语言二进制缓冲区 `ByteBuffer`、`ByteView`、`TypedBuffer<T>` 与 `TypedView<T>` 定义于 `<CloverNT/API/Buffer/Buffer.hpp>`（`CloverNT::Buffer`），并在 `<CloverNT/API/Reflect/Buffer.hpp>`（`CloverNT::Reflect`）中重导出。详见[类型反射 (Reflect)](/docs/cpp-api/reflect)。
 </Callout>
 
 ## 错误处理（`Expected.hpp`）
 
 公开接口均位于 `CloverNT` 命名空间，统一使用 `Expected<T>` 返回操作结果。
 
-### 错误类型与枚举
+### 错误类型、错误域与枚举
 
-`Error` 表示一次失败操作的错误信息。
+`Error` 表示一次失败操作的错误信息，并支持通过 `ErrorDomain` 扩展自定义业务错误域。
 
 <TypeTable
   type={{
     'Expected<T>': {
       type: 'std::expected<T, Error>',
       description: '操作结果容器，成功时持有 T（或 void），失败时持有 Error。',
+    },
+    ErrorDomain: {
+      type: 'struct { std::string_view name; std::uint32_t id{}; static consteval ErrorDomain Make(std::string_view name) noexcept; }',
+      description: '可扩展的静态错误域描述符，供插件或独立子系统定义自定义错误域，避免修改封闭枚举 ErrorCategory。',
+    },
+    ErrorCodeEnum: {
+      type: 'template <class Code> concept ErrorCodeEnum',
+      description: '约束 Code 为枚举类型且非 ErrorCategory，用于 MakeError、Unexpected 与 FromException 的枚举错误码重载。',
     },
     'Error::category': {
       type: 'ErrorCategory',
@@ -37,7 +46,7 @@ icon: Cpu
     'Error::code': {
       type: 'std::int32_t',
       default: '0',
-      description: '类别下的数值错误码。\n常规类别使用 CommonErrorCode；Memory 类别使用 Memory::ErrorCode；Event 与 Bridge 类别使用 Reflect::BridgeErrorCode；System 类别通常为操作系统错误码。',
+      description: '类别或错误域下的数值错误码。\n常规类别使用 CommonErrorCode；Memory 类别使用 Memory::ErrorCode；Event 与 Bridge 类别使用 Reflect::BridgeErrorCode；System 类别通常为操作系统错误码。',
     },
     'Error::message': {
       type: 'std::string',
@@ -48,10 +57,15 @@ icon: Cpu
       default: 'std::nullopt',
       description: '底层操作系统或第三方库返回的原始错误码（例如 GetLastError 或 errno）。',
     },
+    'Error::domain': {
+      type: 'const ErrorDomain*',
+      default: 'nullptr',
+      description: '可选的自定义错误域指针；配合 domainName() 与 inDomain(const ErrorDomain&) 查询。',
+    },
   }}
 />
 
-`ErrorCategory` 标识错误所属的模块（底层类型为 `std::uint8_t`）。
+`ErrorCategory` 标识错误所属的子系统类别（底层类型为 `std::uint8_t`）。
 
 <TypeTable
   type={{
@@ -60,13 +74,21 @@ icon: Cpu
     'ErrorCategory::Filesystem': { type: '2', description: '文件或目录读写失败。' },
     'ErrorCategory::System': { type: '3', description: '操作系统调用失败。' },
     'ErrorCategory::DynamicLibrary': { type: '4', description: '动态库加载、卸载或符号解析失败。' },
-    'ErrorCategory::Module': { type: '5', description: '进程内模块查询失败。' },
+    'ErrorCategory::Subsystem / Module': { type: '5', description: '内核子系统状态或进程内模块查询失败（Module 为 Subsystem 的兼容别名）。' },
     'ErrorCategory::Plugin': { type: '6', description: '插件清单校验、加载或生命周期状态错误。' },
     'ErrorCategory::Event': { type: '7', description: '事件总线订阅、发布或事件数据转换错误。' },
     'ErrorCategory::Memory': { type: '8', description: '内存读写、页保护、特征码或 Hook 错误（code 对应 Memory::ErrorCode）。' },
     'ErrorCategory::Logger': { type: '9', description: '日志器或消费者操作失败。' },
     'ErrorCategory::Json': { type: '10', description: 'JSON 解析或序列化失败。' },
     'ErrorCategory::Bridge': { type: '11', description: 'Bridge 通信、数据流或共享内存错误（code 对应 CommonErrorCode 或 Reflect::BridgeErrorCode）。' },
+    'ErrorCategory::Storage': { type: '12', description: '插件配置、键值存储、文档集合或 SQLite 数据库错误。' },
+    'ErrorCategory::Network': { type: '13', description: 'HTTP 或底层网络连接与传输错误。' },
+    'ErrorCategory::Protocol': { type: '14', description: 'Protobuf / JCE / OIDB / CloverWire 等协议编解码错误。' },
+    'ErrorCategory::Hook': { type: '15', description: '函数 Hook 跳板与安装卸载错误。' },
+    'ErrorCategory::Shim': { type: '16', description: '符号兼容层重绑定与 ABI 校验错误。' },
+    'ErrorCategory::JsHost': { type: '17', description: 'V8 / Node.js 宿主脚本加载与执行错误。' },
+    'ErrorCategory::Nt': { type: '18', description: 'QQNT 内核会话与业务服务调用错误。' },
+    'ErrorCategory::Custom': { type: '255', description: '配合 ErrorDomain 使用的自定义扩展错误域。' },
   }}
 />
 
@@ -88,6 +110,7 @@ icon: Cpu
     'CommonErrorCode::ParseFailed': { type: '11', description: '文本、清单、版本号或协议解析失败。' },
     'CommonErrorCode::Timeout': { type: '12', description: '等待异步结果或远程响应超时。' },
     'CommonErrorCode::Cancelled': { type: '13', description: '操作被拦截器或调用方取消。' },
+    'CommonErrorCode::PermissionDenied': { type: '14', description: '权限不足或违反命名空间/安全隔离边界。' },
   }}
 />
 
@@ -95,55 +118,35 @@ icon: Cpu
 
 <TypeTable
   type={{
-    normalizeErrorMessage: {
-      type: 'std::string normalizeErrorMessage(std::string_view message)',
-      description: '清理错误文本开头的空白、Electron IPC 前缀（"Error invoking remote method \'...\':"）以及多层 JS 异常前缀（如 "Error:"、"TypeError:"）。',
+    ErrorCategoryName: {
+      type: 'constexpr std::string_view ErrorCategoryName(ErrorCategory category) noexcept',
+      description: '获取 ErrorCategory 对应的静态可读名称字符串。',
       parameters: [
-        { name: 'message', description: '原始错误消息字符串。' },
+        { name: 'category', description: '目标错误类别枚举值。' },
       ],
-      returns: '去除冗余前缀后的错误文本。',
+      returns: '静态字符串视图（如 "General"、"Storage"、"Nt"）。',
     },
-    'makeError (按数值码)': {
-      type: 'Error makeError(ErrorCategory category, const std::string& message, std::int32_t code = 0, std::optional<std::int64_t> nativeCode = std::nullopt)',
-      description: '构造 Error 实例。\n构造时会自动对 message 调用 normalizeErrorMessage 清理冗余前缀。',
+    'MakeError (按数值码或枚举码)': {
+      type: 'Error MakeError(ErrorCategory category, std::string message, std::int32_t code = 0, std::optional<std::int64_t> nativeCode = std::nullopt) / MakeError(category, code, message, nativeCode)',
+      description: '构造 Error 实例；同时支持传入任意满足 ErrorCodeEnum 的枚举类型（如 CommonErrorCode），以及基于自定义 ErrorDomain 的重载 MakeError(const ErrorDomain& domain, code, message, nativeCode)。',
       parameters: [
-        { name: 'category', description: '错误所属模块类别。' },
-        { name: 'message', description: '错误描述消息。' },
-        { name: 'code', description: '类别内数值错误码，默认为 CommonErrorCode::Unknown (0)。' },
+        { name: 'category / domain', description: '错误所属子系统类别或自定义 ErrorDomain 引用。' },
+        { name: 'code', description: '整型或枚举错误码。' },
+        { name: 'message', description: '错误描述消息（直接保留原文本，不做额外前缀改写）。' },
         { name: 'nativeCode', description: '可选的系统原始错误码。' },
       ],
       returns: '构造完成的 Error 对象。',
     },
-    'makeError (按通用枚举)': {
-      type: 'Error makeError(ErrorCategory category, CommonErrorCode code, const std::string& message, std::optional<std::int64_t> nativeCode = std::nullopt)',
-      description: '使用 CommonErrorCode 枚举值构造 Error 实例。',
+    'Unexpected (包装或直接构造)': {
+      type: 'std::unexpected<Error> Unexpected(Error error) / Unexpected(categoryOrDomain, ...)',
+      description: '将已有 Error 包装为 std::unexpected<Error>，或按与 MakeError 相同的 5 组参数重载直接构造失败返回结果。',
       parameters: [
-        { name: 'category', description: '错误所属模块类别。' },
-        { name: 'code', description: '通用错误码枚举值。' },
-        { name: 'message', description: '错误描述消息。' },
-        { name: 'nativeCode', description: '可选的系统原始错误码。' },
-      ],
-      returns: '构造完成的 Error 对象。',
-    },
-    'unexpected (包装 Error)': {
-      type: 'std::unexpected<Error> unexpected(const Error& error)',
-      description: '将已有 Error 包装为 std::unexpected<Error>，用于 Expected<T> 函数的失败返回。',
-      parameters: [
-        { name: 'error', description: '已构造的错误对象。' },
+        { name: 'error / ...', description: '已有 Error 对象，或与 MakeError 一致的构造参数。' },
       ],
       returns: '可隐式转换为任意 Expected<T> 的 std::unexpected<Error>。',
     },
-    'unexpected (直接构造)': {
-      type: 'std::unexpected<Error> unexpected(ErrorCategory category, ...)',
-      description: '直接构造 Error 并包装为失败结果。\n支持 (category, message, code, nativeCode) 与 (category, CommonErrorCode, message, nativeCode) 两种参数顺序。',
-      parameters: [
-        { name: 'category', description: '错误所属模块类别。' },
-        { name: 'code / message', description: '参数顺序与 makeError 的两个重载一致。' },
-      ],
-      returns: '包装后的 std::unexpected<Error>。',
-    },
-    fromStdErrorCode: {
-      type: 'Error fromStdErrorCode(std::error_code error, ErrorCategory category = ErrorCategory::System, std::string context = {})',
+    FromStdErrorCode: {
+      type: 'Error FromStdErrorCode(std::error_code error, ErrorCategory category = ErrorCategory::System, std::string context = {})',
       description: '将标准库 std::error_code 转换为 Error。\n返回的 code 与 nativeCode 均设为 error.value()。',
       parameters: [
         { name: 'error', description: '标准库错误码。' },
@@ -152,27 +155,27 @@ icon: Cpu
       ],
       returns: '转换得到的 Error 对象。',
     },
-    fromException: {
-      type: 'Error fromException(const std::exception& exception, ErrorCategory category = ErrorCategory::General, CommonErrorCode code = CommonErrorCode::OperationFailed)',
-      description: '从捕获的 std::exception 提取 what() 构造 Error。',
+    FromException: {
+      type: 'Error FromException(const std::exception& exception, ErrorCategory category = ErrorCategory::General, std::int32_t|ErrorCodeEnum code = CommonErrorCode::OperationFailed)',
+      description: '从捕获的 std::exception 提取 what() 构造 Error（如果异常本身是 CloverNT::Exception，会直接保留原有 Error）。',
       parameters: [
         { name: 'exception', description: '捕获的标准异常引用。' },
         { name: 'category', description: '错误类别，默认为 ErrorCategory::General。' },
-        { name: 'code', description: '通用错误码，默认为 CommonErrorCode::OperationFailed。' },
+        { name: 'code', description: '错误码，默认为 CommonErrorCode::OperationFailed。' },
       ],
       returns: '转换得到的 Error 对象。',
     },
-    fromCurrentException: {
-      type: 'Error fromCurrentException(ErrorCategory category = ErrorCategory::General, CommonErrorCode code = CommonErrorCode::OperationFailed)',
+    FromCurrentException: {
+      type: 'Error FromCurrentException(ErrorCategory category = ErrorCategory::General, std::int32_t|ErrorCodeEnum code = CommonErrorCode::OperationFailed)',
       description: '在 catch 块中捕获当前活跃异常并转换为 Error。\n如果抛出的不是 std::exception 派生类或当前没有活跃异常，消息设为 "unknown exception"。',
       parameters: [
         { name: 'category', description: '错误类别，默认为 ErrorCategory::General。' },
-        { name: 'code', description: '通用错误码，默认为 CommonErrorCode::OperationFailed。' },
+        { name: 'code', description: '错误码，默认为 CommonErrorCode::OperationFailed。' },
       ],
       returns: '转换得到的 Error 对象。',
     },
-    errorMessage: {
-      type: 'const std::string& errorMessage(const Error& error) noexcept',
+    ErrorMessage: {
+      type: 'const std::string& ErrorMessage(const Error& error) noexcept',
       description: '读取 Error 对象中的错误描述字符串引用。',
       parameters: [
         { name: 'error', description: '目标 Error 对象。' },
@@ -183,13 +186,15 @@ icon: Cpu
 />
 
 ```cpp title="返回与转换示例"
+inline constexpr auto kMyPluginDomain = CloverNT::ErrorDomain::Make("MyPlugin");
+
 CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) {
         if (ec) {
-            return CloverNT::unexpected(CloverNT::fromStdErrorCode(ec, CloverNT::ErrorCategory::Filesystem, "stat"));
+            return CloverNT::Unexpected(CloverNT::FromStdErrorCode(ec, CloverNT::ErrorCategory::Filesystem, "stat"));
         }
-        return CloverNT::unexpected(
+        return CloverNT::Unexpected(
             CloverNT::ErrorCategory::Filesystem,
             CloverNT::CommonErrorCode::NotFound,
             "token file missing: " + path.string());
@@ -198,8 +203,8 @@ CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
         // 读取与解析逻辑
         return std::string{"ok"};
     } catch (...) {
-        return CloverNT::unexpected(
-            CloverNT::fromCurrentException(CloverNT::ErrorCategory::Filesystem));
+        return CloverNT::Unexpected(
+            CloverNT::FromCurrentException(CloverNT::ErrorCategory::Filesystem));
     }
 }
 ```
@@ -227,7 +232,7 @@ CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
 
 ### `Logger`
 
-线程安全的异步派发日志器，不可复制、不可移动。
+线程安全的异步日志器，不可复制、不可移动。输出日志前先检查 `shouldLog(level)`，满足条件后再格式化文本并投递至后台线程（队列上限 16,384 条）。仅在消费者需要时渲染 `plainLine` 与 `coloredLine`。
 
 <TypeTable
   type={{
@@ -248,7 +253,7 @@ CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
     },
     'minLevel / setMinLevel': {
       type: 'LogLevel minLevel() const noexcept / void setMinLevel(LogLevel level) noexcept',
-      description: '读取或设置最低输出级别。\n低于该级别的日志会被直接丢弃，初始默认值为 LogLevel::Info。',
+      description: '读取或设置最低输出级别。\n低于该级别的日志会在格式化前直接丢弃，初始默认值为 LogLevel::Info。',
       parameters: [
         { name: 'level', description: '最低允许输出的日志级别。' },
       ],
@@ -286,7 +291,7 @@ CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
     },
     logString: {
       type: 'void logString(LogLevel level, std::string message) const noexcept',
-      description: '将已格式化的字符串直接提交到日志派发队列。',
+      description: '将已格式化的字符串直接提交到后台日志派发队列。',
       parameters: [
         { name: 'level', description: '日志级别。' },
         { name: 'message', description: '日志正文字符串。' },
@@ -390,7 +395,7 @@ CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
     },
     'LoggerRegistry::getOrCreate': {
       type: 'std::shared_ptr<Logger> getOrCreate(std::string_view title) const',
-      description: '按标题查找存活的日志器；如果不存在或已全部释放，则新建并返回。',
+      description: '按标题查找当前有效的日志器；不存在或已释放时新建并返回。',
       parameters: [
         { name: 'title', description: '日志器标题。' },
       ],
@@ -398,11 +403,11 @@ CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
     },
     'LoggerRegistry::tryGet': {
       type: 'std::shared_ptr<Logger> tryGet(std::string_view title) const',
-      description: '按标题查找当前存活的日志器，不自动创建。',
+      description: '按标题查找当前有效的日志器，不自动创建。',
       parameters: [
         { name: 'title', description: '日志器标题。' },
       ],
-      returns: '存活的 Logger 共享指针；不存在时返回 nullptr。',
+      returns: '有效的 Logger 共享指针；不存在时返回 nullptr。',
     },
     'LoggerRegistry::erase': {
       type: 'bool erase(std::string_view title) const',
@@ -414,8 +419,8 @@ CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
     },
     'LoggerRegistry::loggers': {
       type: 'std::vector<std::shared_ptr<Logger>> loggers() const',
-      description: '列出注册表中当前所有仍存活的日志器实例。',
-      returns: '存活 Logger 共享指针数组。',
+      description: '列出注册表中当前所有有效的日志器实例。',
+      returns: '有效 Logger 共享指针数组。',
     },
     'LoggerRegistry::addGlobalConsumer': {
       type: 'Expected<LogConsumerId> addGlobalConsumer(std::shared_ptr<LogConsumer> consumer) const',
@@ -452,17 +457,17 @@ CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
       type: 'constexpr 常量',
       description: '协议起止控制字符（\'\\x01\'、\'\\x02\'）、默认无标题回退名（"QQNT"）与 ANSI 复位码（"\\033[0m"）。',
     },
-    'levelColor / levelName / formatTimestamp': {
+    'LevelColor / LevelName / FormatTimestamp': {
       type: '辅助格式化函数',
       description: '分别返回对应 LogLevel 的 ANSI 颜色序列、三字母缩写（DBG、INF、WRN、ERR、FTL）以及 "HH:MM:SS.mmm" 时间戳字符串。',
     },
-    'encode / decode / Decoded': {
-      type: 'std::string encode(LogLevel, std::string_view title, std::string_view text) / Decoded decode(std::string_view line)',
+    'Encode / Decode / Decoded': {
+      type: 'std::string Encode(LogLevel, std::string_view title, std::string_view text) / Decoded Decode(std::string_view line)',
       description: '将日志编码为 "<SOH><level><title><STX><text>" 协议行，或将原始输出行解码为 Decoded{ bool tagged; LogLevel level; std::string_view title; std::string_view text; }。',
     },
-    'render / renderColored': {
-      type: 'std::string render(TimeWithMs, LogLevel, std::string_view title, std::string_view text)',
-      description: '将时间戳、级别、标题和正文拼接为纯文本行或带 ANSI 颜色头的终端文本行。',
+    'Render / RenderColored': {
+      type: 'std::string Render(TimeWithMs, LogLevel, std::string_view title, std::string_view text, std::string_view fallbackTitle = DefaultTitle)',
+      description: '将时间戳、级别、标题和正文拼接为纯文本行或带 ANSI 颜色头的终端文本行；title 为空时回退至 fallbackTitle。',
     },
   }}
 />
@@ -476,7 +481,7 @@ CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
 <TypeTable
   type={{
     'Frame::address': { type: 'const void*', description: '指令指针地址。' },
-    'Frame::function': { type: 'std::string', description: '反修饰（demangle）后的函数名，无法解析时为空字符串。' },
+    'Frame::function': { type: 'std::string', description: '符号还原（demangle）后的函数名，无法解析时为空字符串。' },
     'Frame::module': { type: 'std::string', description: '所属模块或动态库文件名，未知时为空字符串。' },
     'Frame::file': { type: 'std::string', description: '源文件路径，无调试行号信息时为空字符串。' },
     'Frame::line': { type: 'std::uint32_t', description: '源文件行号，未知时为 0。' },
@@ -584,32 +589,32 @@ CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
   }}
 />
 
-### 硬件异常捕获（`guardVeh` / `guardSeh`）
+### 硬件异常捕获（`GuardSeh` / `GuardHardwareFault`）
 
-`guardVeh` 与 `guardSeh` 用于捕获访问违例、非法指令、整数除零等底层硬件异常，并将其转换为 C++ `StructuredException` 抛出。
+在 Windows 上，`GuardSeh` 基于结构化异常处理（SEH，`__try / __except`）捕获访问违例、非法指令、整数除零等硬件异常，并转换为 `StructuredException` 抛出。
 
-框架在调用插件的 `load()` 与 `unload()` 时会自动使用 `guardVeh` 包裹。
+Linux 与 macOS 已移除旧版 `guardVeh`，避免干扰 V8 WebAssembly 信号处理及触发跨 C++ 栈帧 `siglongjmp` 未定义行为。跨平台代码统一调用 `GuardHardwareFault`：Windows 下转发至 `GuardSeh`，POSIX 平台直接执行 `fn()`。
 
 <TypeTable
   type={{
     FaultKind: {
       type: 'enum class : std::uint8_t',
-      description: '硬件故障类别：Unknown、AccessViolation（访问违例或 SIGSEGV）、InPageError（页错误或 SIGBUS）、IllegalInstruction（非法指令或 SIGILL）、PrivilegedInstruction（特权指令）、IntegerDivideByZero（整数除零）、IntegerOverflow（整数溢出）、FloatingPointError（浮点异常）、StackOverflow（栈溢出）、Breakpoint（断点或 SIGTRAP）。',
+      description: '硬件故障类别：Unknown、AccessViolation、InPageError、IllegalInstruction、PrivilegedInstruction、IntegerDivideByZero、IntegerOverflow、FloatingPointError、StackOverflow、Breakpoint。',
     },
     FaultAccess: {
       type: 'struct { enum class Type : std::uint8_t { Read, Write, Execute, Unknown } type; std::uintptr_t address; }',
       description: '内存访问违例详情，记录触发故障的访问方式（Read、Write、Execute、Unknown）与无法访问的目标虚拟地址 address。',
     },
-    faultKindName: {
-      type: 'std::string_view faultKindName(FaultKind kind) noexcept',
+    FaultKindName: {
+      type: 'std::string_view FaultKindName(FaultKind kind) noexcept',
       description: '获取 FaultKind 枚举对应的可读名称字符串。',
       parameters: [
         { name: 'kind', description: '硬件故障枚举值。' },
       ],
       returns: '静态字符串视图。',
     },
-    sehCodeName: {
-      type: 'std::string_view sehCodeName(std::uint32_t code) noexcept',
+    SehCodeName: {
+      type: 'std::string_view SehCodeName(std::uint32_t code) noexcept',
       description: '获取 Windows SEH 异常码（如 EXCEPTION_ACCESS_VIOLATION）的名称字符串。\n仅在 Windows 平台（CloverNT_SYSTEM_WINDOWS）提供。',
       parameters: [
         { name: 'code', description: '32 位 Windows SEH 异常代码。' },
@@ -618,19 +623,19 @@ CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
     },
     StructuredException: {
       type: 'class final : public Exception',
-      description: '由 guardVeh 或 guardSeh 捕获硬件故障后抛出的异常类。\n提供 kind()（FaultKind）、nativeCode()（平台异常码或信号编号）、faultingInstruction()（触发故障的指令指针 const void*）、accessType()（std::optional<FaultAccess::Type>）与 faultAddress()（std::optional<std::uintptr_t>）。',
+      description: '由 GuardSeh 捕获硬件故障后抛出的异常类。\n提供 kind()（FaultKind）、nativeCode()（平台异常码）、faultingInstruction()（触发故障的指令指针 const void*）、accessType()（std::optional<FaultAccess::Type>）与 faultAddress()（std::optional<std::uintptr_t>）。',
     },
-    guardVeh: {
-      type: 'template <typename Fn> auto guardVeh(Fn&& fn)',
-      description: '在硬件异常保护作用域内执行无参可调用对象 fn。\nWindows 基于向量化异常处理（VEH），Linux 基于线程信号拦截；执行期间如果触发硬件异常则转换为 StructuredException 抛出。',
+    GuardSeh: {
+      type: 'template <typename Fn> auto GuardSeh(Fn&& fn)',
+      description: '在 Windows 结构化异常处理（SEH）保护作用域内执行无参可调用对象 fn；触发硬件异常时转换为 StructuredException 抛出。\n仅在 Windows 平台（CloverNT_SYSTEM_WINDOWS）提供。',
       parameters: [
-        { name: 'fn', description: '无参可调用对象，其返回值（或 void）原样返回。' },
+        { name: 'fn', description: '无参可调用对象，直接返回其执行结果。' },
       ],
       returns: 'fn() 的返回值。',
     },
-    guardSeh: {
-      type: 'template <typename Fn> auto guardSeh(Fn&& fn)',
-      description: '在 Windows 结构化异常处理（SEH）保护作用域内执行无参可调用对象 fn。\n仅在 Windows 平台（CloverNT_SYSTEM_WINDOWS）可用。',
+    GuardHardwareFault: {
+      type: 'template <typename Fn> auto GuardHardwareFault(Fn&& fn)',
+      description: '跨平台硬件异常保护封装。\nWindows 下调用 GuardSeh(fn)；Linux 与 macOS 下直接调用 fn()（不安装信号拦截）。',
       parameters: [
         { name: 'fn', description: '无参可调用对象。' },
       ],
@@ -639,41 +644,43 @@ CloverNT::Expected<std::string> readToken(const std::filesystem::path& path) {
   }}
 />
 
-```cpp title="捕获指针探测违例"
+```cpp title="捕获指针探测违例（Windows SEH）"
 try {
-    const auto header = CloverNT::guardVeh([&] {
+    const auto header = CloverNT::GuardHardwareFault([&] {
         return *reinterpret_cast<const std::uint32_t*>(candidateAddr);
     });
 } catch (const CloverNT::StructuredException& ex) {
     logger().warn("地址探测触发 {}: addr={:#x}",
-                  CloverNT::faultKindName(ex.kind()),
+                  CloverNT::FaultKindName(ex.kind()),
                   ex.faultAddress().value_or(0));
 }
 ```
 
 <Callout type="warn">
-  `guardVeh` 与 `guardSeh` 仅适用于只读内存探测或无副作用代码段的错误恢复。
+  `GuardSeh` / `GuardHardwareFault` 仅适用于只读内存探测或无副作用代码段的错误恢复，且跨平台场景下优先使用 `Memory::Read` / `Memory::IsReadable` 进行安全内存访问。
 
   如果故障发生前已经破坏了堆内存或触发了栈溢出（`FaultKind::StackOverflow`），进程状态不可信，不应继续执行常规业务逻辑。
 </Callout>
 
-## 平台与入口宏（`Macros.hpp`）
+## 平台与入口宏（`Macros.hpp`、`LibraryEntrypoint.hpp`）
+
+`Macros.hpp` 仅包含平台宏、可见性宏与模块句柄别名，不包含 `<Windows.h>`。动态库生命周期入口宏位于 `<CloverNT/API/LibraryEntrypoint.hpp>`。
 
 ### 编译器、平台与可见性定义
 
 <TypeTable
   type={{
-    'CloverNT_SYSTEM_WINDOWS / CloverNT_SYSTEM_LINUX / CloverNT_SYSTEM_MACOS': {
+    'CloverNT_SYSTEM_WINDOWS / CloverNT_SYSTEM_LINUX / CloverNT_SYSTEM_MACOS / CloverNT_SYSTEM_POSIX': {
       type: '编译期平台宏',
-      description: '由 CMake 构建目标定义，标识当前目标操作系统为 Windows、Linux 或 macOS。',
+      description: '由 CMake 构建目标定义，标识当前目标操作系统为 Windows、Linux、macOS 或 POSIX（非 Windows）。',
     },
     'CloverNT_ARCH_X64 / CloverNT_ARCH_ARM64': {
       type: '编译期架构宏',
       description: '由 CMake 构建目标定义，标识目标指令集架构为 x86_64 或 ARM64。',
     },
-    CloverNT_DEBUG: {
+    'CloverNT_DEBUG / CloverNT_HEADLESS_MODE': {
       type: '编译期配置宏',
-      description: 'Debug 构建配置下定义。',
+      description: 'CloverNT_DEBUG 在 Debug 构建下定义；CloverNT_HEADLESS_MODE=1 在无头模式构建下定义。',
     },
     CloverNT_EXPORT: {
       type: '符号导出属性',
@@ -687,40 +694,42 @@ try {
       type: '公开符号修饰宏',
       description: 'CloverCore 公开类与函数导出修饰宏。\n构建 CloverCore 本体（定义 CloverNT_EXPORTS）时为 CloverNT_EXPORT；静态链接测试（定义 CloverNT_API_STATIC）时为空；插件引入头文件时默认为 CloverNT_IMPORT。',
     },
-    ModuleHandle: {
-      type: 'HMODULE (Windows) / void* (Linux & macOS)',
-      description: '原生动态库模块句柄类型别名。',
+    'CloverNT::ModuleHandle': {
+      type: 'using ModuleHandle = void*',
+      description: '位于 CloverNT 命名空间下的跨平台原生动态库模块句柄别名（所有平台均为 void*，不再依赖 HMODULE 或 <Windows.h>）。',
     },
-    UnloadReason: {
+    'CloverNT::UnloadReason': {
       type: 'enum class : std::uint8_t',
       description: '动态库卸载原因枚举：DynamicUnload（运行期动态卸载，如 FreeLibrary 或 dlclose）、ProcessExit（进程正常退出）、ProcessTerminating（进程终止阶段的退出通知，例如 Windows DllMain 中 reserved != nullptr 或 POSIX fork 子进程退出）。',
     },
     'CloverNT_PLUGIN_DSO_ATEXIT()': {
-      type: 'DSO 析构追踪宏',
+      type: 'DSO 析构追踪宏（LibraryEntrypoint.hpp）',
       description: 'Linux 与 macOS 下拦截当前动态库的局部 __cxa_atexit 注册表，确保插件动态卸载（dlclose）时按后进先出顺序析构函数内静态对象，并在进程退出时避免重复析构。\nWindows 下展开为空，已由 CloverNT_REGISTER_PLUGIN 自动包含。',
     },
-    'LIBRARY_ENTRYPOINT(NAMESPACE, LOAD_FUNC, UNLOAD_FUNC)': {
-      type: '原生动态库入口生成宏',
-      description: '为不使用 clovernt_plugin_load 入口的 raw 原生动态库生成跨平台加载与卸载入口。',
+    'CloverNT_LIBRARY_ENTRYPOINT(NAMESPACE, LOAD_FUNC, UNLOAD_FUNC)': {
+      type: '原生动态库入口生成宏（LibraryEntrypoint.hpp）',
+      description: '为不使用 clovernt_plugin_load 入口的 raw 原生动态库生成跨平台加载与卸载入口（原名 LIBRARY_ENTRYPOINT）。',
       parameters: [
         { name: 'NAMESPACE', description: '入口函数所在的命名空间名。' },
-        { name: 'LOAD_FUNC', description: '加载回调，签名为 void LOAD_FUNC(ModuleHandle)（Linux 与 macOS 下参数为 nullptr）。' },
-        { name: 'UNLOAD_FUNC', description: '卸载回调，支持两种签名：void UNLOAD_FUNC(ModuleHandle)（当原因为 ProcessTerminating 时自动跳过调用）或 void UNLOAD_FUNC(ModuleHandle, CloverNT::UnloadReason)（接收所有卸载原因）。' },
+        { name: 'LOAD_FUNC', description: '加载回调，签名为 void LOAD_FUNC(CloverNT::ModuleHandle)（Linux 与 macOS 下参数为 nullptr）。' },
+        { name: 'UNLOAD_FUNC', description: '卸载回调，支持两种签名：void UNLOAD_FUNC(CloverNT::ModuleHandle)（当原因为 ProcessTerminating 时自动跳过调用）或 void UNLOAD_FUNC(CloverNT::ModuleHandle, CloverNT::UnloadReason)（接收所有卸载原因）。' },
       ],
     },
   }}
 />
 
-### `LIBRARY_ENTRYPOINT` 示例
+### `CloverNT_LIBRARY_ENTRYPOINT` 示例
 
 ```cpp title="Raw 动态库入口示例"
+#include <CloverNT/API/LibraryEntrypoint.hpp>
+
 namespace MyRawModule {
 
-void OnLoad(ModuleHandle handle) {
+void OnLoad(CloverNT::ModuleHandle handle) {
     // 初始化逻辑
 }
 
-void OnUnload(ModuleHandle handle, CloverNT::UnloadReason reason) {
+void OnUnload(CloverNT::ModuleHandle handle, CloverNT::UnloadReason reason) {
     if (reason == CloverNT::UnloadReason::ProcessTerminating) {
         return;
     }
@@ -729,11 +738,11 @@ void OnUnload(ModuleHandle handle, CloverNT::UnloadReason reason) {
 
 } // namespace MyRawModule
 
-LIBRARY_ENTRYPOINT(MyRawModule, OnLoad, OnUnload)
+CloverNT_LIBRARY_ENTRYPOINT(MyRawModule, OnLoad, OnUnload)
 ```
 
 <Callout type="warn">
-  在 Windows 上，`LIBRARY_ENTRYPOINT` 生成的 `DllMain` 在系统加载器锁（Loader Lock）内执行 `LOAD_FUNC` 与 `UNLOAD_FUNC`。不要在其中同步调用 `LoadLibrary`、创建并等待线程或跨线程加锁，以免发生死锁。
+  在 Windows 上，`CloverNT_LIBRARY_ENTRYPOINT` 生成的 `DllMain` 在系统加载器锁（Loader Lock）内执行 `LOAD_FUNC` 与 `UNLOAD_FUNC`。不要在其中同步调用 `LoadLibrary`、创建并等待线程或跨线程加锁，以免发生死锁。
 
-  常规 CloverCore 原生插件请使用 [`CloverNT_REGISTER_PLUGIN`](/docs/cpp-api/plugin) 注册，不需要使用 `LIBRARY_ENTRYPOINT`。
+  常规 CloverCore 原生插件请使用 [`CloverNT_REGISTER_PLUGIN`](/docs/cpp-api/plugin) 注册，不需要使用 `CloverNT_LIBRARY_ENTRYPOINT`。
 </Callout>

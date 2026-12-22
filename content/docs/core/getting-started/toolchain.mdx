@@ -35,7 +35,7 @@ CloverNT 的 C++ 公开接口直接在跨模块边界传递标准库类型：`Ex
 
 在 Windows 与 Linux 平台上，桌面端 QQNT 宿主与无头端 `libnode` 均基于 LLVM `libc++` 构建，并将 [LIBCXX_ABI_NAMESPACE](https://releases.llvm.org/19.1.0/projects/libcxx/docs/BuildingLibcxx.html#cmdoption-arg-LIBCXX_ABI_NAMESPACE-STRING) 固定为 `std::__Cr::`。在 macOS 平台上，官方 `QQ.app`、`CloverLoader`、`CloverCore` 与 `libnode` 统一链接系统 `/usr/lib/libc++.1.dylib`（ABI 命名空间为 `std::__1::`），`Libc++.cmake` 在 `APPLE` 目标下不会替换系统标准库。
 
-`CloverLoader`、`CloverCore`、`libnode` 与所有 Native 插件统一使用相同 ABI 命名空间的 `libc++`，才能保证标准库对象在不同动态库之间拥有一致的内存布局与重整符号名。
+`CloverLoader`、`CloverCore`、`libnode` 与所有 Native 插件统一使用相同 ABI 命名空间的 `libc++`，才能保证标准库对象在跨动态库传递时具有一致的内存布局与修饰符号名。
 
 <Callout type="error">
   混用不同标准库或不同 ABI 命名空间通常会导致两类问题：
@@ -69,7 +69,7 @@ target_use_libcxx(my-plugin)
 | `CloverNT_ARCH_X64` / `CloverNT_ARCH_ARM64` | 目标处理器架构为 x64 或 ARM64 |
 | `CloverNT_HEADLESS_MODE` | 仅在 `-D CLOVER_RUNTIME_MODE=headless` 构建配置下定义 |
 
-对于常规业务逻辑，推荐优先在运行期通过 [`CloverNT::Host::isHeadless()`](/docs/cpp-api/host-storage) 或 `Host::hasUI()` 判断宿主运行模式，避免同一份插件代码因编译期宏拆分多套分支。
+常规业务逻辑优先在运行期通过 [`CloverNT::Host::IsHeadless()`](/docs/cpp-api/host-storage) 或 `Host::HasUI()` 判断宿主运行模式，避免使用编译期宏维护多份代码分支。
 
 在 Windows 平台构建时仍需要系统的 Windows SDK 头文件与导入库，开发前请先通过 Visual Studio Installer 安装「使用 C++ 的桌面开发」工作负载。
 
@@ -103,6 +103,18 @@ CMake 配置阶段会根据 `CLOVER_RUNTIME_MODE`（`desktop` 或 `headless`）�
       type: 'SingerBallad/Alka',
       description: '声明式 C++ 与 V8 绑定库，并支持从 C++ 元数据生成 TypeScript 类型声明。',
       typeDescriptionLink: 'https://github.com/SingerBallad/Alka',
+    },
+    'SQLite3 Amalgamation': {
+      type: 'SQLite 3.49.1 (3490100)',
+      description: '静态编入且隐藏符号的 SQLite 引擎（启用 FTS5、JSON1、STAT4 与默认 WAL），支撑 PluginStorage SQLite 后端与 SqliteDatabase 原生数据库接口；可通过 -D SQLITE3_SOURCE_DIR=<dir> 指定本地目录。',
+    },
+    'libhat / nlohmann_json': {
+      type: 'libhat v0.11.1 · nlohmann_json v3.12.0',
+      description: 'libhat 提供高速 SIMD 特征码扫描，nlohmann_json 负责清单、配置与协议 JSON 解析。',
+    },
+    LLVMDemangle: {
+      type: 'llvmorg-22.1.8（仅 Windows）',
+      description: 'Windows 下按需稀疏检出的符号还原（Demangle）库，用于异常调用栈与 Shim 符号解析。',
     },
   }}
 />
@@ -155,6 +167,13 @@ cmake --build build
 `Debug` 配置下 CloverCore 会定义 `CloverNT_DEBUG` 宏，`Logger::debug` 仅在该宏存在时生成代码，详见[日志输出](/docs/core/guides/logging)。
 
 插件的 `CMAKE_BUILD_TYPE` 应当与宿主运行的 CloverCore 保持一致（正式发布版均为 `Release`），详见 [Native 插件开发](/docs/core/plugins/native#指定构建类型)。
+
+## 模块化 CMake 架构、安装导出与类型同步
+
+- **模块化构建与单一动态库**：CloverCore 将构建脚本拆分为 `cmake/` 下的 14 个独立模块（`Version`、`Platform`、`CompilerOptions`、`Libc++`、`HostRuntime`、`Dependencies`、`AddCloverModule`、`Shim`、`StageDist`、`StageFrameworkScript`、`DtsCodegen`、`QQNTSdk`、`LibNode` 等），源码按职责划分为 12 个内部 `OBJECT` 库（`CloverFoundation`、`CloverUtils`、`CloverStorage`、`CloverEvent`、`CloverBridge`、`CloverHook`、桌面模式专有的 `CloverShim`、`CloverPluginModel`、`CloverEsmResolver`、`CloverNtProtocol`、`CloverNtRuntime`、`CloverJsHost`），最终链接为单一共享库目标 `CloverCore`（CMake 别名目标 `CloverNT::Core`）。
+- **安装与 `find_package(CloverCore)`**：执行 `cmake --install build --prefix <prefix>` 安装公开头文件（自动排除 `include/CloverNT/Core/` 内部实现头）与 CMake 包配置。下游工程通过 `find_package(CloverCore CONFIG REQUIRED)` 链接导出的 `CloverNT::CloverCore` 与 `CloverNT::CloverCompileOptions` 目标。
+- **TypeScript 声明生成与源码同步**：默认开启的 `CloverDts` 目标仅在构建目录下生成 `build/generated/clovernt.gen.d.ts`，不在常规编译时修改源码树。C++ 绑定变更后，执行 `cmake --build build --target CloverSyncDts` 将声明同步至 `framework/packages/protocol/src/clovernt.gen.d.ts`。
+- **TypeScript 工作区**：前端框架与 SDK 采用 `framework/` 下的 8 包 pnpm 工作区（`packages/{debug,headless,main,preload,protocol,renderer,sdk,settings-ui}`），由 `tsdown` 统一构建 `dist/framework/` 与扁平目录结构的 `dist/sdk/`。
 
 ## 常见编译错误
 
