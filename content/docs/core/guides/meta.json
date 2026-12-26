@@ -1,6 +1,7 @@
 {
   "pages": [
     "events",
+    "commands",
     "bridge",
     "frontend",
     "hooking",

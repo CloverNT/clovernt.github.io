@@ -10,6 +10,7 @@
     "ipc-windows",
     "storage",
     "events",
+    "commands",
     "bridge",
     "packet",
     "---渲染进程与行为修改---",

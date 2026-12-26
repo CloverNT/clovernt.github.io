@@ -21,12 +21,13 @@ import type { CloverContext, CloverPreloadContext, CloverRendererContext, Plugin
 
 运行阶段 CloverCore 已内置同一份 `framework/sdk/`，插件无需打包 SDK，直接 `import` 或 `require` 即可。
 
-除顶层 `@clovernt/sdk` 外，插件也可以导入 `clover:*` 内建模块，或按子路径导入（包括 `@clovernt/sdk/nt`、`@clovernt/sdk/msg`、`@clovernt/sdk/events`、`@clovernt/sdk/plugin`、`@clovernt/sdk/runtime` 与 `@clovernt/sdk/builtins/*`）。
+除顶层 `@clovernt/sdk` 外，插件也可以导入 `clover:*` 内建模块，或按子路径导入（包括 `@clovernt/sdk/nt`、`@clovernt/sdk/msg`、`@clovernt/sdk/events`、`@clovernt/sdk/commands`、`@clovernt/sdk/plugin`、`@clovernt/sdk/runtime` 与 `@clovernt/sdk/builtins/*`）。
 
 SDK 在运行时导出的值包括：
 
 - 全局运行时代理：`clovernt`、`cloverntPreload`、`cloverntRenderer`
 - 插件入口与事件优先级：`definePlugin`、`definePreloadPlugin`、`defineRendererPlugin`、`EventPriority`
+- 命令系统参数构建与工具：`arg`、`createCommandsFacade`、`formatDurationMs`、`parseDurationDefault`（详见 [命令系统](/docs/js-api/commands)）
 - QQNT 业务客户端与消息构建器：`nt`、`seg`、`MessageBuilder`、`Peers`、`ChatType`（详见 [NT 业务 API](/docs/nt-api)）
 - CloverWire 二进制编解码器：`Wire`、`encodeWire`、`decodeWire`、`encodeWireArgs`、`decodeWireArgs`、`encodeWireVoid`、`encodeWireError`、`fnv1a64`、`WireWriter`、`WireReader`、`WireError`、`WireErrorCode`、`WireFlags`
 
@@ -49,6 +50,11 @@ CloverCore 运行时原生注册的内建模块如下。
       type: '主进程、无头宿主',
       description: '具名导出 events、on、once、monitor、off、emit、EventPriority，默认导出 events。',
       typeDescriptionLink: '/docs/js-api/events',
+    },
+    'clover:commands': {
+      type: '主进程、无头宿主',
+      description: '具名导出 commands、arg、command、unregister、softEnum、listSoftEnums、use、setPermissionResolver、execute、executeSegments、complete、list、config、setConfig、reloadConfig，默认导出 commands。',
+      typeDescriptionLink: '/docs/js-api/commands',
     },
     'clover:bridge': {
       type: '主进程、无头宿主',
@@ -161,6 +167,11 @@ CloverCore 运行时原生注册的内建模块如下。
       type: 'readonly CloverEvents',
       description: '跨语言事件总线接口，自动关联到当前调用方所属插件。',
       typeDescriptionLink: '/docs/js-api/events',
+    },
+    commands: {
+      type: 'readonly CloverCommands',
+      description: '跨语言命令系统接口，支持子命令树、强类型参数构建器 arg.*、SoftEnum、中间件与公共执行面，自动关联到当前调用方所属插件。',
+      typeDescriptionLink: '/docs/js-api/commands',
     },
     bridge: {
       type: 'readonly Bridge',
@@ -580,6 +591,7 @@ CloverCore 运行时原生注册的内建模块如下。
   <Card title="NT IPC 拦截与窗口管理" href="/docs/js-api/ipc-windows" description="ctx.ipc 业务命令与推送拦截，以及 ctx.windows 窗口参数修改与追踪。" />
   <Card title="配置与数据存储" href="/docs/js-api/storage" description="PluginConfig、PluginStorage 与 HostEnvironment 运行环境信息。" />
   <Card title="事件总线" href="/docs/js-api/events" description="跨语言事件订阅、拦截取消、内建事件与 CloverEventMap 类型扩展。" />
+  <Card title="命令系统" href="/docs/js-api/commands" description="ctx.commands 与 clover:commands 命令构建器、强类型 arg.* 参数推导、SoftEnum 与中间件管线。" />
   <Card title="跨语言通信 (Bridge)" href="/docs/js-api/bridge" description="对象暴露、RPC、有界数据流、共享内存与 CloverWire 二进制编解码。" />
   <Card title="底层网络包" href="/docs/js-api/packet" description="SSO 网络包收发、登录凭据读取与安全锁状态查询。" />
   <Card title="页面路由与 DOM" href="/docs/js-api/page-dom" description="page 窗口身份与路由监听，以及 dom 共享节点观测与作用域样式注入。" />

@@ -150,6 +150,11 @@ export default definePlugin({
       description: '事件总线接口。\n通过它注册的监听器归属于当前插件（或 mixed 子插件），卸载时自动移除。',
       typeDescriptionLink: '/docs/js-api/events',
     },
+    commands: {
+      type: 'readonly CloverCommands',
+      description: '命令系统接口。\n通过它注册的命令、子命令、软枚举、中间件与权限解析器均归属于当前插件，卸载时自动清理并等待在途异步执行完成。',
+      typeDescriptionLink: '/docs/js-api/commands',
+    },
     bridge: {
       type: 'readonly Bridge',
       description: '跨语言通信（Bridge）接口。\n通过它注册的暴露项、RPC 处理器、有界数据流与流订阅均归属于当前插件（或 mixed 子插件），卸载时自动移除。',
@@ -304,7 +309,7 @@ export default definePlugin({
 插件卸载完成后，`ctx` 方法按以下规则处理后续调用：
 
 - `ctx.ipc.intercept`、`ctx.ipc.onPush`、`ctx.windows.onBeforeCreate`、`ctx.windows.onCreated`、`ctx.app.on`、`ctx.ipcMain.on`、`ctx.ipcMain.handle`、`ctx.onHeadersReceived`、`ctx.setTimeout`、`ctx.setInterval`、`ctx.onReady` 和 `ctx.onUnload` 全部变为空操作，未及时取消的异步流程在卸载后执行到它们时不会报错，也不会再注册新的定时器或监听器。
-- 通过 `ctx.events`、`ctx.bridge`、`ctx.ipc` 与 `ctx.windows` 登记的事件监听器、暴露项、RPC 处理器、数据流、订阅和窗口钩子会在卸载时一并移除。
+- 通过 `ctx.events`、`ctx.commands`、`ctx.bridge`、`ctx.ipc` 与 `ctx.windows` 登记的事件监听器、命令、软枚举、中间件、暴露项、RPC 处理器、数据流、订阅和窗口钩子会在卸载时一并移除。
 - `ctx.events`、`ctx.bridge`、`ctx.packet`、`ctx.storage` 与 `ctx.logger` 对象本身仍可访问，但卸载完成后再新注册的项不会随本次卸载自动移除。
 
 ## 示例

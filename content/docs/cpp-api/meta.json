@@ -12,6 +12,7 @@
     "utils",
     "---通信与反射---",
     "events",
+    "commands",
     "bridge",
     "reflect",
     "---底层接口---",

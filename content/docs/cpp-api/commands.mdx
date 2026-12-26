@@ -1,0 +1,206 @@
+---
+title: 命令系统 (Command)
+description: CloverNT::Command 命令注册、结构体反射与链式重载、段感知参数解析、SoftEnum 与公共调度接口
+icon: Terminal
+---
+
+命令系统位于 `CloverNT::Command` 命名空间，聚合头文件为 `<CloverNT/API/Command/Command.hpp>`（已随 `<CloverNT/API/CloverNT.hpp>` 自动引入）。
+
+在原生插件中，推荐通过 `PluginBase::commands()`、`NativePlugin::commands()` 或 `PluginContext::commands()` 获取绑定当前插件 `ownerKey` 的 `ScopedCommandsFacade`，插件热卸载时会自动注销所有命令、软枚举、中间件与权限解析器并等待在途异步执行完成。
+
+## 枚举与位标志
+
+<TypeTable
+  type={{
+    CommandScope: {
+      type: 'enum class : uint32_t（位掩码）',
+      description: '允许触发的来源范围：None、Group、Private、Temp、Self、Console、Programmatic、RemoteDebug，以及组合值 Chat、ChatWithSelf、System、All。\n支持 |、&、~、|=、&= 与 HasScope(mask, flag)。',
+    },
+    CommandOriginKind: {
+      type: 'enum class : uint8_t',
+      description: '实际触发来源类别：Group、Private、Temp、Self、Console、Programmatic、RemoteDebug。',
+    },
+    CommandRole: {
+      type: 'enum class : uint8_t',
+      description: '内置最低角色要求：Any、GroupAdmin（群主或群管）、GroupOwner（仅群主）、BotAdmin（commands.json botAdmins 或本人/系统）、Self（本人或系统）、System（仅 Console/Programmatic/RemoteDebug）。',
+    },
+    CommandPrefixMode: {
+      type: 'enum class : uint8_t',
+      description: '前缀匹配模式：Default（使用全局前缀）、Custom（使用命令自定义前缀）、None（无需前缀）。',
+    },
+    CommandChatMode: {
+      type: 'enum class : uint8_t',
+      description: '聊天消息触发模式：Auto（默认：无头模式解析为 All，桌面模式解析为 Off）、Off（禁用聊天触发且不挂 EventBus 监听）、SelfOnly（仅响应本人发出的消息）、All（响应群聊/私聊与本人消息）。',
+    },
+    CommandStatus: {
+      type: 'enum class : uint8_t',
+      description: '执行结果状态：Ok、NotMatched、UnknownCommand、ParseError、PermissionDenied、ScopeMismatch、Conflict、GuardRejected、HandlerError、Cancelled。',
+    },
+  }}
+/>
+
+## 内置参数类型与自定义扩展
+
+<TypeTable
+  type={{
+    UserTarget: {
+      type: 'struct',
+      description: '字段 uin、uid、name、fromMention、fromQuote 及辅助方法 display() / valid()。\n依次接受 AtSeg 或 5~15 位纯数字 QQ 号；配置 ParamOptions{.fallbackQuote = true} 时自动回退到被引用消息发送者。',
+    },
+    ImageArg: {
+      type: 'struct',
+      description: '包含 Nt::ImageSeg segment 与 fromQuote，提供 url()、path()、file()、md5()、width()、height()。\n开启 fallbackQuote 时可自动提取被引用消息中的图片（聊天来源下按需拉取原消息段）。',
+    },
+    Duration: {
+      type: 'struct',
+      description: '封装 std::chrono::milliseconds value，支持任意 std::chrono::duration 隐式构造，提供 ms()、seconds() 与 format()。\n解析 30s、10m、1h30m、2d、500ms、中文时长及纯秒数。',
+    },
+    GreedyText: {
+      type: 'struct',
+      description: '贪婪消耗后续全部文本 Token，适合位于末尾的原因/正文参数。',
+    },
+    RawSegments: {
+      type: 'struct',
+      description: '贪婪消耗后续全部消息段（std::vector<Nt::MessageSegment>），提供 plainText()、empty()、size()。',
+    },
+    'SoftEnum<EnumName>': {
+      type: 'template <Reflect::FixedString> struct',
+      description: '编译期绑定动态软枚举名（如 SoftEnum<"targets">），运行期向 CommandRegistry 查询候选值，错拼时给出编辑距离建议。',
+    },
+    'ParamParser<T>': {
+      type: 'template struct（扩展点）',
+      description: '特化 schema() -> CommandParamSchema 与 parse(ParseContext&) -> Expected<T> 即可将任意自定义 C++ 类型接入重载构建器。\n所有 Reflect::Enum 枚举与 std::optional<T> 均已内置特化。',
+    },
+  }}
+/>
+
+## `CommandHandle` 与重载构建器
+
+通过 `commands().command(name, description)` 或 `CommandRegistry::registerCommand(...)` 获取 `CommandHandle`：
+
+<TypeTable
+  type={{
+    'alias(name) / aliases({...})': {
+      type: 'CommandHandle&',
+      description: '为命令或子命令添加别名。',
+    },
+    'scopes(CommandScope)': {
+      type: 'CommandHandle&',
+      description: '设置允许触发的来源范围掩码（默认 CommandScope::All）。',
+    },
+    'role(CommandRole)': {
+      type: 'CommandHandle&',
+      description: '设置内置最低角色约束（默认 CommandRole::Any）。',
+    },
+    'permission(node)': {
+      type: 'CommandHandle&',
+      description: '设置权限节点标识（如 "myplugin.group.mute"），交由外部 PermissionResolver 校验。',
+    },
+    'prefixes({...}) / noPrefix() / prefixMode(mode)': {
+      type: 'CommandHandle&',
+      description: '覆盖全局前缀：指定单命令专属前缀或开启无前缀触发模式。',
+    },
+    'priority(int32_t) / hidden(bool)': {
+      type: 'CommandHandle&',
+      description: '设置同名冲突优先级（数值越大越优先）或从 /help 与补全列表中隐藏。',
+    },
+    'guard(CommandGuardFn)': {
+      type: 'CommandHandle&',
+      description: '附加自定义准入谓词 (const CommandOrigin&) -> Expected<void>，支持链式叠加。',
+    },
+    'subcommand(name, desc?)': {
+      type: 'CommandHandle',
+      description: '创建或获取嵌套子命令节点；子命令自动继承父节点的 scopes、role、permission 与 guards，并可单独覆盖。',
+    },
+    'overload<Params>()': {
+      type: 'OverloadBuilder<Params>',
+      description: '结构体反射式重载：通过 .required(&P::field, ...) / .optional(&P::field, ...) / .flag(&P::flag, ...) 绑定字段，也可省略字段绑定直接 .execute(...) 自动反射全部聚合字段。',
+    },
+    'overload()': {
+      type: 'InlineOverloadBuilder<>',
+      description: '零 struct 链式重载：通过 .param<T>(...)、.optionalParam<T>(...)、.flag(...) 与 .execute(fn) 定义参数列表。',
+    },
+    'execute(fn)': {
+      type: 'CommandHandle&',
+      description: '无参命令快捷写法，等价于 .overload().execute(fn)。处理器支持返回 void、Expected<void> 或 Async::Future<void>。',
+    },
+  }}
+/>
+
+### 两种重载风格示例
+
+```cpp
+// 风格 A：零 struct 内联链式重载
+commands()
+    .command("calc", "演示重载分派")
+    .overload()
+    .param<std::int32_t>("value", "整数", {.minValue = -100.0, .maxValue = 100.0})
+    .flag("double", 'd', "结果翻倍")
+    .execute([](CommandContext& cmd, const std::int32_t val) {
+        cmd.output().success("结果: {}", cmd.hasFlag("double") ? val * 2 : val);
+    });
+
+// 风格 B：聚合结构体自动反射（无需手写 .required/.optional）
+enum class PaintColor { Red, Green, Blue };
+struct PaintParams {
+    std::int32_t               count{1};
+    PaintColor                 color{PaintColor::Red};
+    std::optional<std::string> label;
+};
+
+commands()
+    .command("paint", "自动反射参数结构体")
+    .overload<PaintParams>()
+    .execute([](CommandContext& cmd, const PaintParams& p) {
+        cmd.output().success("count={} label={}", p.count, p.label.value_or("-"));
+    });
+```
+
+## `CommandOrigin`、`CommandOutput` 与 `CommandContext`
+
+- **`CommandOrigin`**：携带 `kind`、`senderUin`、`senderUid`、`senderName`、`senderCard`、`senderRole`、`groupId`、`groupName`、`peer()`、`rawLine`、`prefix`、`commandName`、`rawSegments`、`quote`、`quotedSegments`、`messageEvent` 与 `triggeredByMention`，并提供静态工厂 `FromMessageEvent`、`Console()`、`Programmatic(plugin)`、`RemoteDebug(...)`、`Group(...)`、`Private(...)`。
+- **`CommandOutput`**：提供 `info` / `success` / `warn` / `error`（均支持 `std::format` 格式化字符串）、`send(Nt::SendableMessage)`、`setData(Reflect::BridgeValue)`、`setQuoteReply(bool)`、`plainText()`、`allSegments()`、`hasError()`、`succeeded()`。
+- **`CommandContext`**：提供 `origin()`、`output()`、`commandName()`、`qualifiedName()`、`pluginName()`、`subcommandPath()`、`flags()`、`hasFlag(name)`、`flag<T>(name)` 与即时异步回复 `reply(Nt::SendableMessage, std::optional<bool> quote = std::nullopt)`。
+
+<Callout type="info">
+  在 `Async::Future<void>` 协程处理器中请使用 `co_return {};` 正常结束，或 `co_return Unexpected(...);` 返回错误。
+</Callout>
+
+## `CommandRegistry` 公共调度、软枚举与扩展钩子
+
+<TypeTable
+  type={{
+    'softEnum(name, initialValues?)': {
+      type: 'SoftEnumHandle',
+      description: '注册或更新动态软枚举并返回便捷句柄（提供 set、add、remove、values）。',
+    },
+    'use(priority, middleware)': {
+      type: 'Expected<CommandHandleId>',
+      description: '注册全局异步中间件 (CommandMiddlewareContext&, CommandNextFn) -> Async::Future<void>，优先级越高越外层执行；调用 mw.cancel(reason) 可中断执行。',
+    },
+    'setPermissionResolver(priority, resolver)': {
+      type: 'Expected<CommandHandleId>',
+      description: '注册全局权限节点解析器 (const CommandOrigin&, const CommandMeta&, std::string_view node) -> Expected<bool>。',
+    },
+    'execute(line, origin?) / executeSegments(segs, origin?)': {
+      type: 'Async::Future<CommandExecutionResult>',
+      description: '以指定 CommandOrigin 编程式调度命令，返回包含 status、plainText、segments、entries、data、error 与 durationMs 的完整结果。',
+    },
+    'complete(line, cursor?, origin?)': {
+      type: 'std::vector<CommandCompletion>',
+      description: '根据输入前缀与来源权限返回命令、子命令、枚举、软枚举与标志补全候选。',
+    },
+    'list(filterForOrigin?)': {
+      type: 'std::vector<CommandMeta>',
+      description: '列出全部命令元数据；传入 origin 时自动按 scope、role 与权限解析器过滤。',
+    },
+    'config() / setConfig(cfg, persist?) / reloadConfig()': {
+      type: 'CommandConfig / Expected<...>',
+      description: '读取、更新持久化或重新加载 <config_dir>/CloverCore/commands.json，修改 chatMode 或 allowSelfMessages 后立即热同步 EventBus 聊天订阅。',
+    },
+    'effectiveChatMode() / isChatEnabled()': {
+      type: 'CommandChatMode / bool',
+      description: '返回将 Auto 按当前运行模式（Host::IsHeadless()）展开后的实际生效聊天模式（Off / SelfOnly / All）以及当前是否处于聊天触发开启状态。',
+    },
+  }}
+/>

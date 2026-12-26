@@ -1,0 +1,255 @@
+---
+title: 命令系统
+description: 跨 C++ 与 JavaScript 统一的段感知命令路由、参数解析、权限管线与公共处理面
+icon: Terminal
+---
+
+CloverCore 内置跨语言统一的命令子系统 `CloverCommand`（C++ `CloverNT::Command` 与 JS `ctx.commands` / `clover:commands`）。C++ 与 JavaScript 插件共享同一张命令树、同一套动态软枚举（`SoftEnum`）、同一套内置 `/help` 与同一套多入口公共调度面。
+
+## 核心特性
+
+- **多入口公共处理面**：同一条命令可同时被群聊、私聊、临时会话、本人发出的消息、编程式调用（`execute` / `executeSegments`）以及 WebSocket 远程调试（`commands.exec`）触发，逻辑不与具体聊天来源耦合。
+- **段感知词法分析（Segment-Aware Tokenizer）**：直接面向 `MessageSegment[]` 分词，而非先拍平成 `rawText`；原生支持 `@目标`（`AtSeg`）、图片（`ImageSeg`）、引用消息回退（`ReplySeg` / `quote`）、人类友好时长（`10m` / `1h30m` / `2小时`）与富媒体剩余片段。
+- **原生异步执行**：处理器原生支持 C++ `Async::Future<void>`（协程）与 JS `async` / `Promise`，支持任务中实时 `reply()` 多段回复以及结束后自动合并输出。
+- **可组合权限与开放中间件管线**：提供开箱即用的 `CommandScope`、`CommandRole`、命令级 `guard` 以及开放给第三方权限插件的 `setPermissionResolver` 与全局 `use` 中间件。
+- **命名空间消歧与生命周期托管**：每条命令自动拥有规范名 `<plugin>:<name>`，同名冲突时可精确调用；插件卸载或热重载时自动注销其注册的全部命令、软枚举、中间件与权限解析器并等待在途异步执行结束。
+
+## 运行模式策略（桌面默认关闭，无头默认开启）
+
+命令系统的**注册表、编程式执行（`execute` / `executeSegments`）与远程调试面（`commands.*`）在桌面与无头环境下始终可用**，双端插件无需在初始化时编写 `if (!ctx.env.hasUI)` 分支。
+
+聊天消息自动监听与回复则由 `commands.json` 中的 `chatMode` 统一控制，默认值为 `"auto"`：
+
+| `chatMode` | 无头模式实际生效 | 桌面模式实际生效 | EventBus 聊天订阅 |
+| --- | --- | --- | --- |
+| `"auto"`（默认） | `"all"`（开启） | `"off"`（关闭） | 桌面端 **0 订阅零开销**；无头端按 `all` 订阅 |
+| `"off"` | `"off"` | `"off"` | 取消全部聊天订阅，完全不拦截任何聊天消息 |
+| `"selfOnly"` | `"selfOnly"` | `"selfOnly"` | 仅订阅 `clovernt:message-sent`，只响应本人发出的命令（适合桌面个人快捷指令，忽略他人消息） |
+| `"all"` | `"all"` | `"all"` | 订阅 `clovernt:message`；当 `allowSelfMessages` 为 `true` 时同时订阅 `clovernt:message-sent` |
+
+- **零重启热切换**：通过桌面设置页（**CloverNT → 命令系统 → 聊天命令响应**）、远程调试（`commands.setChatMode`）或 `setConfig` / `reloadConfig` 修改 `chatMode` 后，底层会立即动态挂载或卸载 EventBus 订阅，无需重启 QQ 或重载插件。
+- **状态查询**：插件可通过 `effectiveChatMode()`（返回 `"off" | "selfOnly" | "all"`）与 `isChatEnabled()` 查询当前实际生效的聊天触发状态。
+
+## 配置文件
+
+命令系统配置保存在 CloverCore 统一配置目录下，路径固定为 `<config_dir>/CloverCore/commands.json`（不读取环境变量覆盖）：
+
+```json title="config/CloverCore/commands.json"
+{
+    "chatMode": "auto",
+    "prefixes": ["/"],
+    "triggerOnMention": true,
+    "allowSelfMessages": true,
+    "botAdmins": [],
+    "enableBuiltinHelp": true,
+    "quoteReplyInGroup": true,
+    "quoteReplyInPrivate": false,
+    "replyOnError": {
+        "parseError": true,
+        "permissionDenied": true,
+        "unknownCommand": false,
+        "conflict": true
+    },
+    "caseSensitive": false
+}
+```
+
+<TypeTable
+  type={{
+    chatMode: {
+      type: '"auto" | "off" | "selfOnly" | "all"',
+      default: '"auto"',
+      description: '聊天消息触发模式。"auto" 在无头模式下解析为 "all"，在桌面模式下解析为 "off"（零 EventBus 订阅）；支持热切换且不影响命令注册、编程式调用与远程调试。',
+    },
+    prefixes: {
+      type: 'string[]',
+      default: '["/"]',
+      description: '全局默认触发前缀列表，匹配时按长度降序执行最长匹配。',
+    },
+    triggerOnMention: {
+      type: 'boolean',
+      default: 'true',
+      description: '开启后，消息以 @机器人 开头（如 "@Bot status" 或 "@Bot /status"）时会自动剥离前导 @ 并匹配命令。',
+    },
+    allowSelfMessages: {
+      type: 'boolean',
+      default: 'true',
+      description: '在 chatMode 生效为 "all" 时，是否同时监听本人发出的消息（clovernt:message-sent）；当 chatMode 为 "selfOnly" 时始终监听本人消息。命令自身产生的回复由内置防循环追踪表自动跳过。',
+    },
+    botAdmins: {
+      type: 'number[]',
+      default: '[]',
+      description: '全局机器人管理员 QQ 号列表，满足内置 CommandRole::BotAdmin 角色约束。',
+    },
+    enableBuiltinHelp: {
+      type: 'boolean',
+      default: 'true',
+      description: '是否启用内置 CloverCore:help（别名 h）命令。',
+    },
+    quoteReplyInGroup: {
+      type: 'boolean',
+      default: 'true',
+      description: '群聊中自动刷出 CommandOutput 时是否默认引用原消息回复（可在处理器中用 output.setQuoteReply 覆盖）。',
+    },
+    quoteReplyInPrivate: {
+      type: 'boolean',
+      default: 'false',
+      description: '私聊中自动刷出 CommandOutput 时是否默认引用原消息回复。',
+    },
+    replyOnError: {
+      type: '{ parseError, permissionDenied, unknownCommand, conflict }',
+      description: '控制聊天来源发生各类错误时是否向会话回复错误提示；unknownCommand 默认关闭，避免普通斜杠文本误报。',
+    },
+    caseSensitive: {
+      type: 'boolean',
+      default: 'false',
+      description: '命令名、别名与子命令匹配是否区分 ASCII 大小写。',
+    },
+  }}
+/>
+
+## 触发匹配与防自循环
+
+1. **前置引用剥离**：引用回复消息开头的 `ReplySeg` 会保留到 `origin.quote` 元数据中而不干扰前缀检测，因此「引用某人消息 + 发送 `/mute 10m`」可自然触发命令并从引用中自动提取目标用户或图片。
+2. **安全前缀预检**：对普通聊天消息先检查自定义前缀、全局前缀、前导 `@机器人` 或无前缀关键词，未命中触发规则时直接返回 `NotMatched`，不会因为普通聊天文本中含有单引号（如 `I'm ok`）而触发语法错误。
+3. **命名空间消歧**：
+   - 使用 `/<plugin>:<command>` 精确调用指定插件的命令；
+   - 调用裸名 `/<command>` 且多个插件以相同优先级注册了同名命令时，优先按 `CommandScope` 过滤，仍无法唯一确定时返回 `Conflict` 并列出全部规范名提示。
+4. **本人消息防自循环**：命令系统通过 `CommandOutput` 或 `ctx.reply()` 发回聊天窗口的消息，在发出前登记短暂的 `(peerUid, normalizedText)` 预占位指纹，在发送完成后登记精确 `msgId`（30 秒 TTL），确保 `clovernt:message-sent` 回调到达时 100% 跳过自身回复，不会形成递归触发。
+
+## 内置强类型参数
+
+| 参数类型 | C++ 类型 | JS Schema (`arg.*`) | 说明 |
+| --- | --- | --- | --- |
+| 整数 | `std::int32_t` / `std::int64_t` | `arg.int()` / `arg.int64()` | 支持 `min` / `max` 范围校验 |
+| 浮点数 | `double` / `float` | `arg.number()` | 支持范围校验，拒绝 `NaN` 与 `Infinity` |
+| 布尔 | `bool` | `arg.bool()` | 支持 `true/false/on/off/yes/no/1/0/是/否/开/关` |
+| 单词字符串 | `std::string` | `arg.string()` | 支持单双引号与转义，支持长度与正则校验 |
+| 贪婪剩余文本 | `Command::GreedyText` | `arg.rest()` | 消耗后续全部文本作为单个字符串 |
+| 剩余富媒体段 | `Command::RawSegments` | `arg.segments()` | 消耗后续全部 `MessageSegment[]`（含图文混排） |
+| 静态枚举 | 任意 `enum class` | `arg.enum([...])` | 大小写不敏感匹配，拼写错误自动给出候选提示 |
+| 动态软枚举 | `Command::SoftEnum<"name">` | `arg.softEnum("name")` | 运行期动态增删候选项，支持补全与模糊提示 |
+| QQ 用户目标 | `Command::UserTarget` | `arg.user()` | 接受 `@某人` 或 QQ 号；开启 `fallbackQuote` 时可自动回退到被引用消息发送者 |
+| QQ 图片参数 | `Command::ImageArg` | `arg.image()` | 接受当前消息中的图片段；开启 `fallbackQuote` 时可自动提取被引用消息中的图片 |
+| 时长 | `Command::Duration` | `arg.duration()` | 解析 `30s`、`10m`、`1h30m`、`2d`、`500ms` 与中文 `10分钟`/`2小时` |
+| 自定义类型 | `Command::ParamParser<T>` | `arg.custom(parseFn)` | 扩展自定义解析逻辑（JS 支持异步解析函数） |
+
+## 权限与中间件管线
+
+每次命令调度依次经过四道检查与拦截：
+
+1. **来源范围（`CommandScope`）**：按位掩码过滤 `Group`、`Private`、`Temp`、`Self`、`Console`、`Programmatic`、`RemoteDebug`（便捷组合：`Chat`、`ChatWithSelf`、`System`、`All`）。
+2. **权限解析（`PermissionResolver` / `CommandRole`）**：
+   - 若命令声明了 `permission` 节点且全局已注册外部权限解析器（`setPermissionResolver`），优先由外部解析器按优先级判定，便于第三方权限插件统一接管；
+   - 否则回退到内置 `CommandRole`（`Any` / `GroupAdmin` / `GroupOwner` / `BotAdmin` / `Self` / `System`）。
+3. **命令级 `guard`**：单条命令或子命令附加自定义准入谓词（子命令自动继承父命令的范围、角色、权限节点与 `guard` 链）。
+4. **全局中间件（`use`）**：按优先级降序以洋葱模型包裹执行流程，可用于冷却限流、黑名单、审计日志与耗时统计。执行完成后框架还会在事件总线发布只读事件 `clovernt:command-executed`。
+
+## 快速上手
+
+<Tabs items={['JavaScript / TypeScript', 'C++23']}>
+  <Tab value="JavaScript / TypeScript">
+
+```ts title="src/main.ts"
+import { definePlugin } from '@clovernt/sdk';
+import { arg } from 'clover:commands';
+
+export default definePlugin((ctx) => {
+    ctx.commands
+        .command('status', '查看运行状态')
+        .alias('stat', '状态')
+        .execute(async (cmd) => {
+            cmd.output.success(`CloverCore ${ctx.version} (${ctx.env.mode})`);
+        });
+
+    const group = ctx.commands
+        .command('group', '群管理命令')
+        .scopes('group')
+        .role('groupAdmin')
+        .permission('demo.group.manage');
+
+    group
+        .subcommand('mute', '禁言群成员')
+        .overload({
+            target: arg.user('目标成员（@ 或 QQ 号）').fallbackQuote(),
+            duration: arg.duration('时长，如 10m / 1h').default('10m'),
+            reason: arg.rest('禁言原因').optional(),
+        })
+        .flag('silent', { short: 's', description: '静默执行' })
+        .execute(async (cmd, args) => {
+            await ctx.nt.group.muteMember(cmd.origin.groupId, args.target.uin, args.duration.seconds);
+            if (!cmd.flags.silent) {
+                cmd.output.success(`已禁言 ${args.target.display}（${args.duration.text}）`);
+            }
+        });
+});
+```
+
+  </Tab>
+  <Tab value="C++23">
+
+```cpp
+#include <CloverNT/API/CloverNT.hpp>
+#include <CloverNT/API/Nt.hpp>
+
+using namespace CloverNT;
+using namespace CloverNT::Command;
+
+struct MuteParams {
+    UserTarget                target;
+    Duration                  duration{std::chrono::minutes(10)};
+    std::optional<GreedyText> reason;
+    bool                      silent{false};
+};
+
+class ModPlugin : public Plugin::PluginBase {
+public:
+    bool load() {
+        commands()
+            .command("status", "查看运行状态")
+            .aliases({"stat", "状态"})
+            .execute([this](CommandContext& cmd) {
+                cmd.output().success("运行正常 | 平台: {}", env().platform);
+            });
+
+        auto group = commands()
+                         .command("group", "群管理命令")
+                         .scopes(CommandScope::Group)
+                         .role(CommandRole::GroupAdmin)
+                         .permission("demo.group.manage");
+
+        group.subcommand("mute", "禁言群成员")
+            .overload<MuteParams>()
+            .required(&MuteParams::target, "target", "目标成员", {.fallbackQuote = true})
+            .optional(&MuteParams::duration, "duration", "禁言时长")
+            .optional(&MuteParams::reason, "reason", "禁言原因")
+            .flag(&MuteParams::silent, "silent", 's', "静默执行")
+            .execute([](CommandContext& cmd, const MuteParams& p) -> Async::Future<void> {
+                auto res = co_await Nt::Client().group().muteMember(
+                        cmd.origin().groupId, p.target.uin, static_cast<std::int32_t>(p.duration.seconds()));
+                if (!res) {
+                    cmd.output().error("禁言失败: {}", res.error().message);
+                    co_return {};
+                }
+                if (!p.silent) {
+                    cmd.output().success("已禁言 {}（{}）", p.target.display(), p.duration.format());
+                }
+                co_return {};
+            });
+        return true;
+    }
+
+    bool unload() { return true; }
+};
+
+CloverNT_REGISTER_PLUGIN(ModPlugin)
+```
+
+  </Tab>
+</Tabs>
+
+## 相关参考
+
+- [JavaScript 命令 API 参考](/docs/js-api/commands)
+- [C++ 命令 API 参考](/docs/cpp-api/commands)
+- [远程调试协议（`commands.*`）](/docs/core/guides/remote-debug)

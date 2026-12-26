@@ -57,6 +57,11 @@ CloverCore 的公开头文件按职责分为两个顶层目录：
       description: '静态事件主题（EventTopic）、全局事件总线（EventBus）、RAII 订阅句柄（ScopedSubscription）、平台事件（PlatformEvents）及系统与 QQNT 业务内建事件。',
       typeDescriptionLink: '/docs/cpp-api/events',
     },
+    'CloverNT::Command': {
+      type: 'namespace',
+      description: '统一命令系统（CommandRegistry、CommandHandle、OverloadBuilder、InlineOverloadBuilder、SoftEnum、段感知词法分析、QQ 原生参数解析器、权限解析器与异步中间件管线）。',
+      typeDescriptionLink: '/docs/cpp-api/commands',
+    },
     'CloverNT::Bridge': {
       type: 'namespace',
       description: '跨语言与跨进程通信组件，提供 RPC 注册与调用、C++ 对象暴露、有界多生产者数据流（Stream<T>）、命名共享内存（SharedMemory）、可撤销对象所有权（BridgeOwnership）与跨插件访问接口（PeerScope）。',
@@ -109,6 +114,13 @@ CloverCore 的公开头文件按职责分为两个顶层目录：
       <Folder name="Bridge">
         <File name="BridgeOwnership.hpp" />
       </Folder>
+      <Folder name="Command">
+        <File name="Command.hpp" />
+        <File name="Types.hpp" />
+        <File name="Parser.hpp" />
+        <File name="CommandHandle.hpp" />
+        <File name="CommandRegistry.hpp" />
+      </Folder>
       <Folder name="Buffer">
         <File name="Buffer.hpp" />
       </Folder>
@@ -149,6 +161,7 @@ CloverCore 的公开头文件按职责分为两个顶层目录：
         <File name="Listener.hpp" />
         <File name="EventBus.hpp" />
         <File name="PlatformEvents.hpp" />
+        <File name="CommandEvents.hpp" />
         <File name="BuiltInEvents.hpp" />
         <File name="NtEvents.hpp" />
         <Folder name="Nt">
@@ -249,6 +262,7 @@ CloverCore 的公开头文件按职责分为两个顶层目录：
   <Card title="运行环境与配置存储" href="/docs/cpp-api/host-storage" description="宿主环境探测、类型化配置、SQLite 与 JSON 存储、文档集合、原生 SQLite 与 Async::Future。" />
   <Card title="系统与基础工具" href="/docs/cpp-api/utils" description="平台与模块路径工具、DynamicLibrary、BitFlags、FixedString、String 工具与 UniqueHandle。" />
   <Card title="事件总线 (Events)" href="/docs/cpp-api/events" description="静态与动态主题订阅、事件拦截、优先级排序、平台事件与系统内建事件。" />
+  <Card title="命令系统 (Command)" href="/docs/cpp-api/commands" description="结构体反射与链式重载、子命令树、段感知 QQ 参数解析、SoftEnum、中间件与公共执行面。" />
   <Card title="跨语言通信 (Bridge)" href="/docs/cpp-api/bridge" description="跨语言 RPC、C++ 对象暴露、WorkerPool 后台派发、有界数据流与命名共享内存。" />
   <Card title="类型反射 (Reflect)" href="/docs/cpp-api/reflect" description="聚合结构体反射、枚举与属性注解、类与接口绑定、二进制缓冲区与 CloverWire 协议。" />
   <Card title="内存与函数 Hook" href="/docs/cpp-api/memory" description="模块查询、特征码扫描、内存保护修改、字节补丁以及 Inline Hook 与 Import Hook。" />

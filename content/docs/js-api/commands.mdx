@@ -1,0 +1,206 @@
+---
+title: 命令系统
+description: ctx.commands、clover:commands、强类型 arg.* 参数推导、子命令树、SoftEnum 与中间件管线
+icon: Terminal
+---
+
+主进程与无头宿主插件可通过 `ctx.commands`、`clovernt.commands` 或内建模块 `clover:commands`（以及 `@clovernt/sdk/commands`）注册和调度命令。
+
+所有通过 `ctx.commands` 或 `clover:commands` 注册的命令、动态软枚举、中间件与权限解析器都会自动绑定到当前插件，在插件热卸载或热重载时自动注销并等待在途异步执行完成。
+
+```ts title="引入方式"
+import { arg, definePlugin } from '@clovernt/sdk';
+// 或使用虚拟内建模块：
+import { arg, command, execute, softEnum, use } from 'clover:commands';
+```
+
+## 强类型参数构建器（`arg.*`）
+
+将 `arg.*` 组成的对象传给 `.overload({ ... })` 时，TypeScript 会自动精确推导 `execute(cmd, args)` 中 `args` 的每一个字段类型，无需手写类型断言：
+
+<TypeTable
+  type={{
+    'arg.int(desc?)': {
+      type: 'NumericArgDef<number>',
+      description: '32 位有符号整数，支持链式 .min(n) / .max(n)。',
+    },
+    'arg.int64(desc?)': {
+      type: 'NumericArgDef<number | bigint>',
+      description: '64 位有符号整数，支持链式 .min(n) / .max(n)。',
+    },
+    'arg.number(desc?)': {
+      type: 'NumericArgDef<number>',
+      description: '有限浮点数，支持链式 .min(n) / .max(n)。',
+    },
+    'arg.bool(desc?)': {
+      type: 'ArgDef<boolean>',
+      description: '布尔值，支持 true/false/yes/no/on/off/1/0/是/否/开/关。',
+    },
+    'arg.string(desc?)': {
+      type: 'StringArgDef',
+      description: '单个单词或引号包裹的字符串，支持 .minLength(n)、.maxLength(n) 与 .pattern(regex)。',
+    },
+    'arg.rest(desc?)': {
+      type: 'StringArgDef',
+      description: '贪婪消耗剩余全部文本（应置于参数对象末尾）。',
+    },
+    'arg.segments(desc?)': {
+      type: 'ArgDef<MessageSegment[]>',
+      description: '贪婪消耗剩余全部富媒体消息段。',
+    },
+    'arg.enum(values, desc?)': {
+      type: 'ArgDef<TValues[number]>',
+      description: '静态枚举，自动收窄为字面量联合类型（例如 arg.enum(["soft", "hard"]) 推导为 "soft" | "hard"）。',
+    },
+    'arg.softEnum(name, desc?)': {
+      type: 'ArgDef<string>',
+      description: '引用由 commands.softEnum(name) 维护的动态软枚举，支持运行时增删候选与错误拼写建议。',
+    },
+    'arg.user(desc?)': {
+      type: 'QuoteFallbackArgDef<CommandUserTarget>',
+      description: '解析 @某人 或 QQ 号，结果包含 { uin, uid, name, display, fromMention, fromQuote }；调用 .fallbackQuote() 可在省略或引用消息时自动提取被引用消息发送者。',
+    },
+    'arg.image(desc?)': {
+      type: 'QuoteFallbackArgDef<CommandImageArg>',
+      description: '解析消息中的图片段，结果包含 { file, url, path, md5, width, height, fromQuote, segment }；调用 .fallbackQuote() 可自动提取被引用消息中的图片。',
+    },
+    'arg.duration(desc?)': {
+      type: 'DurationArgDef',
+      description: '解析时长（30s、10m、1h30m、2d、500ms、10分钟 等），结果包含 { ms, seconds, text }；支持 .minMs(n)、.maxMs(n) 与 .default("10m") 快捷默认值。',
+    },
+    'arg.custom(parseFn, typeName?, desc?)': {
+      type: 'ArgDef<TOut>',
+      description: '自定义参数解析器 (raw: string, ctx: CommandContext) => TOut | Promise<TOut>，返回值类型直接成为 args 字段类型。',
+    },
+  }}
+/>
+
+所有参数构建器均支持通用链式修饰符：
+
+- `.describe(text)`：设置参数说明（展示在 `/help <command>` 中）。
+- `.optional()`：将参数标记为可选，推导类型为 `T | undefined`。
+- `.default(value, display?)`：提供默认值或默认值工厂函数，运行时省略参数时自动填充，类型保持非 `undefined` 的 `T`。
+
+## `CommandBuilder` 与 `OverloadBuilder`
+
+通过 `ctx.commands.command(name, description?)` 创建根命令，通过 `.subcommand(name, description?)` 创建嵌套子命令（子命令自动继承父节点的 `scopes`、`role`、`permission` 与 `guard`）：
+
+<TypeTable
+  type={{
+    'alias(...names)': { type: 'CommandBuilder', description: '添加一个或多个命令/子命令别名。' },
+    'description(text)': { type: 'CommandBuilder', description: '设置或更新说明文本。' },
+    'scopes(...scopes)': { type: 'CommandBuilder', description: '限制允许触发的来源范围（如 "group"、"private"、"chat"、"system"、"all"）。' },
+    'role(role)': { type: 'CommandBuilder', description: '设置最低内置角色（"any" | "groupAdmin" | "groupOwner" | "botAdmin" | "self" | "system"）。' },
+    'permission(node)': { type: 'CommandBuilder', description: '声明权限节点字符串，优先交由全局 permissionResolver 判定。' },
+    'prefixes(...list) / noPrefix() / prefixMode(mode)': { type: 'CommandBuilder', description: '为单条命令配置自定义前缀或无前缀触发模式。' },
+    'priority(value) / hidden(value?)': { type: 'CommandBuilder', description: '设置冲突优先级或在 /help 与补全中隐藏命令。' },
+    'guard(fn)': { type: 'CommandBuilder', description: '附加自定义准入回调 (origin) => boolean | string | void；返回 false 或非空拒绝原因字符串即可拦截。' },
+    'subcommand(name, desc?)': { type: 'CommandBuilder', description: '创建或获取子命令构建器，可多层嵌套。' },
+    'overload(schema?, desc?)': { type: 'OverloadBuilder', description: '开始定义一个参数重载，支持 .flag(name, opts?) 与 .execute(async (cmd, args) => ...)。' },
+    'execute(handler)': { type: 'CommandBuilder', description: '无参命令快捷方法，等价于 .overload().execute(handler)。' },
+    'unregister()': { type: 'boolean', description: '立即注销当前命令节点。' },
+  }}
+/>
+
+## `CommandContext`、`CommandOrigin` 与 `CommandOutput`
+
+命令处理器收到的 `cmd: CommandContext` 包含：
+
+- `cmd.origin`：完整触发来源元数据（`kind`、`senderUin`、`senderUid`、`senderName`、`senderCard`、`senderRole`、`groupId`、`peer`、`rawLine`、`prefix`、`rawSegments`、`quote`、`quotedSegments` 以及便捷布尔值 `isChat` / `isGroup` / `isPrivate` / `isSelf` / `isSystem`）。
+- `cmd.output`：统一输出缓冲，支持 `info(text)`、`success(text)`、`warn(text)`、`error(text)`、`send(Sendable, level?)`、`setData(value)`、`setQuoteReply(bool)`、`clear()`。聊天来源在处理器结束后自动合并发回原会话，非聊天来源直接汇总为 `CommandExecutionResult`。
+- `cmd.flags` / `cmd.hasFlag(name)`：访问本重载声明并解析出的命名标志（如 `--silent` / `-s`）。
+- `cmd.reply(content, quote?)`：立即异步向当前聊天会话发送一条消息并自动登记防自循环（非聊天来源则写入 `cmd.output`）。
+
+## 软枚举、中间件、权限解析与公共调度
+
+<TypeTable
+  type={{
+    'softEnum(name, initialValues?)': {
+      type: 'SoftEnumHandle',
+      description: '创建或获取软枚举句柄，提供链式 .set(values)、.add(...values)、.remove(...values) 与 .values()。',
+    },
+    'listSoftEnums()': {
+      type: 'Record<string, string[]>',
+      description: '返回当前全部软枚举名称及其候选数组。',
+    },
+    'use(middleware, priority?)': {
+      type: 'Cleanup',
+      description: '注册全局异步中间件 (mw, next) => void | Promise<void>；调用 mw.cancel(reason?) 可中止后续执行。返回清理函数。',
+    },
+    'setPermissionResolver(resolver, priority?)': {
+      type: 'Cleanup',
+      description: '注册全局权限节点解析器 (origin, command, permissionNode) => boolean，供权限管理插件统一接管校验。返回清理函数。',
+    },
+    'execute(line, origin?)': {
+      type: 'Promise<CommandExecutionResult>',
+      description: '编程式执行文本命令（默认 origin.kind 为 "programmatic"），返回完整结果对象。',
+    },
+    'executeSegments(segments, origin?)': {
+      type: 'Promise<CommandExecutionResult>',
+      description: '以富媒体 MessageSegment[] 执行命令。',
+    },
+    'complete(line, cursor?, origin?)': {
+      type: 'CommandCompletion[]',
+      description: '计算指定输入与光标位置的自动补全候选列表。',
+    },
+    'list(filterOrigin?)': {
+      type: 'CommandMeta[]',
+      description: '列出已注册命令树；传入 filterOrigin 时按来源权限自动过滤。',
+    },
+    'config() / setConfig(cfg, persist?) / reloadConfig()': {
+      type: 'CommandConfig / void',
+      description: '读写或重载 <config_dir>/CloverCore/commands.json（含 chatMode: "auto" | "off" | "selfOnly" | "all"，修改后即时热同步 EventBus 监听）。',
+    },
+    'effectiveChatMode() / isChatEnabled()': {
+      type: '"off" | "selfOnly" | "all" / boolean',
+      description: '查询将 "auto" 按当前桌面/无头环境展开后实际生效的聊天触发模式以及是否已启用聊天命令响应。',
+    },
+  }}
+/>
+
+## 完整示例
+
+```ts title="src/main.ts"
+import { definePlugin } from '@clovernt/sdk';
+import { arg } from 'clover:commands';
+
+export default definePlugin((ctx) => {
+    // 1. 动态软枚举
+    const envs = ctx.commands.softEnum('deploy_env', ['staging', 'prod']);
+    envs.add('canary');
+
+    // 2. 自定义异步参数 + 软枚举 + 标志
+    ctx.commands
+        .command('deploy', '触发部署任务')
+        .role('botAdmin')
+        .overload({
+            env: arg.softEnum('deploy_env', '目标环境'),
+            replicas: arg.int('副本数').min(1).max(32).default(2),
+            tag: arg.custom(raw => raw.toUpperCase(), 'tag', '版本标签'),
+        })
+        .flag('dryRun', { short: 'n', description: '仅演练不执行' })
+        .execute(async (cmd, args) => {
+            await cmd.reply(`开始检查 ${args.env} (${args.tag})...`);
+            cmd.output.setData({ env: args.env, replicas: args.replicas, tag: args.tag, dryRun: cmd.flags.dryRun });
+            cmd.output.success(
+                cmd.flags.dryRun
+                    ? `[演练] 将部署 ${args.tag} 到 ${args.env}（${args.replicas} 副本）`
+                    : `已部署 ${args.tag} 到 ${args.env}（${args.replicas} 副本）`,
+            );
+        });
+
+    // 3. 全局审计中间件
+    ctx.commands.use(async (mw, next) => {
+        const start = Date.now();
+        await next();
+        ctx.logger.info(`${mw.command.qualifiedName} finished in ${Date.now() - start}ms`);
+    }, 10);
+
+    // 4. 监听只读命令执行事件
+    ctx.events.on('clovernt:command-executed', (ev) => {
+        if (!ev.succeeded) {
+            ctx.logger.warn(`command ${ev.qualifiedName} failed (${ev.status}): ${ev.errorMessage}`);
+        }
+    });
+});
+```

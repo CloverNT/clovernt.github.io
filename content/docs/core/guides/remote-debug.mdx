@@ -167,19 +167,28 @@ CloverCore 内部维护最近 `500` 条跨 C++ 与 JS 的全局日志环形缓�
 - **`events.unsubscribe`**：参数 `{ subscriptionId: number }`。
 - **`events.emit`**：参数 `{ topic: string, args?: unknown[] }`，向事件总线广播事件并返回 `{ delivered, topic }`。
 
-### 7. 跨语言 Bridge（`bridge.*`）
+### 7. 命令系统（`commands.*`）
+
+- **`commands.list`**：可选参数 `{ origin?: CommandOriginInput }`，列出所有已注册命令、规范名、别名、子命令树、重载签名、权限与描述（传入 `origin` 时自动按来源与权限过滤）。
+- **`commands.exec`**：参数 `{ line?: string, segments?: MessageSegment[], origin?: CommandOriginInput }`（`origin.kind` 默认为 `"remoteDebug"`），执行命令并返回完整 `CommandExecutionResult`（含 `status`、`ok`、`plainText`、`segments`、`entries`、`data`、`error` 与 `durationMs`）。
+- **`commands.complete`**：参数 `{ line: string, cursor?: number, origin?: CommandOriginInput }`，返回指定输入位置的命令、子命令、枚举、软枚举与标志补全候选。
+- **`commands.softEnums`**：返回当前注册表中所有动态软枚举及其候选列表。
+- **`commands.status`**：查询当前命令系统聊天触发状态，返回 `{ chatMode, effectiveChatMode, chatEnabled, config }`。
+- **`commands.setChatMode`**：参数 `{ chatMode: "auto" | "off" | "selfOnly" | "all", persist?: boolean }`，热切换聊天命令响应模式并即时同步 EventBus 监听与桌面设置面板。
+
+### 8. 跨语言 Bridge（`bridge.*`）
 
 - **`bridge.inspect`**：列出所有插件命名空间下注册的 `exposed` 值、`rpcs`、`streams` 与 `sharedMemories` 元数据（含可见性、暴露范围、队列容量与订阅数）。
 - **`bridge.get`**：参数 `{ plugin: string, name: string }`，读取目标插件公开暴露的值。
 - **`bridge.call`**：参数 `{ plugin: string, name: string, args?: unknown[] }`，调用目标插件公开的 Bridge RPC。
 - **`bridge.subscribe` / `bridge.unsubscribe`**：参数 `{ plugin: string, name: string }`，订阅目标插件公开的有界数据流，实时推送 `bridge.stream`。
 
-### 8. NT 业务服务（`nt.*`）
+### 9. NT 业务服务（`nt.*`）
 
 - **`nt.services`**：自动枚举 `clovernt.nt` 上的顶层方法与全部 24 个业务子服务（如 `message`、`group`、`friend`、`user`、`file`、`ocr`、`cache`、`auth`、`system` 等）的方法列表。
 - **`nt.call`**：参数 `{ service?: string, method: string, args?: unknown[], timeoutMs?: number }`，动态调用 `clovernt.nt[service][method](...args)` 并自动等待 Promise 完成。
 
-### 9. 底层网络包（`packet.*`）
+### 10. 底层网络包（`packet.*`）
 
 - **`packet.status`**：查询 `{ ready, guardAvailable, packetLocked, credentialLocked }`。
 - **`packet.send`**：参数 `{ command: string, body: string, encoding?: "base64" | "hex" }`，发送 SSO 包并返回 `{ command, seq }`（受 CloverGuard `Packet` 锁限制）。
